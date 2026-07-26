@@ -15,12 +15,15 @@
 
 namespace samurai
 {
-    template <std::size_t neighbourhood_width_ = 1>
+    template <std::size_t stencil_radius_ = 1>
     struct BoundaryConfigFV
     {
-        static constexpr std::size_t neighbourhood_width = neighbourhood_width_;
-        static constexpr std::size_t stencil_size        = 1 + 2 * neighbourhood_width;
-        static constexpr std::size_t nb_ghosts           = neighbourhood_width;
+        static constexpr std::size_t stencil_radius = stencil_radius_;
+        static constexpr std::size_t stencil_size   = 1 + 2 * stencil_radius;
+        static constexpr std::size_t nb_ghosts      = stencil_radius;
+
+        // deprecated interface
+        [[deprecated("Use stencil_radius instead")]] static constexpr std::size_t neighbourhood_width = stencil_radius_;
     };
 
     /**
@@ -103,14 +106,14 @@ namespace samurai
         using field_value_type  = typename field_t::value_type; // double
         using size_type         = typename field_t::size_type;
 
-        using cfg                                             = cfg_;
-        using bdry_cfg                                        = bdry_cfg_;
-        static constexpr std::size_t dim                      = field_t::dim;
-        static constexpr std::size_t n_comp                   = field_t::n_comp;
-        static constexpr std::size_t output_n_comp            = output_field_t::n_comp;
-        static constexpr std::size_t bdry_neighbourhood_width = bdry_cfg::neighbourhood_width;
-        static constexpr std::size_t bdry_stencil_size        = bdry_cfg::stencil_size;
-        static constexpr std::size_t nb_bdry_ghosts           = bdry_cfg::nb_ghosts;
+        using cfg                                        = cfg_;
+        using bdry_cfg                                   = bdry_cfg_;
+        static constexpr std::size_t dim                 = field_t::dim;
+        static constexpr std::size_t n_comp              = field_t::n_comp;
+        static constexpr std::size_t output_n_comp       = output_field_t::n_comp;
+        static constexpr std::size_t bdry_stencil_radius = bdry_cfg::stencil_radius;
+        static constexpr std::size_t bdry_stencil_size   = bdry_cfg::stencil_size;
+        static constexpr std::size_t nb_bdry_ghosts      = bdry_cfg::nb_ghosts;
 
         using dirichlet_t = DirichletImpl<nb_bdry_ghosts, field_t>;
         using neumann_t   = NeumannImpl<nb_bdry_ghosts, field_t>;
@@ -325,15 +328,15 @@ namespace samurai
         {
             using coeffs_t = typename directional_bdry_config_t::bdry_equation_config_t::equation_coeffs_t::coeffs_t;
 
-            if constexpr (bdry_neighbourhood_width <= 2) // to be removed when directional_stencils<>() is implemented for larger stencils
+            if constexpr (bdry_stencil_radius <= 2) // to be removed when directional_stencils<>() is implemented for larger stencils
             {
-                auto dir_stencils = directional_stencils<dim, bdry_neighbourhood_width>();
+                auto dir_stencils = directional_stencils<dim, bdry_stencil_radius>();
                 for (std::size_t d = 0; d < 2 * dim; ++d)
                 {
                     auto& config = m_dirichlet_config[d];
 
                     config.directional_stencil = dir_stencils[d];
-                    if constexpr (bdry_neighbourhood_width == 1)
+                    if constexpr (bdry_stencil_radius == 1)
                     {
                         static constexpr std::size_t cell          = 0;
                         static constexpr std::size_t interior_cell = 1;
@@ -378,15 +381,15 @@ namespace samurai
         {
             using coeffs_t = typename directional_bdry_config_t::bdry_equation_config_t::equation_coeffs_t::coeffs_t;
 
-            if constexpr (bdry_neighbourhood_width <= 2) // to be removed when directional_stencils<>() is implemented for larger stencils
+            if constexpr (bdry_stencil_radius <= 2) // to be removed when directional_stencils<>() is implemented for larger stencils
             {
-                auto dir_stencils = directional_stencils<dim, bdry_neighbourhood_width>();
+                auto dir_stencils = directional_stencils<dim, bdry_stencil_radius>();
                 for (std::size_t d = 0; d < 2 * dim; ++d)
                 {
                     auto& config = m_neumann_config[d];
 
                     config.directional_stencil = dir_stencils[d];
-                    if constexpr (bdry_neighbourhood_width == 1)
+                    if constexpr (bdry_stencil_radius == 1)
                     {
                         static constexpr std::size_t cell          = 0;
                         static constexpr std::size_t interior_cell = 1;

@@ -137,19 +137,19 @@ namespace samurai
     //    Useful stencils    //
     //-----------------------//
 
-    template <std::size_t dim, std::size_t neighbourhood_width = 1>
-    constexpr Stencil<1 + 2 * dim * neighbourhood_width, dim> star_stencil()
+    template <std::size_t dim, std::size_t stencil_radius = 1>
+    constexpr Stencil<1 + 2 * dim * stencil_radius, dim> star_stencil()
     {
         static_assert(dim >= 1 && dim <= 3, "Star stencil not implemented for this dimension");
-        static_assert(neighbourhood_width >= 0 && neighbourhood_width <= 2, "Star stencil not implemented for this neighbourhood width");
+        static_assert(stencil_radius >= 0 && stencil_radius <= 2, "Star stencil not implemented for this stencil radius");
 
-        if constexpr (neighbourhood_width == 0)
+        if constexpr (stencil_radius == 0)
         {
             Stencil<1, dim> s;
             s.fill(0);
             return s;
         }
-        else if constexpr (neighbourhood_width == 1)
+        else if constexpr (stencil_radius == 1)
         {
             // clang-format off
             if constexpr (dim == 1)
@@ -169,7 +169,7 @@ namespace samurai
             }
             // clang-format on
         }
-        else if constexpr (neighbourhood_width == 2)
+        else if constexpr (stencil_radius == 2)
         {
             // clang-format off
             if constexpr (dim == 1)
@@ -189,7 +189,7 @@ namespace samurai
             }
             // clang-format on
         }
-        return Stencil<1 + 2 * dim * neighbourhood_width, dim>();
+        return Stencil<1 + 2 * dim * stencil_radius, dim>();
     }
 
     template <std::size_t dim, std::size_t d, class... Ints>
@@ -358,24 +358,23 @@ namespace samurai
      * so that on the boundary, we have     |             |                 |
      *                                current cell      cells             ghosts
      */
-    template <std::size_t dim, std::size_t neighbourhood_width = 1>
+    template <std::size_t dim, std::size_t stencil_radius = 1>
     auto directional_stencils()
     {
         static_assert(dim >= 1 && dim <= 3, "directional_stencils() not implemented for this dimension");
-        static_assert(neighbourhood_width >= 0 && neighbourhood_width <= 2,
-                      "directional_stencils() not implemented for this neighbourhood width");
+        static_assert(stencil_radius >= 0 && stencil_radius <= 2, "directional_stencils() not implemented for this stencil radius");
 
-        static constexpr std::size_t stencil_size      = 1 + 2 * neighbourhood_width;
+        static constexpr std::size_t stencil_size      = 1 + 2 * stencil_radius;
         static constexpr std::size_t n_cart_directions = 2 * dim;
 
         std::array<DirectionalStencil<stencil_size, dim>, n_cart_directions> dir_stencils;
 
-        if constexpr (neighbourhood_width == 0)
+        if constexpr (stencil_radius == 0)
         {
             dir_stencils[0].direction.fill(0);
             dir_stencils[0].stencil.fill(0);
         }
-        else if constexpr (neighbourhood_width == 1)
+        else if constexpr (stencil_radius == 1)
         {
             // clang-format off
             if constexpr (dim == 1)
@@ -425,7 +424,7 @@ namespace samurai
             }
             // clang-format on
         }
-        else if constexpr (neighbourhood_width == 2)
+        else if constexpr (stencil_radius == 2)
         {
             // clang-format off
             if constexpr (dim == 1)
