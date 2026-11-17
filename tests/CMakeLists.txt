@@ -83,6 +83,7 @@ set(SAMURAI_TESTS
     test_ghost_update.cpp
     test_graduation.cpp
     test_hdf5.cpp
+    test_interpolatory_prediction.cpp
     test_interval.cpp
     test_lbm.cpp
     test_lbm_corner_bc.cpp
