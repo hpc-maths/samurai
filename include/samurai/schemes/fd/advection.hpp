@@ -14,6 +14,7 @@
 #include "../../subset/node.hpp"
 #include "point_mesh.hpp"
 #include "point_mr.hpp"
+#include "scheme_base.hpp"
 
 namespace samurai::fd
 {
@@ -53,24 +54,13 @@ namespace samurai::fd
     template <class Mesh, class Func>
     void for_each_inflow_point(const Mesh& mesh, const std::array<double, Mesh::dim>& a, Func&& func)
     {
-        using lca_type = typename Mesh::lca_type;
-        for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
-        {
-            const lca_type inflow(difference(mesh[Mesh::mesh_id_t::cells][level], upwind_interior(mesh, level, a)),
-                                  mesh.origin_point(),
-                                  mesh.scaling_factor());
-            const double h = mesh.cell_length(level);
-            detail::for_each_point<Mesh>(inflow,
-                                         [&](const auto& point)
-                                         {
-                                             xt::xtensor_fixed<double, xt::xshape<Mesh::dim>> x;
-                                             for (std::size_t d = 0; d < Mesh::dim; ++d)
-                                             {
-                                                 x[d] = mesh.origin_point()[d] + h * static_cast<double>(point[d]);
-                                             }
-                                             func(level, point, x);
-                                         });
-        }
+        for_each_real_point_outside(
+            mesh,
+            [&](std::size_t level)
+            {
+                return upwind_interior(mesh, level, a);
+            },
+            func);
     }
 
     /**
@@ -79,33 +69,14 @@ namespace samurai::fd
     template <class Field, class Func>
     void impose_inflow(Field& u, const std::array<double, Field::mesh_t::dim>& a, Func&& g)
     {
-        const auto& mesh      = u.mesh();
-        const auto& reference = mesh[Field::mesh_t::mesh_id_t::reference];
-        for_each_inflow_point(mesh,
-                              a,
-                              [&](std::size_t level, const auto& point, const auto& x)
-                              {
-                                  u.array()[static_cast<std::size_t>(reference.get_index(level, point))] = g(x);
-                              });
+        impose_outside(
+            u,
+            [&](std::size_t level)
+            {
+                return upwind_interior(u.mesh(), level, a);
+            },
+            g);
     }
-
-    /**
-     * @brief Spacing a scheme uses at a real point.
-     *
-     * - `max_level`: the spacing of the finest level, whatever the level of
-     *   the point. The neighbours are read from the multiresolution
-     *   reconstruction (Harten's local reconstruction), so the adaptive scheme
-     *   stays within O(epsilon) of the same scheme on the uniform finest grid.
-     * - `point_level`: the spacing of the point's own level, with its
-     *   neighbours on that level. Cheaper, but a coarse point then carries the
-     *   truncation error of the coarse grid, which epsilon does not control
-     *   unless the scheme is at least as accurate as the prediction.
-     */
-    enum class StencilLevel
-    {
-        max_level,
-        point_level
-    };
 
     /**
      * @brief One explicit Euler step of the first-order upwind scheme for
