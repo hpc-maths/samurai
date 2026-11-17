@@ -7,6 +7,7 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <deque>
 #include <tuple>
 #include <utility>
 
@@ -53,6 +54,18 @@ namespace samurai
 
             using Type = std::tuple<list_t<ds>...>;
         };
+
+        template <class Set, typename Seq>
+        struct PointProjectionRows;
+
+        template <class Set, std::size_t... ds>
+        struct PointProjectionRows<Set, std::index_sequence<ds...>>
+        {
+            template <std::size_t d>
+            using list_t = FlatListOfIntervals<typename Set::template traverser_t<d>::value_t>;
+
+            using Type = std::tuple<std::deque<list_t<ds>>...>;
+        };
     } // namespace detail
 
     template <class Set>
@@ -68,9 +81,13 @@ namespace samurai
 
         struct Workspace
         {
-            // one output list per direction: the traverser of direction d
-            // stays alive while the inner directions are traversed.
-            typename detail::PointProjectionWork<Set, std::make_index_sequence<Set::dim>>::Type rows;
+            // Output lists, per direction and per traverser: the traversers
+            // of direction d stay alive while the inner directions are
+            // traversed, and a parent such as an expansion requests several of
+            // them at once (one per neighbouring row). std::deque keeps the
+            // lists in place when it grows.
+            typename detail::PointProjectionRows<Set, std::make_index_sequence<Set::dim>>::Type rows;
+            std::array<std::size_t, Set::dim> next_row{};
             // scratch lists for the intersection of neighbouring coarse rows
             typename detail::PointProjectionWork<Set, std::make_index_sequence<Set::dim>>::Type scratch_row;
             typename detail::PointProjectionWork<Set, std::make_index_sequence<Set::dim>>::Type scratch_acc;
@@ -118,17 +135,27 @@ namespace samurai
 
         template <std::size_t d>
         SAMURAI_INLINE void
-        init_workspace_impl([[maybe_unused]] const std::size_t n_traversers, std::integral_constant<std::size_t, d>, Workspace&) const
+        init_workspace_impl(const std::size_t n_traversers, std::integral_constant<std::size_t, d>, Workspace& workspace) const
         {
-            // the output list of direction d is shared by all its traversers
-            assert(n_traversers == 1);
+            auto& rows = std::get<d>(workspace.rows);
+            if (rows.size() < n_traversers)
+            {
+                rows.resize(n_traversers);
+            }
+            workspace.next_row[d] = 0;
         }
 
         template <std::size_t d>
         SAMURAI_INLINE traverser_t<d>
         get_traverser_impl(const yz_index_t& index, std::integral_constant<std::size_t, d> d_ic, Workspace& workspace) const
         {
-            auto& rows = std::get<d>(workspace.rows);
+            // each traverser of the current batch gets its own list
+            auto& all_rows = std::get<d>(workspace.rows);
+            if (workspace.next_row[d] == all_rows.size())
+            {
+                all_rows.emplace_back();
+            }
+            auto& rows = all_rows[workspace.next_row[d]++];
             rows.clear();
 
             if (m_coarsen)

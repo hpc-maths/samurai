@@ -205,6 +205,20 @@ namespace samurai
         }));
     }
 
+    TEST(point_projection, expansion_reads_several_rows_at_once)
+    {
+        // Expansion traverses the neighbouring rows of a point projection at
+        // the same time: each traverser must keep its own intervals.
+        CellList<2> cl;
+        cl[0][{0}].add_interval({0, 3});
+        cl[0][{1}].add_interval({1, 2});
+        const CellArray<2> ca(cl);
+
+        // refined: row 0 -> [0, 5), row 1 -> [2, 3), row 2 -> [2, 3)
+        EXPECT_EQ(collect_2d(expand(point_projection(ca[0], 1), 1)),
+                  (std::vector<row_t>{{-1, {-1, 6}}, {0, {-1, 6}}, {1, {-1, 6}}, {2, {1, 4}}, {3, {1, 4}}}));
+    }
+
     TEST(point_projection, coarsen_after_refine_is_identity)
     {
         CellList<2> cl;
