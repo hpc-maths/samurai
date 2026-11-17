@@ -4,7 +4,9 @@
 #pragma once
 
 #include <array>
+#include <cassert>
 #include <cstddef>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -184,6 +186,59 @@ namespace samurai::fd
                     field.array()[static_cast<std::size_t>(reference.get_index(level, point))] = predicted_value(field, level, point);
                 });
         }
+    }
+
+    /**
+     * @brief Value of the multiresolution reconstruction at a point of any
+     * level up to max_level.
+     *
+     * A point stored in the mesh (known or predicted) gives its value; any
+     * other point is predicted from the level below, recursively. In the
+     * directions where the point coincides with a coarser one, the prediction
+     * only copies, so a point on an axis through stored points is
+     * reconstructed by one-dimensional interpolations along that axis.
+     *
+     * `cache` holds the values computed so far; reuse it between calls on the
+     * same field to share the work.
+     */
+    template <class Field>
+    double
+    reconstructed_value(const Field& field,
+                        std::size_t level,
+                        const point_coords_t<typename Field::mesh_t>& point,
+                        std::map<std::pair<std::size_t, std::array<typename Field::mesh_t::value_t, Field::mesh_t::dim>>, double>& cache)
+    {
+        using mesh_t = typename Field::mesh_t;
+
+        const auto& mesh      = field.mesh();
+        const auto& reference = mesh[mesh_t::mesh_id_t::reference];
+
+        if (level <= mesh.max_level() && find(reference[level], point) != -1)
+        {
+            return field.array()[static_cast<std::size_t>(reference.get_index(level, point))];
+        }
+
+        std::array<typename mesh_t::value_t, mesh_t::dim> key_coords;
+        for (std::size_t dir = 0; dir < mesh_t::dim; ++dir)
+        {
+            key_coords[dir] = point[dir];
+        }
+        const auto key = std::make_pair(level, key_coords);
+        if (const auto it = cache.find(key); it != cache.end())
+        {
+            return it->second;
+        }
+
+        assert(level > mesh.min_level() && "the coarsest level stores every domain point");
+        const double value = interpolate_from_coarse(mesh,
+                                                     level,
+                                                     point,
+                                                     [&](const auto& coarse)
+                                                     {
+                                                         return reconstructed_value(field, level - 1, coarse, cache);
+                                                     });
+        cache.emplace(key, value);
+        return value;
     }
 
     /**
