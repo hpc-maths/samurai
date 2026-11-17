@@ -225,6 +225,48 @@ The quantity exchanged across the interface between two cells, from which a flux
 built.
 _Avoid_: face value, interface term
 
+## Point representation
+
+Everything above reads integer coordinates as cells. The finite-difference path reads them as
+points instead; the words below name what changes. Same-level set operations mean the same thing
+in both readings, only level changes and inter-level transfers differ. See ADR 0002.
+
+**Centring**:
+How a mesh reads its integer coordinates: cell-centred (the coordinate names a cell and its value
+is a cell average) or point-centred (the coordinate names a point and its value is a point value).
+_Avoid_: staggering, layout, location
+
+**Point**:
+The position `k * scaling_factor / 2^l` identified by a level and integer coordinates in a
+point-centred mesh. Points are nested: point `k` at level `l` is point `2k` at level `l+1`, so one
+physical point appears on every finer level. A point is odd at level `l` when at least one of its
+coordinates is odd: it does not exist on level `l-1`.
+_Avoid_: node, vertex, grid point, sample
+
+**Real point**:
+The point-centred counterpart of a real cell: a point that carries the solution and where the scheme
+is evaluated. Each physical point is real on one level only, the finest one that holds it.
+_Avoid_: leaf, active point, node
+
+**Point set projection**:
+Bringing a set of points to another level (`point_projection(set, level)`). Towards a coarser level
+it keeps the points that coincide with a coarse point; towards a finer level it keeps the fine
+points whose coarse interpolation corners all belong to the set. It is not the set projection of
+`.on(level)`, which rounds cells outwards, and the two must not be mixed in one set expression.
+_Avoid_: projection (unqualified), restriction, sampling, decimation
+
+**Field injection**:
+Copying the value of a point onto its coincident coarse point. The point-centred counterpart of
+field projection: no average is taken, since a coarse point and its fine counterpart are the same
+point.
+_Avoid_: projection (unqualified), restriction, subsampling
+
+**Interpolatory prediction**:
+The point-centred prediction: a fine point that coincides with a coarse point takes its value, an odd
+fine point takes the value of the interpolating polynomial through the neighbouring coarse points.
+Only odd points therefore carry a detail.
+_Avoid_: point prediction, Deslauriers-Dubuc (unqualified), upsampling
+
 ## Parallel
 
 **Subdomain**:
