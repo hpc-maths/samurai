@@ -69,6 +69,11 @@ namespace samurai
     } // namespace detail
 
     template <class Set>
+    struct is_point_set<PointProjection<Set>> : std::true_type
+    {
+    };
+
+    template <class Set>
     struct SetTraits<PointProjection<Set>>
     {
         static_assert(IsSet<Set>::value);

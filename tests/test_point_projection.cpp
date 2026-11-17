@@ -1,6 +1,7 @@
 // Copyright 2018-2025 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -217,6 +218,25 @@ namespace samurai
         // refined: row 0 -> [0, 5), row 1 -> [2, 3), row 2 -> [2, 3)
         EXPECT_EQ(collect_2d(expand(point_projection(ca[0], 1), 1)),
                   (std::vector<row_t>{{-1, {-1, 6}}, {0, {-1, 6}}, {1, {-1, 6}}, {2, {1, 4}}, {3, {1, 4}}}));
+    }
+
+    TEST(point_projection, point_sets_of_different_levels_do_not_mix)
+    {
+        // An n-ary operation brings its operands to the finest level with the
+        // cell-centred rule, which is wrong for points: it must refuse to
+        // combine a point set with a set of another level.
+        CellList<1> cl;
+        cl[2][{}].add_interval({0, 9});
+        cl[1][{}].add_interval({0, 3});
+        const CellArray<1> ca(cl);
+
+        EXPECT_THROW(intersection(point_projection(ca[2], 2), ca[1]), std::logic_error);
+        EXPECT_THROW(union_(ca[1], expand(point_projection(ca[2], 2), 1)), std::logic_error);
+        EXPECT_NO_THROW(intersection(point_projection(ca[2], 1), ca[1]));
+        // cell-centred sets keep their implicit level change
+        EXPECT_NO_THROW(intersection(ca[2], ca[1]));
+        static_assert(is_point_set_v<decltype(translate(point_projection(ca[2], 1), xt::xtensor_fixed<int, xt::xshape<1>>{1}))>);
+        static_assert(!is_point_set_v<decltype(intersection(ca[2], ca[1]))>);
     }
 
     TEST(point_projection, coarsen_after_refine_is_identity)

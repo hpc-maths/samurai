@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <stdexcept>
+
 #include "set_base.hpp"
 #include "traversers/difference_id_traverser.hpp"
 #include "traversers/difference_traverser.hpp"
@@ -82,6 +84,11 @@ namespace samurai
     };
 
     template <SetOperator op, class... Sets>
+    struct is_point_set<NArySetOperator<op, Sets...>> : std::bool_constant<(is_point_set_v<Sets> || ...)>
+    {
+    };
+
+    template <SetOperator op, class... Sets>
     class NArySetOperator : public SetBase<NArySetOperator<op, Sets...>>
     {
         using Self = NArySetOperator<op, Sets...>;
@@ -103,6 +110,22 @@ namespace samurai
                     return vmax(set.level()...);
                 },
                 m_sets);
+
+            if constexpr ((is_point_set_v<Sets> || ...))
+            {
+                // the operands would be refined to m_level with the
+                // cell-centred rule
+                std::apply(
+                    [this](const auto&... set)
+                    {
+                        if (((set.level() != m_level) || ...))
+                        {
+                            throw std::logic_error("set operation between a point set and a set of another level: "
+                                                   "bring the operands to a common level with point_projection first");
+                        }
+                    },
+                    m_sets);
+            }
 
             enumerate_items(m_sets,
                             [this](const auto i, const auto& set)

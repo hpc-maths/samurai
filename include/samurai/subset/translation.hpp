@@ -16,6 +16,11 @@ namespace samurai
     class Translation;
 
     template <class Set>
+    struct is_point_set<Translation<Set>> : is_point_set<Set>
+    {
+    };
+
+    template <class Set>
     struct SetTraits<Translation<Set>>
     {
         static_assert(IsSet<Set>::value);

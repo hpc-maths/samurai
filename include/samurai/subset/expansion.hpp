@@ -42,6 +42,11 @@ namespace samurai
     class Expansion;
 
     template <class Set>
+    struct is_point_set<Expansion<Set>> : is_point_set<Set>
+    {
+    };
+
+    template <class Set>
     struct SetTraits<Expansion<Set>>
     {
         static_assert(IsSet<Set>::value);
