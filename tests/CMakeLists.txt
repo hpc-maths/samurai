@@ -93,6 +93,7 @@ set(SAMURAI_TESTS
     test_mesh_config.cpp
     test_mra.cpp
     test_periodic.cpp
+    test_point_projection.cpp
     test_portion.cpp
     test_prediction_cache_threads.cpp
     test_prediction_coefficients.cpp
