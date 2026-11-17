@@ -5,6 +5,8 @@
 
 #include <array>
 #include <cstddef>
+#include <utility>
+#include <vector>
 
 #include <xtensor/containers/xfixed.hpp>
 
@@ -27,24 +29,19 @@ namespace samurai::fd
     using point_coords_t = xt::xtensor_fixed<typename Mesh::value_t, xt::xshape<Mesh::dim>>;
 
     /**
-     * @brief Value of the interpolatory prediction at a point of `level`,
-     * computed from the points of `level - 1`.
+     * @brief Interpolatory prediction at a point of `level` from the values
+     * of `level - 1`, read through `coarse_value(coarse_point)`.
      *
      * In each direction, an even coordinate 2k reads the coarse coordinate k
      * and an odd coordinate 2k+1 the interpolation stencil of
-     * odd_point_stencil; the prediction is their tensor product. The coarse
-     * points read must be known (real or injected) and already up to date.
+     * odd_point_stencil; the prediction is their tensor product.
      */
-    template <class Field>
-    double predicted_value(const Field& field, std::size_t level, const point_coords_t<typename Field::mesh_t>& point)
+    template <class Mesh, class CoarseValue>
+    double interpolate_from_coarse(const Mesh& mesh, std::size_t level, const point_coords_t<Mesh>& point, CoarseValue&& coarse_value)
     {
-        using mesh_t                   = typename Field::mesh_t;
-        static constexpr std::size_t d = mesh_t::dim;
-        static constexpr auto order    = mesh_t::config_t::prediction_order;
-        using value_t                  = typename mesh_t::value_t;
-
-        const auto& mesh      = field.mesh();
-        const auto& reference = mesh[mesh_t::mesh_id_t::reference];
+        static constexpr std::size_t d = Mesh::dim;
+        static constexpr auto order    = Mesh::config_t::prediction_order;
+        using value_t                  = typename Mesh::value_t;
 
         // per direction: first coarse coordinate, number of points, weights
         std::array<value_t, d> first{};
@@ -71,7 +68,7 @@ namespace samurai::fd
         // tensor product over the directions, as an odometer
         double value = 0;
         std::array<std::size_t, d> m{};
-        point_coords_t<mesh_t> coarse;
+        point_coords_t<Mesh> coarse;
         while (true)
         {
             double w = 1.;
@@ -80,7 +77,7 @@ namespace samurai::fd
                 coarse[dir] = first[dir] + static_cast<value_t>(m[dir]);
                 w *= weights[dir][m[dir]];
             }
-            value += w * field.array()[static_cast<std::size_t>(reference.get_index(level - 1, coarse))];
+            value += w * coarse_value(coarse);
 
             std::size_t dir = 0;
             while (dir < d && ++m[dir] == count[dir])
@@ -94,6 +91,25 @@ namespace samurai::fd
             }
         }
         return value;
+    }
+
+    /**
+     * @brief Value of the interpolatory prediction at a point of `level`,
+     * computed from the stored points of `level - 1`, which must be known
+     * (real or injected) and up to date.
+     */
+    template <class Field>
+    double predicted_value(const Field& field, std::size_t level, const point_coords_t<typename Field::mesh_t>& point)
+    {
+        const auto& mesh      = field.mesh();
+        const auto& reference = mesh[Field::mesh_t::mesh_id_t::reference];
+        return interpolate_from_coarse(mesh,
+                                       level,
+                                       point,
+                                       [&](const auto& coarse)
+                                       {
+                                           return field.array()[static_cast<std::size_t>(reference.get_index(level - 1, coarse))];
+                                       });
     }
 
     /**
@@ -168,6 +184,76 @@ namespace samurai::fd
                     field.array()[static_cast<std::size_t>(reference.get_index(level, point))] = predicted_value(field, level, point);
                 });
         }
+    }
+
+    /**
+     * @brief Values of a field on every domain point of `level`, stored
+     * densely with x running fastest.
+     *
+     * Where the mesh stores a point at a level, its value is used; elsewhere
+     * the value is predicted from the dense values of the level below. On the
+     * finest level this is the reconstruction of the multiresolution
+     * representation. The field must have its ghosts up to date.
+     */
+    template <class Field>
+    std::vector<double> reconstruct_dense(const Field& field, std::size_t level)
+    {
+        using mesh_t                   = typename Field::mesh_t;
+        static constexpr std::size_t d = mesh_t::dim;
+
+        const auto& mesh      = field.mesh();
+        const auto& reference = mesh[mesh_t::mesh_id_t::reference];
+
+        const auto strides = [&](std::size_t l)
+        {
+            std::array<std::size_t, d + 1> s{};
+            s[0] = 1;
+            for (std::size_t dir = 0; dir < d; ++dir)
+            {
+                s[dir + 1] = s[dir] * static_cast<std::size_t>(mesh.last_index(l, dir) + 1);
+            }
+            return s;
+        };
+        const auto dense_index = [](const auto& s, const auto& point)
+        {
+            std::size_t index = 0;
+            for (std::size_t dir = 0; dir < d; ++dir)
+            {
+                index += static_cast<std::size_t>(point[dir]) * s[dir];
+            }
+            return index;
+        };
+
+        std::vector<double> coarse;
+        std::vector<double> current;
+        for (std::size_t l = mesh.min_level(); l <= level; ++l)
+        {
+            const auto s        = strides(l);
+            const auto s_coarse = l > mesh.min_level() ? strides(l - 1) : s;
+            current.assign(s[d], 0.);
+            detail::for_each_point<mesh_t>(mesh.domain(l),
+                                           [&](const auto& point)
+                                           {
+                                               double value;
+                                               if (l <= mesh.max_level() && find(reference[l], point) != -1)
+                                               {
+                                                   value = field.array()[static_cast<std::size_t>(reference.get_index(l, point))];
+                                               }
+                                               else
+                                               {
+                                                   value = interpolate_from_coarse(mesh,
+                                                                                   l,
+                                                                                   point,
+                                                                                   [&](const auto& c)
+                                                                                   {
+                                                                                       return coarse[dense_index(s_coarse, c)];
+                                                                                   });
+                                               }
+                                               current[dense_index(s, point)] = value;
+                                           });
+            std::swap(coarse, current);
+        }
+        return coarse;
     }
 
 } // namespace samurai::fd

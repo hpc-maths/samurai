@@ -150,20 +150,30 @@ namespace samurai::fd
 
         void swap(PointMesh& other) noexcept;
 
-      private:
+        const Box<double, dim>& box() const;
 
-        void build_domain(const Box<double, dim>& box);
-        void update_sub_mesh();
-        void check_consistency() const;
+        /// The known points of a level: real or injected.
+        auto known(std::size_t level) const;
 
+        /// The points a scheme reads around each point of `set`: the star of
+        /// radius stencil_radius.
         template <class Set>
         auto star_stencil(const Set& set) const;
 
+        /// The points of level - 1 that the prediction of the points of `set`
+        /// (at `level`) reads, over-approximated (see the class documentation).
         template <class Set>
         auto prediction_support(const Set& set, std::size_t level) const;
 
+      private:
+
+        void build_domain();
+        void update_sub_mesh();
+        void check_consistency() const;
+
         std::size_t m_min_level;
         std::size_t m_max_level;
+        Box<double, dim> m_box;
         coords_t m_origin_point;
         coords_t m_box_length;
         double m_scaling_factor;
@@ -175,11 +185,12 @@ namespace samurai::fd
     PointMesh<Config>::PointMesh(const Box<double, dim>& box, std::size_t min_level, std::size_t max_level)
         : m_min_level(min_level)
         , m_max_level(max_level)
+        , m_box(box)
         , m_origin_point(box.min_corner())
         , m_box_length(box.length())
         , m_scaling_factor(1.)
     {
-        build_domain(box);
+        build_domain();
         ca_type real_points;
         real_points[max_level]     = m_domain[max_level];
         m_points[mesh_id_t::cells] = real_points;
@@ -190,17 +201,18 @@ namespace samurai::fd
     PointMesh<Config>::PointMesh(const Box<double, dim>& box, std::size_t min_level, std::size_t max_level, const ca_type& real_points)
         : m_min_level(min_level)
         , m_max_level(max_level)
+        , m_box(box)
         , m_origin_point(box.min_corner())
         , m_box_length(box.length())
         , m_scaling_factor(1.)
     {
-        build_domain(box);
+        build_domain();
         m_points[mesh_id_t::cells] = real_points;
         update_sub_mesh();
     }
 
     template <class Config>
-    void PointMesh<Config>::build_domain(const Box<double, dim>& box)
+    void PointMesh<Config>::build_domain()
     {
         if (m_min_level > m_max_level || m_max_level > ca_type::max_size)
         {
@@ -212,7 +224,7 @@ namespace samurai::fd
             // constructor discretises [a, b) into cells, so enlarging the box
             // by one step gives exactly one more index per direction.
             const double h = cell_length(level);
-            auto enlarged  = box;
+            auto enlarged  = m_box;
             enlarged.max_corner() += h;
             m_domain[level] = lca_type(level, enlarged, m_origin_point, lca_type::default_approx_box_tol, m_scaling_factor);
         }
@@ -222,7 +234,7 @@ namespace samurai::fd
         const double h_min = cell_length(m_min_level);
         for (std::size_t d = 0; d < dim; ++d)
         {
-            const auto n_points = static_cast<std::size_t>(std::lround(box.length()[d] / h_min)) + 1;
+            const auto n_points = static_cast<std::size_t>(std::lround(m_box_length[d] / h_min)) + 1;
             if (n_points < config_t::prediction_order)
             {
                 throw std::runtime_error(
@@ -274,18 +286,20 @@ namespace samurai::fd
     {
         const auto& real = m_points[mesh_id_t::cells];
 
-        ca_type known;
+        ca_type known_points;
         ca_type injected;
         for (std::size_t level = m_max_level + 1; level-- > m_min_level;)
         {
             if (level == m_max_level)
             {
-                known[level] = real[level];
+                known_points[level] = real[level];
             }
             else
             {
-                known[level] = lca_type(union_(real[level], point_projection(known[level + 1], level)), m_origin_point, m_scaling_factor);
-                injected[level] = lca_type(difference(known[level], real[level]), m_origin_point, m_scaling_factor);
+                known_points[level] = lca_type(union_(real[level], point_projection(known_points[level + 1], level)),
+                                               m_origin_point,
+                                               m_scaling_factor);
+                injected[level]     = lca_type(difference(known_points[level], real[level]), m_origin_point, m_scaling_factor);
             }
         }
 
@@ -293,10 +307,10 @@ namespace samurai::fd
         ca_type reference;
         for (std::size_t level = m_min_level; level <= m_max_level; ++level)
         {
-            predicted[level] = lca_type(difference(intersection(star_stencil(real[level]), m_domain[level]), known[level]),
+            predicted[level] = lca_type(difference(intersection(star_stencil(real[level]), m_domain[level]), known_points[level]),
                                         m_origin_point,
                                         m_scaling_factor);
-            reference[level] = lca_type(union_(known[level], predicted[level]), m_origin_point, m_scaling_factor);
+            reference[level] = lca_type(union_(known_points[level], predicted[level]), m_origin_point, m_scaling_factor);
         }
 
         m_points[mesh_id_t::injected]  = injected;
@@ -322,12 +336,7 @@ namespace samurai::fd
     {
         const auto& real      = m_points[mesh_id_t::cells];
         const auto& predicted = m_points[mesh_id_t::predicted];
-        const auto& reference = m_points[mesh_id_t::reference];
 
-        const auto known = [&](std::size_t level)
-        {
-            return difference(reference[level], predicted[level]);
-        };
         const auto fail = [](std::string_view what, std::size_t level)
         {
             throw std::runtime_error(fmt::format("PointMesh: {} at level {}", what, level));
@@ -357,9 +366,11 @@ namespace samurai::fd
                 {
                     fail("predicted points whose prediction support is not known", level);
                 }
-                if (!difference(prediction_support(real[level], level), known(level - 1)).empty())
+                // every known point carries a detail at its own level, which
+                // needs its prediction support
+                if (!difference(prediction_support(known(level), level), known(level - 1)).empty())
                 {
-                    fail("real points whose prediction support is not known", level);
+                    fail("known points whose prediction support is not known", level);
                 }
             }
         }
@@ -392,6 +403,18 @@ namespace samurai::fd
     auto PointMesh<Config>::domain(std::size_t level) const -> const lca_type&
     {
         return m_domain[level];
+    }
+
+    template <class Config>
+    auto PointMesh<Config>::box() const -> const Box<double, dim>&
+    {
+        return m_box;
+    }
+
+    template <class Config>
+    auto PointMesh<Config>::known(std::size_t level) const
+    {
+        return difference(m_points[mesh_id_t::reference][level], m_points[mesh_id_t::predicted][level]);
     }
 
     template <class Config>
