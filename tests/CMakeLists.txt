@@ -95,6 +95,7 @@ set(SAMURAI_TESTS
     test_mra.cpp
     test_periodic.cpp
     test_point_mesh.cpp
+    test_point_mr.cpp
     test_point_projection.cpp
     test_portion.cpp
     test_prediction_cache_threads.cpp
