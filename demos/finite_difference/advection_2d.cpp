@@ -49,6 +49,8 @@ struct Parameters
     std::size_t min_level = 4;
     std::size_t max_level = 8;
     double epsilon        = 1e-3;
+    int safety_radius     = 1;
+    double refine_factor  = 2;
     fs::path path         = fs::current_path();
     std::string filename  = "FD_advection_2d";
     std::size_t nfiles    = 1;
@@ -111,7 +113,7 @@ RunResult run(const Parameters& params, bool adaptive, bool verbose)
     const auto start = std::chrono::steady_clock::now();
     if (adaptive)
     {
-        samurai::fd::adapt(mesh, u, params.epsilon);
+        samurai::fd::adapt(mesh, u, samurai::fd::PointAdaptParameters{params.epsilon, params.safety_radius, params.refine_factor});
         if (verbose)
         {
             samurai::fd::save_points(params.path, params.filename + "_init", mesh, u);
@@ -126,7 +128,7 @@ RunResult run(const Parameters& params, bool adaptive, bool verbose)
         const double step = std::min(dt, params.Tf - t);
         if (adaptive)
         {
-            samurai::fd::adapt(mesh, u, params.epsilon);
+            samurai::fd::adapt(mesh, u, samurai::fd::PointAdaptParameters{params.epsilon, params.safety_radius, params.refine_factor});
         }
         samurai::fd::impose_inflow(u, params.a, exact(t));
         samurai::fd::update_ghosts(u);
@@ -196,6 +198,12 @@ int main(int argc, char* argv[])
         ->check(CLI::IsMember({"max", "point"}))
         ->capture_default_str()
         ->group("Simulation parameters");
+    app.add_option("--safety-radius", params.safety_radius, "Neighbours kept around a significant point")
+        ->capture_default_str()
+        ->group("Multiresolution");
+    app.add_option("--refine-factor", params.refine_factor, "Children kept when |detail| > factor * epsilon")
+        ->capture_default_str()
+        ->group("Multiresolution");
     app.add_flag("--reference", params.reference, "Also run the scheme on the uniform finest grid and compare")->group("Simulation parameters");
     app.add_option("--path", params.path, "Output path")->capture_default_str()->group("Output");
     app.add_option("--filename", params.filename, "File name prefix")->capture_default_str()->group("Output");

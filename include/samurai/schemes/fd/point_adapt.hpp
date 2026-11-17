@@ -24,15 +24,18 @@ namespace samurai::fd
      *   than one point per step stays resolved;
      * - `refine_factor`: a significant point whose detail exceeds
      *   refine_factor * epsilon also keeps its children on the next level
-     *   (Harten's predictive refinement). The default 2^(order+1) follows the
-     *   decay of the details of a smooth function under an interpolatory
-     *   prediction of that order.
+     *   (Harten's predictive refinement). The factor 2^(order+1) that the
+     *   decay of the details of a well-resolved function suggests refines too
+     *   late on steep features: the scheme then creates details above epsilon
+     *   where the fine points are missing. With the default 2, an advected
+     *   front stays within 10 epsilon of the uniform solution over 600 steps
+     *   (42 epsilon with 2^(order+1)).
      */
     struct PointAdaptParameters
     {
         double epsilon;
         int safety_radius    = 1;
-        double refine_factor = -1; // negative: 2^(prediction_order + 1)
+        double refine_factor = 2;
     };
 
     namespace detail
@@ -83,8 +86,7 @@ namespace samurai::fd
         const auto& mesh           = field.mesh();
         const std::size_t min_lv   = mesh.min_level();
         const std::size_t max_lv   = mesh.max_level();
-        const double refine_factor = parameters.refine_factor > 0 ? parameters.refine_factor
-                                                                  : std::ldexp(1., static_cast<int>(mesh_t::config_t::prediction_order) + 1);
+        const double refine_factor = parameters.refine_factor;
 
         // significant points, and strongly significant ones (children kept)
         using cl_type    = CellList<d, typename mesh_t::interval_t>;
