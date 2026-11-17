@@ -96,6 +96,7 @@ set(SAMURAI_TESTS
     test_periodic.cpp
     test_point_adapt.cpp
     test_point_advection.cpp
+    test_point_diffusion.cpp
     test_point_mesh.cpp
     test_point_mr.cpp
     test_point_projection.cpp
