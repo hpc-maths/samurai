@@ -85,7 +85,7 @@ namespace samurai::fd
         };
         set_real_points(mesh, u, f);
 
-        adapt(mesh, u, 1e-6);
+        fd::adapt(mesh, u, 1e-6);
 
         EXPECT_EQ(mesh.nb_cells(id_t::cells), mesh.domain(2).nb_cells());
         EXPECT_EQ(mesh.nb_cells(2, id_t::cells), 5u);
@@ -103,7 +103,7 @@ namespace samurai::fd
         };
         set_real_points(mesh, u, f);
 
-        adapt(mesh, u, eps);
+        fd::adapt(mesh, u, eps);
 
         // the finest level in use holds the front and nothing far from it
         std::size_t finest = mesh.max_level();
@@ -134,9 +134,9 @@ namespace samurai::fd
                             return front(x[0]);
                         });
 
-        adapt(mesh, u, 1e-3);
+        fd::adapt(mesh, u, 1e-3);
         const auto first = real_points_per_level(mesh);
-        adapt(mesh, u, 1e-3);
+        fd::adapt(mesh, u, 1e-3);
         EXPECT_EQ(real_points_per_level(mesh), first);
     }
 
@@ -152,7 +152,7 @@ namespace samurai::fd
             Mesh1d mesh(unit_1d, 3, 10);
             auto u = make_scalar_field<double>("u", mesh);
             set_real_points(mesh, u, f);
-            adapt(mesh, u, eps);
+            fd::adapt(mesh, u, eps);
             errors.push_back(reconstruction_error(u, f));
             EXPECT_LT(errors.back(), 2 * eps) << "eps " << eps;
         }
@@ -172,7 +172,7 @@ namespace samurai::fd
         };
         set_real_points(mesh, u, f);
 
-        adapt(mesh, u, eps);
+        fd::adapt(mesh, u, eps);
 
         EXPECT_LT(mesh.nb_cells(id_t::cells), 129u * 129u / 4);
         const double error = reconstruction_error(u, f);

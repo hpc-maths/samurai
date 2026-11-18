@@ -8,6 +8,7 @@
 #include <string>
 
 #include <gtest/gtest.h>
+#include <highfive/H5Easy.hpp>
 
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
@@ -34,7 +35,7 @@ namespace samurai::fd
                               const auto x = cell.corner();
                               u[cell]      = std::exp(-((x[0] - 0.4) * (x[0] - 0.4) + (x[1] - 0.6) * (x[1] - 0.6)) / 0.005);
                           });
-            adapt(mesh, u, 1e-3);
+            fd::adapt(mesh, u, 1e-3);
             return mesh;
         }
     }
@@ -93,6 +94,50 @@ namespace samurai::fd
         content << in.rdbuf();
         EXPECT_NE(content.str().find(fmt::format(R"(TopologyType="Quadrilateral" NumberOfElements="{}")", n_leaves)), std::string::npos);
         EXPECT_NE(content.str().find(R"(<Attribute Name="u" AttributeType="Scalar" Center="Node">)"), std::string::npos);
+        EXPECT_NE(content.str().find("cells.h5:/mesh/connectivity"), std::string::npos);
+
+        // every vertex carries the value of the linear field at its coordinates
+        H5Easy::File file((dir / "cells.h5").string(), H5Easy::File::ReadOnly);
+        const auto connectivity = H5Easy::load<std::vector<std::vector<std::size_t>>>(file, "/mesh/connectivity");
+        const auto points       = H5Easy::load<std::vector<std::vector<double>>>(file, "/mesh/points");
+        const auto values       = H5Easy::load<std::vector<double>>(file, "/fields/u");
+        EXPECT_EQ(connectivity.size(), n_leaves);
+        ASSERT_EQ(values.size(), points.size());
+        for (std::size_t k = 0; k < points.size(); ++k)
+        {
+            EXPECT_NEAR(values[k], points[k][0] + 2. * points[k][1], 1e-12);
+        }
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST(point_io, save_points_writes_the_real_points_in_hdf5)
+    {
+        auto mesh = adapted_mesh();
+        auto u    = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh[id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          u[cell] = cell.corner(0) - 3. * cell.corner(1);
+                      });
+
+        const auto dir = std::filesystem::temp_directory_path() / "samurai_test_point_io_points";
+        save_points(dir, "points", mesh, u);
+        ASSERT_TRUE(std::filesystem::exists(dir / "points.xdmf"));
+
+        H5Easy::File file((dir / "points.h5").string(), H5Easy::File::ReadOnly);
+        const auto coordinates = H5Easy::load<std::vector<std::vector<double>>>(file, "/points/coordinates");
+        const auto levels      = H5Easy::load<std::vector<std::size_t>>(file, "/points/level");
+        const auto values      = H5Easy::load<std::vector<double>>(file, "/fields/u");
+        ASSERT_EQ(coordinates.size(), mesh.nb_cells(id_t::cells));
+        ASSERT_EQ(levels.size(), coordinates.size());
+        ASSERT_EQ(values.size(), coordinates.size());
+        for (std::size_t k = 0; k < coordinates.size(); ++k)
+        {
+            EXPECT_EQ(coordinates[k][2], 0.);
+            EXPECT_GE(levels[k], mesh.min_level());
+            EXPECT_LE(levels[k], mesh.max_level());
+            EXPECT_DOUBLE_EQ(values[k], coordinates[k][0] - 3. * coordinates[k][1]);
+        }
         std::filesystem::remove_all(dir);
     }
 

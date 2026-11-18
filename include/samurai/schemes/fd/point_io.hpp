@@ -6,107 +6,168 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
 #include <map>
-#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <fmt/format.h>
+#include <highfive/H5Easy.hpp>
+#include <pugixml.hpp>
 
 #include "../../algorithm.hpp"
+#include "../../io/hdf5.hpp"
 #include "../../subset/node.hpp"
 #include "point_mesh.hpp"
 #include "point_mr.hpp"
 
 namespace samurai::fd
 {
+    namespace detail
+    {
+        /**
+         * @brief An HDF5 file and its XDMF description, written the way
+         * samurai::save writes them: `<path>/<filename>.h5` holds the
+         * datasets, `<path>/<filename>.xdmf` points to them and is written
+         * when the object is destroyed.
+         *
+         * The point-centred mesh is sequential, so under MPI each process
+         * writes its own file (MPI_COMM_SELF).
+         */
+        class PointHdf5 : public samurai::Hdf5<PointHdf5>
+        {
+          public:
+
+            using base_t = samurai::Hdf5<PointHdf5>;
+
+            PointHdf5(const std::filesystem::path& path, const std::string& filename)
+#ifdef SAMURAI_WITH_MPI
+                : base_t(path, filename, MPI_COMM_SELF)
+#else
+                : base_t(path, filename)
+#endif
+                , m_filename(filename)
+            {
+            }
+
+            /// A uniform grid under the XDMF domain.
+            pugi::xml_node grid(const std::string& name)
+            {
+                auto grid                         = this->domain().append_child("Grid");
+                grid.append_attribute("Name")     = name.c_str();
+                grid.append_attribute("GridType") = "Uniform";
+                return grid;
+            }
+
+            /**
+             * @brief Writes `data`, of shape `shape`, as the dataset `h5_path`
+             * and appends to `parent` the XDMF DataItem that refers to it.
+             */
+            template <class T>
+            void write(pugi::xml_node parent, const std::string& h5_path, const std::vector<T>& data, const std::vector<std::size_t>& shape)
+            {
+                auto dataset = this->file().createDataSet<T>(h5_path, HighFive::DataSpace(shape));
+                if (!data.empty())
+                {
+                    dataset.write_raw(data.data());
+                }
+
+                std::string dimensions;
+                for (std::size_t d = 0; d < shape.size(); ++d)
+                {
+                    dimensions += fmt::format("{}{}", d == 0 ? "" : " ", shape[d]);
+                }
+                auto item                           = parent.append_child("DataItem");
+                item.append_attribute("Dimensions") = dimensions.c_str();
+                item.append_attribute("NumberType") = std::is_floating_point_v<T> ? "Float" : (std::is_signed_v<T> ? "Int" : "UInt");
+                item.append_attribute("Precision")  = sizeof(T);
+                item.append_attribute("Format")     = "HDF";
+                item.text()                         = fmt::format("{}.h5:{}", m_filename, h5_path).c_str();
+            }
+
+            /// Writes a scalar attribute of `grid`, centred on its nodes or its cells.
+            template <class T>
+            void attribute(pugi::xml_node grid, const std::string& name, const char* center, const std::string& h5_path, const std::vector<T>& values)
+            {
+                auto attribute                              = grid.append_child("Attribute");
+                attribute.append_attribute("Name")          = name.c_str();
+                attribute.append_attribute("AttributeType") = "Scalar";
+                attribute.append_attribute("Center")        = center;
+                write(attribute, h5_path, values, {values.size()});
+            }
+
+          private:
+
+            std::string m_filename;
+        };
+
+        template <class Field>
+        void check_scalar_point_field()
+        {
+            static_assert(Field::n_comp == 1, "the point-centred writers handle scalar fields only");
+        }
+    }
+
     /**
-     * @brief Writes the real points of a point-centred mesh as an XDMF point
-     * cloud (Polyvertex topology), with the level and the given scalar fields
-     * as point attributes.
+     * @brief Writes the real points of a point-centred mesh as a point cloud
+     * (XDMF Polyvertex topology), with the level and the given scalar fields
+     * as point attributes, in `<path>/<filename>.h5` and its XDMF description
+     * `<path>/<filename>.xdmf`, like samurai::save.
      *
-     * Values are stored inline as XML, so the file needs no HDF5 reader; it
-     * suits the mesh sizes of a proof of concept. In ParaView, display it with
-     * the "Point Gaussian" representation. The values are point values, not
-     * cell averages, so the file deliberately contains no cells.
+     * In ParaView, display it with the "Point Gaussian" representation. The
+     * values are point values, not cell averages, so the file deliberately
+     * contains no cells: save_cells gives a view of the whole domain.
      */
     template <class Mesh, class... Fields>
     void save_points(const std::filesystem::path& path, const std::string& filename, const Mesh& mesh, const Fields&... fields)
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
+        (detail::check_scalar_point_field<Fields>(), ...);
 
         std::filesystem::create_directories(path);
-        std::ofstream out(path / (filename + ".xdmf"));
-        if (!out)
-        {
-            throw std::runtime_error(fmt::format("save_points: cannot open {}", (path / (filename + ".xdmf")).string()));
-        }
+        detail::PointHdf5 h5(path, filename);
 
         const auto& real    = mesh[mesh_id_t::cells];
         const std::size_t n = real.nb_cells();
 
-        std::string coordinates;
-        std::string levels;
-        coordinates.reserve(n * 3 * 12);
+        std::vector<double> coordinates;
+        std::vector<std::size_t> levels;
+        coordinates.reserve(3 * n);
+        levels.reserve(n);
         for_each_cell(real,
                       [&](const auto& cell)
                       {
                           const auto x = cell.corner();
                           for (std::size_t d = 0; d < 3; ++d)
                           {
-                              coordinates += fmt::format("{} ", d < Mesh::dim ? x[d] : 0.);
+                              coordinates.push_back(d < Mesh::dim ? x[d] : 0.);
                           }
-                          coordinates += "\n";
-                          levels += fmt::format("{}\n", cell.level);
+                          levels.push_back(cell.level);
                       });
 
-        const auto attribute = [&](const auto& field)
+        auto grid                                 = h5.grid("points");
+        auto topology                             = grid.append_child("Topology");
+        topology.append_attribute("TopologyType")     = "Polyvertex";
+        topology.append_attribute("NumberOfElements") = n;
+        topology.append_attribute("NodesPerElement")  = 1;
+        auto geometry                             = grid.append_child("Geometry");
+        geometry.append_attribute("GeometryType") = "XYZ";
+        h5.write(geometry, "/points/coordinates", coordinates, {n, 3});
+        h5.attribute(grid, "level", "Node", "/points/level", levels);
+
+        const auto save_field = [&](const auto& field)
         {
-            std::string values;
+            std::vector<double> values;
+            values.reserve(n);
             for_each_cell(real,
                           [&](const auto& cell)
                           {
-                              values += fmt::format("{}\n", field[cell]);
+                              values.push_back(field[cell]);
                           });
-            return fmt::format(R"(      <Attribute Name="{}" AttributeType="Scalar" Center="Node">
-        <DataItem Dimensions="{}" NumberType="Float" Precision="8" Format="XML">
-{}        </DataItem>
-      </Attribute>
-)",
-                               field.name(),
-                               n,
-                               values);
+            h5.attribute(grid, field.name(), "Node", fmt::format("/fields/{}", field.name()), values);
         };
-
-        std::string attributes;
-        ((attributes += attribute(fields)), ...);
-
-        out << fmt::format(R"(<?xml version="1.0" ?>
-<Xdmf Version="3.0">
-  <Domain>
-    <Grid Name="{}" GridType="Uniform">
-      <Topology TopologyType="Polyvertex" NumberOfElements="{}" NodesPerElement="1"/>
-      <Geometry GeometryType="XYZ">
-        <DataItem Dimensions="{} 3" NumberType="Float" Precision="8" Format="XML">
-{}        </DataItem>
-      </Geometry>
-      <Attribute Name="level" AttributeType="Scalar" Center="Node">
-        <DataItem Dimensions="{}" NumberType="Int" Format="XML">
-{}        </DataItem>
-      </Attribute>
-{}    </Grid>
-  </Domain>
-</Xdmf>
-)",
-                           filename,
-                           n,
-                           n,
-                           coordinates,
-                           n,
-                           levels,
-                           attributes);
+        (save_field(fields), ...);
     }
 
     /**
@@ -177,7 +238,8 @@ namespace samurai::fd
 
     /**
      * @brief Writes the fields of a point-centred mesh on cells that tile the
-     * whole domain (cell_cover), as XDMF with inline XML data.
+     * whole domain (cell_cover), in `<path>/<filename>.h5` and its XDMF
+     * description `<path>/<filename>.xdmf`, like samurai::save.
      *
      * The fields are attached to the cell corners (Center="Node"), so
      * ParaView interpolates them inside each cell, which is how point values
@@ -191,39 +253,23 @@ namespace samurai::fd
         using value_t    = typename Mesh::value_t;
         constexpr auto d = Mesh::dim;
         static_assert(d >= 1 && d <= 3);
+        (detail::check_scalar_point_field<Fields>(), ...);
 
         std::filesystem::create_directories(path);
-        std::ofstream out(path / (filename + ".xdmf"));
-        if (!out)
-        {
-            throw std::runtime_error(fmt::format("save_cells: cannot open {}", (path / (filename + ".xdmf")).string()));
-        }
+        detail::PointHdf5 h5(path, filename);
 
         const std::size_t L = mesh.max_level();
         const auto leaves   = cell_cover(mesh);
 
         // corners in the vertex order of XDMF segments, quadrilaterals and hexahedra
+        const auto corners              = get_element(std::integral_constant<std::size_t, d>{});
         constexpr std::size_t n_corners = std::size_t{1} << d;
-        std::array<std::array<value_t, 3>, n_corners> corners{};
-        if constexpr (d == 1)
-        {
-            corners = {{{0, 0, 0}, {1, 0, 0}}};
-        }
-        else if constexpr (d == 2)
-        {
-            corners = {{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}}};
-        }
-        else
-        {
-            corners = {{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}};
-        }
 
         // vertices are shared between cells: number them by their finest-level coordinates
         std::map<std::array<value_t, d>, std::size_t> vertex_id;
         std::vector<std::pair<std::size_t, point_coords_t<Mesh>>> vertices; // level and coordinates of the first cell using it
-        std::string connectivity;
-        std::string cell_levels;
-        std::size_t n_cells = 0;
+        std::vector<std::size_t> connectivity;
+        std::vector<std::size_t> cell_levels;
         for (std::size_t level = mesh.min_level(); level <= L; ++level)
         {
             detail::for_each_point<Mesh>(leaves[level],
@@ -243,78 +289,48 @@ namespace samurai::fd
                                                  {
                                                      vertices.emplace_back(level, p);
                                                  }
-                                                 connectivity += fmt::format("{} ", it->second);
+                                                 connectivity.push_back(it->second);
                                              }
-                                             connectivity += "\n";
-                                             cell_levels += fmt::format("{}\n", level);
-                                             ++n_cells;
+                                             cell_levels.push_back(level);
                                          });
         }
+        const std::size_t n_cells    = cell_levels.size();
+        const std::size_t n_vertices = vertices.size();
 
-        std::string coordinates;
+        std::vector<double> coordinates;
+        coordinates.reserve(3 * n_vertices);
         for (const auto& [level, p] : vertices)
         {
             const double h = mesh.cell_length(level);
             for (std::size_t dir = 0; dir < 3; ++dir)
             {
-                coordinates += fmt::format("{} ", dir < d ? mesh.origin_point()[dir] + h * static_cast<double>(p[dir]) : 0.);
+                coordinates.push_back(dir < d ? mesh.origin_point()[dir] + h * static_cast<double>(p[dir]) : 0.);
             }
-            coordinates += "\n";
         }
 
-        const auto attribute = [&](const auto& field)
+        auto grid                                     = h5.grid("cells");
+        auto topology                                 = grid.append_child("Topology");
+        topology.append_attribute("TopologyType")     = element_type(d).c_str();
+        topology.append_attribute("NumberOfElements") = n_cells;
+        topology.append_attribute("NodesPerElement")  = n_corners;
+        h5.write(topology, "/mesh/connectivity", connectivity, {n_cells, n_corners});
+        auto geometry                             = grid.append_child("Geometry");
+        geometry.append_attribute("GeometryType") = "XYZ";
+        h5.write(geometry, "/mesh/points", coordinates, {n_vertices, 3});
+        h5.attribute(grid, "level", "Cell", "/mesh/level", cell_levels);
+
+        const auto save_field = [&](const auto& field)
         {
             reconstruction_cache_t<Mesh> cache;
-            std::string values;
+            std::vector<double> values;
+            values.reserve(n_vertices);
             for (const auto& [level, p] : vertices)
             {
-                values += fmt::format("{}\n", reconstructed_value(field, level, p, cache));
+                values.push_back(reconstructed_value(field, level, p, cache));
             }
-            return fmt::format(R"(      <Attribute Name="{}" AttributeType="Scalar" Center="Node">
-        <DataItem Dimensions="{}" NumberType="Float" Precision="8" Format="XML">
-{}        </DataItem>
-      </Attribute>
-)",
-                               field.name(),
-                               vertices.size(),
-                               values);
+            h5.attribute(grid, field.name(), "Node", fmt::format("/fields/{}", field.name()), values);
         };
-        std::string attributes;
-        ((attributes += attribute(fields)), ...);
-
-        const char* topology = d == 1 ? "Polyline" : (d == 2 ? "Quadrilateral" : "Hexahedron");
-        out << fmt::format(R"(<?xml version="1.0" ?>
-<Xdmf Version="3.0">
-  <Domain>
-    <Grid Name="{}" GridType="Uniform">
-      <Topology TopologyType="{}" NumberOfElements="{}" NodesPerElement="{}">
-        <DataItem Dimensions="{} {}" NumberType="Int" Format="XML">
-{}        </DataItem>
-      </Topology>
-      <Geometry GeometryType="XYZ">
-        <DataItem Dimensions="{} 3" NumberType="Float" Precision="8" Format="XML">
-{}        </DataItem>
-      </Geometry>
-      <Attribute Name="level" AttributeType="Scalar" Center="Cell">
-        <DataItem Dimensions="{}" NumberType="Int" Format="XML">
-{}        </DataItem>
-      </Attribute>
-{}    </Grid>
-  </Domain>
-</Xdmf>
-)",
-                           filename,
-                           topology,
-                           n_cells,
-                           n_corners,
-                           n_cells,
-                           n_corners,
-                           connectivity,
-                           vertices.size(),
-                           coordinates,
-                           n_cells,
-                           cell_levels,
-                           attributes);
+        (save_field(fields), ...);
     }
 
 } // namespace samurai::fd

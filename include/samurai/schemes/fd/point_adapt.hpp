@@ -272,13 +272,13 @@ namespace samurai::fd
     template <class Mesh, class Field>
     void adapt(Mesh& mesh, Field& field, const PointAdaptParameters& parameters)
     {
-        adapt(mesh, parameters, {parameters.epsilon}, field);
+        fd::adapt(mesh, parameters, {parameters.epsilon}, field);
     }
 
     template <class Mesh, class Field>
     void adapt(Mesh& mesh, Field& field, double epsilon)
     {
-        adapt(mesh, field, PointAdaptParameters{epsilon});
+        fd::adapt(mesh, field, PointAdaptParameters{epsilon});
     }
 
     /**
@@ -312,7 +312,7 @@ namespace samurai::fd
                     std::array<double, sizeof...(fields)> epsilons;
                     std::size_t k = 0;
                     ((epsilons[k++] = config.relative_detail() ? config.epsilon() * max_abs_real(fields) : config.epsilon()), ...);
-                    adapt(std::get<0>(m_fields).get().mesh(), parameters, epsilons, fields.get()...);
+                    fd::adapt(std::get<0>(m_fields).get().mesh(), parameters, epsilons, fields.get()...);
                 },
                 m_fields);
         }
