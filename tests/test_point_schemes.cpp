@@ -347,4 +347,45 @@ namespace samurai::fd
             EXPECT_LT(mesh.nb_cells(id_t::cells), reference.size() / 2) << "eps " << eps;
         }
     }
+
+    TEST(point_schemes, advection_along_the_diagonal_keeps_the_mesh_symmetric)
+    {
+        // With a = (1, 1) and a Gaussian centred on the diagonal, the exact
+        // solution is symmetric under the exchange of x and y; the upwind
+        // schemes and the adaptation preserve it exactly, step after step.
+        const std::array<double, 2> a{1., 1.};
+        const auto exact = [](const auto& x, double t)
+        {
+            const double X = x[0] - t - 0.3;
+            const double Y = x[1] - t - 0.3;
+            return std::exp(-(X * X + Y * Y) / 0.005);
+        };
+        constexpr std::size_t max_level = 6;
+        const double dt                 = 0.25 / (1 << max_level);
+        const auto transposed_defects   = [](const auto& mesh)
+        {
+            std::size_t defects = 0;
+            for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+            {
+                const auto& real = mesh[id_t::cells][level];
+                for_each_cell(real,
+                              [&](const auto& cell)
+                              {
+                                  const xt::xtensor_fixed<int, xt::xshape<2>> image{cell.indices[1], cell.indices[0]};
+                                  defects += find(real, image) == -1 ? 1 : 0;
+                              });
+            }
+            return defects;
+        };
+
+        PointMesh<PointMeshConfig<2, 2, 1>> mesh1(unit_2d, 3, max_level);
+        evolve(mesh1, make_upwind(a), 1., dt, 60, 1e-3, exact);
+        EXPECT_GT(mesh1.nb_cells(max_level, id_t::cells), 0u);
+        EXPECT_EQ(transposed_defects(mesh1), 0u);
+
+        PointMesh<PointMeshConfig<2, 2, 2>> mesh3(unit_2d, 3, max_level);
+        evolve(mesh3, make_upwind<3>(a), 1., dt, 60, 1e-3, exact, true);
+        EXPECT_GT(mesh3.nb_cells(max_level, id_t::cells), 0u);
+        EXPECT_EQ(transposed_defects(mesh3), 0u);
+    }
 }

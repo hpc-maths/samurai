@@ -51,7 +51,7 @@ using coords_t = xt::xtensor_fixed<double, xt::xshape<dim>>;
 
 struct Parameters
 {
-    std::array<double, dim> a{1., 0.5};
+    std::array<double, dim> a{1., 1.}; // as in the finite-volume demo: the solution keeps its symmetry about the diagonal
     double Tf             = 0.8;
     double cfl            = 0.5;
     std::string init      = "gaussian";

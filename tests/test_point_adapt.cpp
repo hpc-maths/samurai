@@ -9,6 +9,8 @@
 
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
+#include <samurai/arguments.hpp>
+#include <samurai/mr/config.hpp>
 #include <samurai/schemes/fd/point_adapt.hpp>
 #include <samurai/schemes/fd/point_mesh.hpp>
 #include <samurai/schemes/fd/point_mr.hpp>
@@ -175,5 +177,68 @@ namespace samurai::fd
         EXPECT_LT(mesh.nb_cells(id_t::cells), 129u * 129u / 4);
         const double error = reconstruction_error(u, f);
         EXPECT_LT(error, 2 * eps) << "error " << error;
+    }
+
+    namespace
+    {
+        // number of real points whose image by `map` (applied to the
+        // coordinates at their level) is not a real point of the same level
+        template <class Mesh, class Map>
+        std::size_t symmetry_defects(const Mesh& mesh, Map&& map)
+        {
+            std::size_t defects = 0;
+            for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+            {
+                const auto& real = mesh[id_t::cells][level];
+                const auto n     = static_cast<int>(mesh.last_index(level, 0));
+                for_each_cell(real,
+                              [&](const auto& cell)
+                              {
+                                  const auto image = map(cell.indices, n);
+                                  defects += find(real, image) == -1 ? 1 : 0;
+                              });
+            }
+            return defects;
+        }
+
+        using Mesh2d = PointMesh<PointMeshConfig<2, 2, 1>>;
+        using xy_t   = xt::xtensor_fixed<int, xt::xshape<2>>;
+    }
+
+    TEST(point_adapt, adaptation_keeps_the_symmetries_of_the_data)
+    {
+        // a Gaussian centred on the domain centre is invariant under both
+        // reflections and the exchange of x and y: so must be the mesh
+        Mesh2d mesh(Box<double, 2>({0., 0.}, {1., 1.}), 3, 7);
+        auto u = make_scalar_field<double>("u", mesh);
+        set_real_points(mesh,
+                        u,
+                        [](const auto& x)
+                        {
+                            return std::exp(-((x[0] - 0.5) * (x[0] - 0.5) + (x[1] - 0.5) * (x[1] - 0.5)) / 0.005);
+                        });
+        auto MRadaptation = make_MRAdapt(u);
+        auto mra_config   = samurai::mra_config().epsilon(1e-3);
+        MRadaptation(mra_config);
+        ASSERT_GT(mesh.nb_cells(7, id_t::cells), 0u);
+
+        EXPECT_EQ(symmetry_defects(mesh,
+                                   [](const auto& p, int n)
+                                   {
+                                       return xy_t{n - p[0], p[1]};
+                                   }),
+                  0u);
+        EXPECT_EQ(symmetry_defects(mesh,
+                                   [](const auto& p, int n)
+                                   {
+                                       return xy_t{p[0], n - p[1]};
+                                   }),
+                  0u);
+        EXPECT_EQ(symmetry_defects(mesh,
+                                   [](const auto& p, int)
+                                   {
+                                       return xy_t{p[1], p[0]};
+                                   }),
+                  0u);
     }
 }
