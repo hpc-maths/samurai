@@ -118,6 +118,7 @@ std::vector<double> run(const Parameters& params, samurai::mra_config mra_config
         if (verbose)
         {
             samurai::fd::save_points(params.path, params.filename + "_init", mesh, u);
+            samurai::fd::save_cells(params.path, params.filename + "_cells_init", mesh, u);
         }
     }
 
@@ -163,6 +164,7 @@ std::vector<double> run(const Parameters& params, samurai::mra_config mra_config
                 const std::string suffix = params.nfiles != 1 ? fmt::format("_ite_{}", nsave++) : "";
                 samurai::fd::update_ghosts(u);
                 samurai::fd::save_points(params.path, params.filename + suffix, mesh, u);
+                samurai::fd::save_cells(params.path, params.filename + "_cells" + suffix, mesh, u);
             }
         }
     }
