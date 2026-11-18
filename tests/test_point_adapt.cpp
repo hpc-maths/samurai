@@ -69,7 +69,7 @@ namespace samurai::fd
             return n;
         }
 
-        using Mesh1d = PointMesh<PointMeshConfig<1, 4, 1>>;
+        using Mesh1d = PointMesh<PointMeshConfig<1, 2, 1>>;
         const Box<double, 1> unit_1d({0.}, {1.});
     }
 
@@ -159,7 +159,7 @@ namespace samurai::fd
 
     TEST(point_adapt, a_2d_gaussian_is_refined_within_epsilon)
     {
-        using Mesh2d         = PointMesh<PointMeshConfig<2, 4, 1>>;
+        using Mesh2d         = PointMesh<PointMeshConfig<2, 2, 1>>;
         constexpr double eps = 1e-3;
         Mesh2d mesh(Box<double, 2>({0., 0.}, {1., 1.}), 2, 7);
         auto u       = make_scalar_field<double>("u", mesh);

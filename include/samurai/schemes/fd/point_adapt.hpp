@@ -3,11 +3,17 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
+#include <tuple>
 
 #include "../../algorithm.hpp"
 #include "../../cell_list.hpp"
+#include "../../arguments.hpp"
+#include "../../mr/config.hpp"
 #include "../../subset/node.hpp"
 #include "../../subset/point_projection.hpp"
 #include "point_mesh.hpp"
@@ -24,12 +30,11 @@ namespace samurai::fd
      *   than one point per step stays resolved;
      * - `refine_factor`: a significant point whose detail exceeds
      *   refine_factor * epsilon also keeps its children on the next level
-     *   (Harten's predictive refinement). The factor 2^(order+1) that the
-     *   decay of the details of a well-resolved function suggests refines too
-     *   late on steep features: the scheme then creates details above epsilon
-     *   where the fine points are missing. With the default 2, an advected
-     *   front stays within 10 epsilon of the uniform solution over 600 steps
-     *   (42 epsilon with 2^(order+1)).
+     *   (Harten's predictive refinement). The factor 2^(2s+1) that the decay
+     *   of the details of a well-resolved function suggests refines too late
+     *   on steep features: the scheme then creates details above epsilon
+     *   where the fine points are missing. make_MRAdapt sets it to
+     *   2^regularity, 2 by default.
      */
     struct PointAdaptParameters
     {
@@ -72,10 +77,16 @@ namespace samurai::fd
      * On the coarsest level, every domain point is known. A point is real on
      * the finest level that knows it.
      *
-     * The field must have its ghosts up to date.
+     * With several fields, a point is significant when the detail of one of
+     * them is; each field compares its detail with its own threshold
+     * (`epsilons`, one per field, in the order of the fields). The fields
+     * must have their ghosts up to date.
      */
-    template <class Field>
-    auto adapted_real_points(const Field& field, const PointAdaptParameters& parameters)
+    template <class Field, class... Fields>
+    auto adapted_real_points(const PointAdaptParameters& parameters,
+                             const std::array<double, 1 + sizeof...(Fields)>& epsilons,
+                             const Field& field,
+                             const Fields&... fields)
     {
         using mesh_t                   = typename Field::mesh_t;
         using ca_type                  = typename mesh_t::ca_type;
@@ -103,8 +114,11 @@ namespace samurai::fd
                                                {
                                                    return;
                                                }
-                                               const double dt = std::abs(point_detail(field, level, point));
-                                               if (dt > parameters.epsilon)
+                                               // detail relative to the threshold of its field
+                                               double dt   = std::abs(point_detail(field, level, point)) / epsilons[0];
+                                               std::size_t k = 1;
+                                               ((dt = std::max(dt, std::abs(point_detail(fields, level, point)) / epsilons[k++])), ...);
+                                               if (dt > 1.)
                                                {
                                                    index_yz_t yz;
                                                    for (std::size_t dir = 1; dir < d; ++dir)
@@ -112,7 +126,7 @@ namespace samurai::fd
                                                        yz[dir - 1] = point[dir];
                                                    }
                                                    significant[level][yz].add_point(point[0]);
-                                                   if (dt > refine_factor * parameters.epsilon && level < max_lv)
+                                                   if (dt > refine_factor && level < max_lv)
                                                    {
                                                        strong[level][yz].add_point(point[0]);
                                                    }
@@ -138,7 +152,7 @@ namespace samurai::fd
                 // children on this level of the strongly significant points of level - 1
                 const auto children = intersection(expand(point_projection(strong_ca[level - 1], level), 1), domain);
                 const lca_type seeds(union_(expand(s, safety), children), mesh.origin_point(), mesh.scaling_factor());
-                const lca_type kept(intersection(union_(seeds, mesh.star_stencil(seeds)), domain), mesh.origin_point(), mesh.scaling_factor());
+                const lca_type kept(intersection(union_(seeds, mesh.stencil_footprint(seeds)), domain), mesh.origin_point(), mesh.scaling_factor());
 
                 if (level == max_lv)
                 {
@@ -158,7 +172,7 @@ namespace samurai::fd
                 // support here
                 const auto& finer         = known_points[level + 1];
                 const lca_type finer_real = real_points[level + 1];
-                const lca_type finer_predicted(difference(intersection(mesh.star_stencil(finer_real), mesh.domain(level + 1)), finer),
+                const lca_type finer_predicted(difference(intersection(mesh.stencil_footprint(finer_real), mesh.domain(level + 1)), finer),
                                                mesh.origin_point(),
                                                mesh.scaling_factor());
                 known_points[level] = lca_type(union_(known_points[level],
@@ -178,23 +192,24 @@ namespace samurai::fd
     }
 
     /**
-     * @brief Adapts a point-centred mesh to a field and transfers the field.
+     * @brief Adapts a point-centred mesh to its fields and transfers them.
      *
-     * The new mesh is built from adapted_real_points. The field is then
+     * The new mesh is built from adapted_real_points. Each field is then
      * transferred level by level, from the coarsest up: a point that
      * coincides with a coarser one copies it, a point that the old mesh
      * already knew keeps its value, and a new point takes its interpolatory
-     * prediction (its detail is zero). Ghosts are updated last.
+     * prediction (its detail is zero). Ghosts are updated last. Every field
+     * must live on `mesh`.
      */
-    template <class Mesh, class Field>
-    void adapt(Mesh& mesh, Field& field, const PointAdaptParameters& parameters)
+    template <class Mesh, class... Fields>
+    void adapt(Mesh& mesh, const PointAdaptParameters& parameters, const std::array<double, sizeof...(Fields)>& epsilons, Fields&... fields)
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
 
-        update_ghosts(field);
-        Mesh new_mesh(mesh.box(), mesh.min_level(), mesh.max_level(), adapted_real_points(field, parameters));
+        (update_ghosts(fields), ...);
+        Mesh new_mesh(mesh.box(), mesh.min_level(), mesh.max_level(), adapted_real_points(parameters, epsilons, fields...));
 
-        auto new_field            = make_scalar_field<double>(field.name(), new_mesh);
+        auto new_values = std::make_tuple(make_scalar_field<double>(fields.name(), new_mesh)...);
         const auto& old_reference = mesh[mesh_id_t::reference];
         const auto& old_predicted = mesh[mesh_id_t::predicted];
         const auto& new_reference = new_mesh[mesh_id_t::reference];
@@ -206,36 +221,124 @@ namespace samurai::fd
         for (std::size_t level = new_mesh.min_level(); level <= new_mesh.max_level(); ++level)
         {
             const typename Mesh::lca_type known(new_mesh.known(level), new_mesh.origin_point(), new_mesh.scaling_factor());
-            detail::for_each_point<Mesh>(known,
-                                         [&](const auto& point)
-                                         {
-                                             auto& value = new_field.array()[storage(new_reference, level, point)];
-                                             if (level > new_mesh.min_level() && !detail::is_odd_point<Mesh::dim>(point))
-                                             {
-                                                 const point_coords_t<Mesh> coarse = point / 2;
-                                                 value = new_field.array()[storage(new_reference, level - 1, coarse)];
-                                             }
-                                             else if (find(old_reference[level], point) != -1 && find(old_predicted[level], point) == -1)
-                                             {
-                                                 value = field.array()[storage(old_reference, level, point)];
-                                             }
-                                             else
-                                             {
-                                                 value = predicted_value(new_field, level, point);
-                                             }
-                                         });
+            detail::for_each_point<Mesh>(
+                known,
+                [&](const auto& point)
+                {
+                    const std::size_t index = storage(new_reference, level, point);
+                    if (level > new_mesh.min_level() && !detail::is_odd_point<Mesh::dim>(point))
+                    {
+                        const point_coords_t<Mesh> coarse = point / 2;
+                        const std::size_t coarse_index    = storage(new_reference, level - 1, coarse);
+                        std::apply(
+                            [&](auto&... values)
+                            {
+                                ((values.array()[index] = values.array()[coarse_index]), ...);
+                            },
+                            new_values);
+                    }
+                    else if (find(old_reference[level], point) != -1 && find(old_predicted[level], point) == -1)
+                    {
+                        const std::size_t old_index = storage(old_reference, level, point);
+                        std::apply(
+                            [&](auto&... values)
+                            {
+                                ((values.array()[index] = fields.array()[old_index]), ...);
+                            },
+                            new_values);
+                    }
+                    else
+                    {
+                        std::apply(
+                            [&](auto&... values)
+                            {
+                                ((values.array()[index] = predicted_value(values, level, point)), ...);
+                            },
+                            new_values);
+                    }
+                });
         }
 
         mesh.swap(new_mesh);
-        field.resize();
-        field.array() = new_field.array();
-        update_ghosts(field);
+        std::apply(
+            [&](auto&... values)
+            {
+                ((fields.resize(), fields.array() = values.array()), ...);
+            },
+            new_values);
+        (update_ghosts(fields), ...);
+    }
+
+    template <class Mesh, class Field>
+    void adapt(Mesh& mesh, Field& field, const PointAdaptParameters& parameters)
+    {
+        adapt(mesh, parameters, {parameters.epsilon}, field);
     }
 
     template <class Mesh, class Field>
     void adapt(Mesh& mesh, Field& field, double epsilon)
     {
         adapt(mesh, field, PointAdaptParameters{epsilon});
+    }
+
+    /**
+     * @brief Multiresolution adaptation of point-centred fields, driven by a
+     * samurai::mra_config like the finite-volume make_MRAdapt.
+     *
+     * - `epsilon`: threshold on the details (relative to max |u| of each field
+     *   with `relative_detail`);
+     * - `regularity`: sets the predictive refinement, which keeps the children
+     *   of a point whose detail exceeds 2^regularity * epsilon.
+     * The command-line options --mr-eps, --mr-regularity and --mr-rel-detail
+     * apply, as for finite volumes. All the fields must share one mesh.
+     */
+    template <class Field, class... Fields>
+    class PointMRAdapt
+    {
+      public:
+
+        explicit PointMRAdapt(Field& field, Fields&... fields)
+            : m_fields(field, fields...)
+        {
+        }
+
+        void operator()(mra_config& config)
+        {
+            config.parse_args();
+            std::apply(
+                [&](auto&... fields)
+                {
+                    const PointAdaptParameters parameters{config.epsilon(), 1, std::exp2(config.regularity())};
+                    std::array<double, sizeof...(fields)> epsilons;
+                    std::size_t k = 0;
+                    ((epsilons[k++] = config.relative_detail() ? config.epsilon() * max_abs_real(fields) : config.epsilon()), ...);
+                    adapt(std::get<0>(m_fields).get().mesh(), parameters, epsilons, fields.get()...);
+                },
+                m_fields);
+        }
+
+      private:
+
+        template <class F>
+        static double max_abs_real(const std::reference_wrapper<F>& field)
+        {
+            double value = 0;
+            for_each_cell(field.get().mesh()[F::mesh_t::mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              value = std::max(value, std::abs(field.get()[cell]));
+                          });
+            // a zero field has no detail: keep the absolute threshold
+            return value > 0 ? value : 1.;
+        }
+
+        std::tuple<std::reference_wrapper<Field>, std::reference_wrapper<Fields>...> m_fields;
+    };
+
+    template <class Field, class... Fields>
+    auto make_MRAdapt(Field& field, Fields&... fields)
+    {
+        return PointMRAdapt<Field, Fields...>(field, fields...);
     }
 
 } // namespace samurai::fd

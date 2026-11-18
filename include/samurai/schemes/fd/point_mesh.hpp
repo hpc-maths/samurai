@@ -34,8 +34,10 @@ namespace samurai::fd
      *   field injection. Together with the real points they form the known
      *   points: every real point is known on its level and on all coarser
      *   levels.
-     * - `predicted`: stencil neighbours of real points that are not known,
-     *   filled by interpolatory prediction from the level below.
+     * - `predicted`: points of the stencil footprint of real points that are
+     *   not known, filled by interpolatory prediction from the level below.
+     *   Together with the injected points they give every real point all
+     *   its stencil neighbours on its own level, across level jumps.
      * - `reference`: known and predicted points, the collection that indexes
      *   field storage.
      */
@@ -52,19 +54,26 @@ namespace samurai::fd
      * @brief Compile-time parameters of a point-centred mesh.
      *
      * @tparam dim_ space dimension
-     * @tparam prediction_order_ order of the interpolatory prediction (even)
-     * @tparam stencil_radius_ radius of the star stencil the schemes read
-     *         around a real point, at the point's level
+     * @tparam prediction_stencil_radius_ radius s of the interpolatory
+     *         prediction: an odd fine point is interpolated from the 2s
+     *         coarse points k-s+1..k+s, so the prediction is exact for
+     *         polynomials of degree 2s-1 and the details of a smooth function
+     *         are O(h^{2s}).
+     * @tparam stencil_radius_ radius of the stencils the schemes read around
+     *         a real point, at the point's level
      */
-    template <std::size_t dim_, std::size_t prediction_order_ = 4, int stencil_radius_ = 1, class TInterval = default_config::interval_t>
+    template <std::size_t dim_, std::size_t prediction_stencil_radius_ = 2, std::size_t stencil_radius_ = 1, class TInterval = default_config::interval_t>
     struct PointMeshConfig
     {
-        static constexpr std::size_t dim              = dim_;
-        static constexpr std::size_t prediction_order = prediction_order_;
-        static constexpr int stencil_radius           = stencil_radius_;
-        using interval_t                              = TInterval;
+        static constexpr std::size_t dim                       = dim_;
+        static constexpr std::size_t prediction_stencil_radius = prediction_stencil_radius_;
+        static constexpr std::size_t stencil_radius            = stencil_radius_;
+        using interval_t                                       = TInterval;
 
-        static_assert(prediction_order >= 2 && prediction_order % 2 == 0, "the interpolatory prediction order must be even");
+        /// Number of coarse points of the prediction stencil, 2s: also its order.
+        static constexpr std::size_t prediction_order = 2 * prediction_stencil_radius;
+
+        static_assert(prediction_stencil_radius >= 1);
         static_assert(stencil_radius >= 1);
     };
 
@@ -155,10 +164,11 @@ namespace samurai::fd
         /// The known points of a level: real or injected.
         auto known(std::size_t level) const;
 
-        /// The points a scheme reads around each point of `set`: the star of
-        /// radius stencil_radius.
+        /// The points a scheme may read around each point of `set`, at the
+        /// same level: the box of radius stencil_radius, which holds any
+        /// stencil of that radius.
         template <class Set>
-        auto star_stencil(const Set& set) const;
+        auto stencil_footprint(const Set& set) const;
 
         /// The points of level - 1 that the prediction of the points of `set`
         /// (at `level`) reads, over-approximated (see the class documentation).
@@ -248,19 +258,9 @@ namespace samurai::fd
 
     template <class Config>
     template <class Set>
-    auto PointMesh<Config>::star_stencil(const Set& set) const
+    auto PointMesh<Config>::stencil_footprint(const Set& set) const
     {
-        constexpr int r = config_t::stencil_radius;
-        return [&]<std::size_t... d>(std::index_sequence<d...>)
-        {
-            const auto axis = [](std::size_t direction)
-            {
-                std::array<value_t, dim> expansion{};
-                expansion[direction] = r;
-                return expansion;
-            };
-            return union_(expand(set, axis(d))...);
-        }(std::make_index_sequence<dim>{});
+        return expand(set, static_cast<value_t>(config_t::stencil_radius));
     }
 
     template <class Config>
@@ -307,7 +307,7 @@ namespace samurai::fd
         ca_type reference;
         for (std::size_t level = m_min_level; level <= m_max_level; ++level)
         {
-            predicted[level] = lca_type(difference(intersection(star_stencil(real[level]), m_domain[level]), known_points[level]),
+            predicted[level] = lca_type(difference(intersection(stencil_footprint(real[level]), m_domain[level]), known_points[level]),
                                         m_origin_point,
                                         m_scaling_factor);
             reference[level] = lca_type(union_(known_points[level], predicted[level]), m_origin_point, m_scaling_factor);

@@ -31,7 +31,7 @@ namespace samurai::fd
             return out;
         }
 
-        using Config1d = PointMeshConfig<1, 4, 1>;
+        using Config1d = PointMeshConfig<1, 2, 1>;
         using Mesh1d   = PointMesh<Config1d>;
         using id_t     = PointMeshId;
 
@@ -54,7 +54,7 @@ namespace samurai::fd
     }
 
     // The coarsest level needs at least prediction_order points per
-    // direction: with order 4 on [0, 1], levels start at 2 (5 points).
+    // direction: with s = 2 (4 points) on [0, 1], levels start at 2 (5 points).
 
     TEST(point_mesh, uniform_holds_every_point_of_the_domain)
     {
@@ -107,7 +107,7 @@ namespace samurai::fd
 
     TEST(point_mesh, uniform_2d_domain)
     {
-        using Mesh2d = PointMesh<PointMeshConfig<2, 4, 1>>;
+        using Mesh2d = PointMesh<PointMeshConfig<2, 2, 1>>;
         const Box<double, 2> box({0., 0.}, {1., 0.5});
         const Mesh2d mesh(box, 3, 4);
 
@@ -223,10 +223,10 @@ namespace samurai::fd
 
     TEST(point_mesh, rejects_a_shifted_support_near_the_boundary)
     {
-        // With order 6, the predicted point 3 of level 5 (k = 1) uses the
+        // With s = 3, the predicted point 3 of level 5 (k = 1) uses the
         // shifted stencil 0..5 of level 4, not the centred one -1..4. Point 5
         // of level 4 is only predicted, so the mesh is invalid.
-        using Mesh6 = PointMesh<PointMeshConfig<1, 6, 1>>;
+        using Mesh6 = PointMesh<PointMeshConfig<1, 3, 1>>;
         CellList<1> real;
         real[5][{}].add_interval({0, 3});
         real[4][{}].add_interval({2, 5});
@@ -245,8 +245,8 @@ namespace samurai::fd
 
     TEST(point_mesh, rejects_a_coarsest_level_too_small_for_the_prediction)
     {
-        // order 6 needs 6 coarse points per direction; level 2 has 5
-        using Mesh6 = PointMesh<PointMeshConfig<1, 6, 1>>;
+        // s = 3 needs 6 coarse points per direction; level 2 has 5
+        using Mesh6 = PointMesh<PointMeshConfig<1, 3, 1>>;
         try
         {
             const Mesh6 mesh(unit_1d, 2, 4);

@@ -59,7 +59,7 @@ namespace samurai::fd
 
     TEST(point_mr, injection_and_prediction_reproduce_a_cubic_1d)
     {
-        PointMesh<PointMeshConfig<1, 4, 1>> mesh(Box<double, 1>({0.}, {1.}), 2, 4, half_refined_1d());
+        PointMesh<PointMeshConfig<1, 2, 1>> mesh(Box<double, 1>({0.}, {1.}), 2, 4, half_refined_1d());
         ASSERT_FALSE(mesh[id_t::predicted][4].empty());
         expect_reproduced(mesh,
                           [](const auto& x)
@@ -70,7 +70,7 @@ namespace samurai::fd
 
     TEST(point_mr, order_6_reproduces_a_quintic_1d)
     {
-        PointMesh<PointMeshConfig<1, 6, 1>> mesh(Box<double, 1>({0.}, {1.}), 3, 4, half_refined_1d());
+        PointMesh<PointMeshConfig<1, 3, 1>> mesh(Box<double, 1>({0.}, {1.}), 3, 4, half_refined_1d());
         expect_reproduced(mesh,
                           [](const auto& x)
                           {
@@ -90,7 +90,7 @@ namespace samurai::fd
         {
             real[2][{j}].add_interval({3, 5});
         }
-        PointMesh<PointMeshConfig<2, 4, 1>> mesh(Box<double, 2>({0., 0.}, {1., 1.}), 2, 3, CellArray<2>(real));
+        PointMesh<PointMeshConfig<2, 2, 1>> mesh(Box<double, 2>({0., 0.}, {1., 1.}), 2, 3, CellArray<2>(real));
         ASSERT_FALSE(mesh[id_t::predicted][3].empty());
 
         expect_reproduced(mesh,
@@ -102,7 +102,7 @@ namespace samurai::fd
 
     TEST(point_mr, details_vanish_on_polynomials_and_not_beyond)
     {
-        PointMesh<PointMeshConfig<1, 4, 1>> mesh(Box<double, 1>({0.}, {1.}), 2, 4);
+        PointMesh<PointMeshConfig<1, 2, 1>> mesh(Box<double, 1>({0.}, {1.}), 2, 4);
         auto u = make_scalar_field<double>("u", mesh);
 
         const auto check = [&](auto&& f, bool expect_zero)

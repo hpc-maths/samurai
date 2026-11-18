@@ -25,16 +25,18 @@
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
 #include <samurai/samurai.hpp>
+#include <samurai/mr/config.hpp>
 #include <samurai/schemes/fd/diffusion.hpp>
 #include <samurai/schemes/fd/point_adapt.hpp>
 #include <samurai/schemes/fd/point_io.hpp>
 #include <samurai/schemes/fd/point_mesh.hpp>
 #include <samurai/schemes/fd/point_mr.hpp>
+#include <samurai/schemes/fd/point_scheme.hpp>
 
 namespace fs = std::filesystem;
 
 constexpr std::size_t dim = 2;
-using Mesh                = samurai::fd::PointMesh<samurai::fd::PointMeshConfig<dim, 4, 1>>;
+using Mesh                = samurai::fd::PointMesh<samurai::fd::PointMeshConfig<dim, 2, 1>>; // s = 2, Laplacian radius 1
 using coords_t            = xt::xtensor_fixed<double, xt::xshape<dim>>;
 
 struct Parameters
@@ -43,13 +45,9 @@ struct Parameters
     double t0             = 0.0625; // initial width sqrt(4 nu t0) = 0.05
     double Tf             = 0.1;
     double cfl            = 0.5; // dt = cfl * h^2 / (2 dim nu)
-    std::string stencil   = "max";
     bool reference        = false;
     std::size_t min_level = 4;
     std::size_t max_level = 8;
-    double epsilon        = 1e-3;
-    int safety_radius     = 1;
-    double refine_factor  = 2;
     fs::path path         = fs::current_path();
     std::string filename  = "FD_heat_2d";
     std::size_t nfiles    = 1;
@@ -68,7 +66,7 @@ struct RunResult
     std::size_t n_steps = 0;
 };
 
-RunResult run(const Parameters& params, bool adaptive, bool verbose)
+RunResult run(const Parameters& params, samurai::mra_config mra_config, bool adaptive, bool verbose)
 {
     const samurai::Box<double, dim> box({0., 0.}, {1., 1.});
     const std::size_t min_level = adaptive ? params.min_level : params.max_level;
@@ -76,8 +74,7 @@ RunResult run(const Parameters& params, bool adaptive, bool verbose)
     auto u    = samurai::make_scalar_field<double>("u", mesh);
     auto unp1 = samurai::make_scalar_field<double>("unp1", mesh);
 
-    const auto stencil_level = params.stencil == "point" ? samurai::fd::StencilLevel::point_level : samurai::fd::StencilLevel::max_level;
-    const samurai::fd::PointAdaptParameters adapt_parameters{params.epsilon, params.safety_radius, params.refine_factor};
+    const auto lap = samurai::fd::make_laplacian<dim>();
     const auto exact = [&](double t)
     {
         return [&params, t](const auto& x)
@@ -96,10 +93,11 @@ RunResult run(const Parameters& params, bool adaptive, bool verbose)
     const double dt      = params.cfl * h * h / (2. * dim * params.nu);
     const double dt_save = params.Tf / static_cast<double>(params.nfiles);
 
-    const auto start = std::chrono::steady_clock::now();
+    auto MRadaptation = samurai::fd::make_MRAdapt(u);
+    const auto start  = std::chrono::steady_clock::now();
     if (adaptive)
     {
-        samurai::fd::adapt(mesh, u, adapt_parameters);
+        MRadaptation(mra_config);
         if (verbose)
         {
             samurai::fd::save_points(params.path, params.filename + "_init", mesh, u);
@@ -114,15 +112,14 @@ RunResult run(const Parameters& params, bool adaptive, bool verbose)
         const double step = std::min(dt, params.Tf - t);
         if (adaptive)
         {
-            samurai::fd::adapt(mesh, u, adapt_parameters);
+            MRadaptation(mra_config);
         }
-        samurai::fd::impose_boundary(u, exact(t));
-        samurai::fd::update_ghosts(u);
+        samurai::fd::impose_dirichlet(u, lap, exact(t));
 
         unp1.resize();
-        samurai::fd::diffusion_step(u, unp1, params.nu, step, stencil_level);
+        unp1 = u + params.nu * step * lap(u);
         t += step;
-        samurai::fd::impose_boundary(unp1, exact(t));
+        samurai::fd::impose_dirichlet(unp1, lap, exact(t));
         std::swap(u.array(), unp1.array());
         ++nt;
 
@@ -175,16 +172,6 @@ int main(int argc, char* argv[])
     app.add_option("--t0", params.t0, "Age of the heat kernel at t = 0")->capture_default_str()->group("Simulation parameters");
     app.add_option("--Tf", params.Tf, "Final time")->capture_default_str()->group("Simulation parameters");
     app.add_option("--cfl", params.cfl, "dt = cfl * h^2 / (2 dim nu)")->capture_default_str()->group("Simulation parameters");
-    app.add_option("--stencil-level", params.stencil, "Spacing of the scheme at coarse points: max (finest level) or point (own level)")
-        ->check(CLI::IsMember({"max", "point"}))
-        ->capture_default_str()
-        ->group("Simulation parameters");
-    app.add_option("--safety-radius", params.safety_radius, "Neighbours kept around a significant point")
-        ->capture_default_str()
-        ->group("Multiresolution");
-    app.add_option("--refine-factor", params.refine_factor, "Children kept when |detail| > factor * epsilon")
-        ->capture_default_str()
-        ->group("Multiresolution");
     app.add_flag("--reference", params.reference, "Also run the scheme on the uniform finest grid and compare")->group("Simulation parameters");
     app.add_option("--path", params.path, "Output path")->capture_default_str()->group("Output");
     app.add_option("--filename", params.filename, "File name prefix")->capture_default_str()->group("Output");
@@ -199,18 +186,15 @@ int main(int argc, char* argv[])
     {
         params.max_level = samurai::args::max_level;
     }
-    if (!std::isinf(samurai::args::epsilon))
-    {
-        params.epsilon = samurai::args::epsilon;
-    }
+    auto mra_config = samurai::mra_config().epsilon(1e-3);
+    mra_config.parse_args();
 
-    std::cout << fmt::format("levels [{}, {}], epsilon = {:.1e}, stencil at {} level", params.min_level, params.max_level, params.epsilon, params.stencil)
-              << std::endl;
+    std::cout << fmt::format("levels [{}, {}], epsilon = {:.1e}", params.min_level, params.max_level, mra_config.epsilon()) << std::endl;
 
-    const auto adaptive = run(params, true, true);
+    const auto adaptive = run(params, mra_config, true, true);
     if (params.reference)
     {
-        const auto uniform = run(params, false, false);
+        const auto uniform = run(params, mra_config, false, false);
         double distance    = 0;
         for (std::size_t k = 0; k < uniform.finest_values.size(); ++k)
         {
@@ -218,8 +202,8 @@ int main(int argc, char* argv[])
         }
         std::cout << fmt::format("max distance between the adaptive and uniform solutions: {:.3e} ({:.1f} epsilon, {:.3f} epsilon per step)",
                                  distance,
-                                 distance / params.epsilon,
-                                 distance / params.epsilon / static_cast<double>(adaptive.n_steps))
+                                 distance / mra_config.epsilon(),
+                                 distance / mra_config.epsilon() / static_cast<double>(adaptive.n_steps))
                   << std::endl;
     }
 
