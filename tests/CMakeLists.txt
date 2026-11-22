@@ -1,6 +1,13 @@
 include(addGoogleTest)
 include_directories(${GTEST_INCLUDE_DIRS} SYSTEM)
 
+# Options of the tests only, added after those of the build type. The tests check
+# results, not speed: with GCC 15, -O1 compiles the suite in 63 % of the time -O3
+# takes, and the suite then runs in 25 s instead of 22 s.
+if(SAMURAI_TESTS_COMPILE_OPTIONS)
+    add_compile_options(${SAMURAI_TESTS_COMPILE_OPTIONS})
+endif()
+
 find_package(rapidcheck QUIET)
 message(STATUS "Found Rapidcheck: ${rapidcheck_FOUND}")
 

@@ -242,6 +242,7 @@ jobs:
                       -DWITH_PETSC=ON \
                       -DBUILD_DEMOS=ON \
                       -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1 \
                       -DWITH_STATS=ON
 
             - name: Build
@@ -355,6 +356,7 @@ jobs:
                       -DWITH_PETSC=ON \
                       -DBUILD_DEMOS=ON \
                       -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1 \
                       -DSAMURAI_WITH_PARMETIS=ON
 
             - name: Build
@@ -655,7 +657,8 @@ jobs:
                       -DCMAKE_BUILD_TYPE=Release \
                       -DWITH_PETSC=ON \
                       -DBUILD_DEMOS=ON \
-                      -DBUILD_TESTS=ON
+                      -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1
 
             - name: Build
               shell: bash -l {0}
@@ -823,7 +826,8 @@ jobs:
                       -GNinja \
                       -DCMAKE_BUILD_TYPE=Release \
                       -DWITH_OPENMP=ON \
-                      -DBUILD_TESTS=ON
+                      -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1
 
             - name: Build
               shell: bash -l {0}

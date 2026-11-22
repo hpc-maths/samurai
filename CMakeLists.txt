@@ -265,6 +265,7 @@ OPTION(BUILD_SNIPPETS "samurai snippets for the documentation" OFF)
 OPTION(BUILD_DEMOS "samurai build all demos" OFF)
 OPTION(BUILD_TESTS "samurai test suite" OFF)
 OPTION(SPLIT_TESTS "samurai split each test and create an executable for each" OFF)
+set(SAMURAI_TESTS_COMPILE_OPTIONS "" CACHE STRING "Compile options added to the tests, after those of the build type (e.g. -O1)")
 OPTION(WITH_STATS "samurai mesh stats" OFF)
 option(SAMURAI_CHECK_NAN "Check NaN in computations" OFF)
 
