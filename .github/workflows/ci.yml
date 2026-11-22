@@ -348,6 +348,7 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -GNinja \
                       -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -DCMAKE_BUILD_TYPE=Release \
                       -DWITH_MPI=ON \
@@ -359,13 +360,16 @@ jobs:
             - name: Build
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target finite-volume-advection-2d
-                  cmake --build build --target finite-volume-burgers
-                  cmake --build build --target finite-volume-heat
-                  cmake --build build --target finite-volume-lid-driven-cavity
-                  cmake --build build --target finite-volume-burgers-os-2d-mpi
-                  cmake --build build --target generate_paraview_reference
-                  cmake --build build --target generate_yt_reference
+                  # Two jobs, like the gcc jobs of linux-mamba: the heaviest test files need
+                  # about 5 GB each with gcc.
+                  cmake --build build --parallel 2 --target \
+                      finite-volume-advection-2d \
+                      finite-volume-burgers \
+                      finite-volume-heat \
+                      finite-volume-lid-driven-cavity \
+                      finite-volume-burgers-os-2d-mpi \
+                      generate_paraview_reference \
+                      generate_yt_reference
 
             - name: MPI test finite-volume-advection-2d
               shell: micromamba-shell {0}
@@ -495,12 +499,12 @@ jobs:
             - name: Build load balancing diffusion
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_lb_diffusion
+                  cmake --build build --parallel 2 --target test_lb_diffusion
 
             - name: Build load balancing tests and demos
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target \
+                  cmake --build build --parallel 2 --target \
                       test_lb_migration test_lb_metrics test_lb_sfc test_lb_diffusion \
                       test_lb_graph test_lb_metis test_lb_ghosts test_lb_flux \
                       test_lb_sfc_tube mpi-load-balancing-2d mpi-load-balancing-3d
@@ -516,7 +520,7 @@ jobs:
             - name: Build PETSc block solver test
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_petsc_block_fieldsplit
+                  cmake --build build --parallel 2 --target test_petsc_block_fieldsplit
 
             - name: MPI PETSc block solver tests (ctest, 2/3/4 procs)
               shell: micromamba-shell {0}
@@ -535,7 +539,7 @@ jobs:
             - name: Build restart process count test
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_restart_process_count
+                  cmake --build build --parallel 2 --target test_restart_process_count
 
             - name: MPI restart on another number of processes (ctest, written on 3, read on 1/2/3/4 procs)
               shell: micromamba-shell {0}
@@ -548,7 +552,7 @@ jobs:
             - name: Build ghost-update robustness test and case dumper
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_ghost_update_parallel mpi-ghost-cases
+                  cmake --build build --parallel 2 --target test_ghost_update_parallel mpi-ghost-cases
 
             - name: MPI ghost-update robustness tests (ctest, 2/3/4 procs)
               shell: micromamba-shell {0}
