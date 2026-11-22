@@ -103,7 +103,8 @@ namespace samurai
     }
 
     /// The short SHA of the current commit, or an empty string on a tagged
-    /// release (or when git was unavailable at configure time). Injected by CMake.
+    /// release (or when git was unavailable at configure time, or when samurai
+    /// was configured with SAMURAI_EMBED_GIT_SHA=OFF). Injected by CMake.
     inline std::string git_sha()
     {
 #ifdef SAMURAI_GIT_SHA
