@@ -121,7 +121,7 @@ namespace samurai
 
         struct cell_and_next
         {
-            using entry_type = Rows<2>;
+            using entry_type = detail::Rows<2>;
 
             std::size_t level;
 
@@ -131,11 +131,11 @@ namespace samurai
                                             level,
                                             [&](const auto& i, const auto& index)
                                             {
-                                                emit(make_rows(mesh,
-                                                               i.size(),
-                                                               {
-                                                                   {level, i.start,     index},
-                                                                   {level, i.start + 1, index}
+                                                emit(detail::make_rows(mesh,
+                                                                       i.size(),
+                                                                       {
+                                                                           {level, i.start,     index},
+                                                                           {level, i.start + 1, index}
                                                 }));
                                             });
             }
@@ -174,7 +174,7 @@ namespace samurai
         struct CellGroup
         {
             std::size_t first_cell;
-            PoolRange others;
+            detail::PoolRange others;
         };
 
         struct grouped_cells
@@ -238,7 +238,7 @@ namespace samurai
         // or one per call without tables.
         struct counted_cells
         {
-            using entry_type = Rows<2>;
+            using entry_type = detail::Rows<2>;
 
             std::size_t level;
 
@@ -261,40 +261,40 @@ namespace samurai
                 values.push_back(static_cast<double>(v));
             };
             using entry_t = typename Key::entry_type;
-            if constexpr (std::same_as<entry_t, Rows<2>>)
+            if constexpr (std::same_as<entry_t, detail::Rows<2>>)
             {
-                for_each_entry(mesh,
-                               key,
-                               [&](const auto& rows)
-                               {
-                                   push(rows.len);
-                                   push(rows.at[0]);
-                                   push(rows.at[1]);
-                               });
+                detail::for_each_table_entry(mesh,
+                                             key,
+                                             [&](const auto& rows)
+                                             {
+                                                 push(rows.len);
+                                                 push(rows.at[0]);
+                                                 push(rows.at[1]);
+                                             });
             }
             else if constexpr (std::same_as<entry_t, WeightedPair>)
             {
-                for_each_entry(mesh,
-                               key,
-                               [&](const WeightedPair& pair)
-                               {
-                                   push(pair.cell);
-                                   push(pair.next);
-                                   push(pair.weight);
-                               });
+                detail::for_each_table_entry(mesh,
+                                             key,
+                                             [&](const WeightedPair& pair)
+                                             {
+                                                 push(pair.cell);
+                                                 push(pair.next);
+                                                 push(pair.weight);
+                                             });
             }
             else
             {
-                for_each_entry(mesh,
-                               key,
-                               [&](const CellGroup& group, std::span<const std::size_t> pool)
-                               {
-                                   push(group.first_cell);
-                                   for (const auto cell : cells_of(pool, group.others))
-                                   {
-                                       push(cell);
-                                   }
-                               });
+                detail::for_each_table_entry(mesh,
+                                             key,
+                                             [&](const CellGroup& group, std::span<const std::size_t> pool)
+                                             {
+                                                 push(group.first_cell);
+                                                 for (const auto cell : detail::cells_of(pool, group.others))
+                                                 {
+                                                     push(cell);
+                                                 }
+                                             });
             }
             return values;
         }
@@ -392,7 +392,7 @@ namespace samurai
         // A key without members: its set expression depends on the mesh only.
         struct finest_cells_and_next
         {
-            using entry_type = Rows<2>;
+            using entry_type = detail::Rows<2>;
 
             void produce(const auto& mesh, auto& emit) const
             {
@@ -549,14 +549,14 @@ namespace samurai
                             intersection(mesh[mesh_id_t::reference][level], mesh[mesh_id_t::proj_cells][level - 1])
                                 .on(level - 1)
                                 .apply_op(variadic_projection(s_ref, v_ref));
-                            for_each_entry(mesh,
-                                           detail::projection_ghosts<dim>{level - 1},
-                                           [&](const auto& rows)
-                                           {
-                                               detail::project_entry(s_new, rows);
-                                               detail::project_entry(v_new, rows);
-                                               ++n_projected;
-                                           });
+                            detail::for_each_table_entry(mesh,
+                                                         detail::projection_ghosts<dim>{level - 1},
+                                                         [&](const auto& rows)
+                                                         {
+                                                             detail::project_entry(s_new, rows);
+                                                             detail::project_entry(v_new, rows);
+                                                             ++n_projected;
+                                                         });
                             EXPECT_TRUE(same_bits(s_ref, s_new) && same_bits(v_ref, v_new))
                                 << "field projection to level " << level - 1 << ", tables " << tables;
 
@@ -569,14 +569,14 @@ namespace samurai
                             intersection(pred_ghosts, mesh.subdomain(level), mesh[mesh_id_t::all_cells][level - 1])
                                 .on(level)
                                 .apply_op(variadic_prediction<radius, false>(s_ref, v_ref));
-                            for_each_entry(mesh,
-                                           detail::prediction_ghosts<dim, radius>{level},
-                                           [&](const auto& entry)
-                                           {
-                                               detail::predict_entry<radius>(s_new, entry);
-                                               detail::predict_entry<radius>(v_new, entry);
-                                               ++n_predicted;
-                                           });
+                            detail::for_each_table_entry(mesh,
+                                                         detail::prediction_ghosts<dim, radius>{level},
+                                                         [&](const auto& entry)
+                                                         {
+                                                             detail::predict_entry<radius>(s_new, entry);
+                                                             detail::predict_entry<radius>(v_new, entry);
+                                                             ++n_predicted;
+                                                         });
                             EXPECT_TRUE(same_bits(s_ref, s_new) && same_bits(v_ref, v_new))
                                 << "prediction at level " << level << ", tables " << tables;
 

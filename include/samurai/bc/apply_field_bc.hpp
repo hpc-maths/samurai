@@ -7,6 +7,7 @@
 #include "../entry_table.hpp"
 #include "../field/concepts.hpp"
 #include "../static_dispatch.hpp"
+#include "../stencil_table.hpp"
 #include "polynomial_extrapolation.hpp"
 #include <algorithm>
 #include <cmath>
@@ -713,23 +714,33 @@ namespace samurai
         // `what` names the step, for the message: "projection of the B.C.", ...
         template <class Field>
         void stop_on_nan([[maybe_unused]] const Field& field,
-                         [[maybe_unused]] std::size_t source,
-                         [[maybe_unused]] std::size_t ghost,
+                         [[maybe_unused]] CellRef source,
+                         [[maybe_unused]] CellRef ghost,
                          [[maybe_unused]] const char* what)
         {
 #ifdef SAMURAI_CHECK_NAN
-            for (std::size_t c = 0; c < Field::n_comp; ++c)
+            bool nan = false;
+            if constexpr (Field::is_scalar)
             {
-                if (std::isnan(field.data()[source * Field::n_comp + c]))
+                nan = std::isnan(field[source]);
+            }
+            else
+            {
+                const auto value = field[source];
+                for (std::size_t c = 0; c < Field::n_comp; ++c)
                 {
-#ifdef SAMURAI_WITH_MPI
-                    boost::mpi::communicator world;
-                    std::cerr << "[" << world.rank() << "] ";
-#endif
-                    std::cerr << "NaN found in the cell of " << describe_cell(field.mesh(), source) << " during the " << what
-                              << " into the ghost of " << describe_cell(field.mesh(), ghost) << std::endl;
-                    std::exit(1);
+                    nan = nan || std::isnan(value[c]);
                 }
+            }
+            if (nan)
+            {
+#ifdef SAMURAI_WITH_MPI
+                boost::mpi::communicator world;
+                std::cerr << "[" << world.rank() << "] ";
+#endif
+                std::cerr << "NaN found in the cell of " << describe_cell(field.mesh(), source.index) << " during the " << what
+                          << " into the ghost of " << describe_cell(field.mesh(), ghost.index) << std::endl;
+                std::exit(1);
             }
 #endif
         }
@@ -738,16 +749,12 @@ namespace samurai
         template <class Field, std::size_t stencil_size>
         void extrapolate_cells(Field& field, const Cells<stencil_size>& cells)
         {
-            constexpr std::size_t nc = Field::n_comp;
-            auto* data               = field.data();
-            for (std::size_t c = 0; c < nc; ++c)
-            {
-                data[cells[stencil_size - 1] * nc + c] = extrapolated_value<stencil_size>(
-                    [&](std::size_t k)
-                    {
-                        return data[cells[k] * nc + c];
-                    });
-            }
+            const StencilEntry<stencil_size> s{cells};
+            field[s[stencil_size - 1]] = extrapolated_value<stencil_size>(
+                [&](std::size_t k)
+                {
+                    return field[s[k]];
+                });
         }
 
         // The kernel that extrapolates the entries of a key into `field`, and
@@ -760,7 +767,7 @@ namespace samurai
                 constexpr std::size_t stencil_size = std::tuple_size_v<std::remove_cvref_t<decltype(cells)>>;
                 for (std::size_t k = 0; k + 1 < stencil_size; ++k)
                 {
-                    stop_on_nan(field, cells[k], cells[stencil_size - 1], "polynomial extrapolation");
+                    stop_on_nan(field, CellRef{cells[k]}, CellRef{cells[stencil_size - 1]}, "polynomial extrapolation");
                 }
                 extrapolate_cells(field, cells);
             };
@@ -794,15 +801,17 @@ namespace samurai
                         [&](auto ghost_layer_)
                         {
                             static constexpr std::size_t stencil_size = 2 * decltype(ghost_layer_)::value;
-                            for_each_entry(mesh, detail::corner_diagonal_ghosts<dim, stencil_size>{level, dir, layer}, extrapolate);
+                            detail::for_each_table_entry(mesh,
+                                                         detail::corner_diagonal_ghosts<dim, stencil_size>{level, dir, layer},
+                                                         extrapolate);
                         });
                 }
                 else
                 {
-                    for_each_entry(mesh, detail::corner_diagonal_ghosts<dim, 2>{level, dir, layer}, extrapolate);
+                    detail::for_each_table_entry(mesh, detail::corner_diagonal_ghosts<dim, 2>{level, dir, layer}, extrapolate);
                 }
             }
-            for_each_entry(mesh, detail::corner_off_diagonal_ghosts<dim>{level, dir}, extrapolate);
+            detail::for_each_table_entry(mesh, detail::corner_off_diagonal_ghosts<dim>{level, dir}, extrapolate);
         }
     }
 
@@ -862,7 +871,7 @@ namespace samurai
             [&](auto stencil_size_, std::size_t layer)
             {
                 static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
-                for_each_entry(mesh, detail::extrapolated_ghosts_at_cells<dim, stencil_size>{level, dir, layer}, extrapolate);
+                detail::for_each_table_entry(mesh, detail::extrapolated_ghosts_at_cells<dim, stencil_size>{level, dir, layer}, extrapolate);
             });
 
         // 2. We fill the ghosts that are further than those filled by the projection of the B.C. (where there are ghost cells below
@@ -870,14 +879,16 @@ namespace samurai
 
         const int ghost_layers_filled_by_projection_bc = 1;
 
-        detail::for_each_extrapolated_ghost_layer(
-            ghost_layers_filled_by_projection_bc + 1,
-            ghost_width,
-            [&](auto stencil_size_, std::size_t layer)
-            {
-                static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
-                for_each_entry(mesh, detail::extrapolated_ghosts_at_inner_ghosts<dim, stencil_size>{level, dir, layer}, extrapolate);
-            });
+        detail::for_each_extrapolated_ghost_layer(ghost_layers_filled_by_projection_bc + 1,
+                                                  ghost_width,
+                                                  [&](auto stencil_size_, std::size_t layer)
+                                                  {
+                                                      static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
+                                                      detail::for_each_table_entry(
+                                                          mesh,
+                                                          detail::extrapolated_ghosts_at_inner_ghosts<dim, stencil_size>{level, dir, layer},
+                                                          extrapolate);
+                                                  });
     }
 
     template <class Field>

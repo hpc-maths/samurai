@@ -253,13 +253,13 @@ namespace samurai::detail
 
             if (level > min_level)
             {
-                for_each_entry(mesh, projection_ghosts<dim>{level - 1}, project);
+                detail::for_each_table_entry(mesh, projection_ghosts<dim>{level - 1}, project);
             }
         }
 
         for (std::size_t level = min_level + 1; level <= max_level; ++level)
         {
-            for_each_entry(mesh, prediction_ghosts<dim, pred_order>{level}, predict);
+            detail::for_each_table_entry(mesh, prediction_ghosts<dim, pred_order>{level}, predict);
             exchange_subdomains_merged(level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
         }

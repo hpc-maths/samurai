@@ -15,6 +15,7 @@
 #include "../algorithm.hpp"
 #include "../bc/apply_field_bc.hpp"
 #include "../entry_table.hpp"
+#include "../stencil_table.hpp"
 
 namespace samurai
 {
@@ -123,31 +124,22 @@ namespace samurai
 
         // The sum of the children from 0, divided by their number.
         template <class Field>
-        void project_children(Field& field, const BcProjectionEntry& entry, std::span<const std::size_t> pool)
+        void project_children(Field& field, const ChildrenEntry& e)
         {
-            using value_t            = typename Field::value_type;
-            constexpr std::size_t nc = Field::n_comp;
-            auto* data               = field.data();
-            const auto children      = cells_of(pool, entry.children);
-            for (const auto child : children)
+            for (auto c : e.children)
             {
-                stop_on_nan(field, child, entry.ghost, "projection of the B.C.");
+                stop_on_nan(field, c, e.cell, "projection of the B.C.");
             }
-            for (std::size_t c = 0; c < nc; ++c)
+            auto sum = zero_value(field);
+            for (auto c : e.children)
             {
-                value_t sum = std::accumulate(children.begin(),
-                                              children.end(),
-                                              value_t{0},
-                                              [&](value_t partial, std::size_t child)
-                                              {
-                                                  return partial + data[child * nc + c];
-                                              });
-                if (!children.empty())
-                {
-                    sum /= static_cast<value_t>(children.size());
-                }
-                data[entry.ghost * nc + c] = sum;
+                sum += field[c];
             }
+            if (!e.children.empty())
+            {
+                sum /= static_cast<typename Field::value_type>(e.children.size());
+            }
+            field[e.cell] = sum;
         }
     }
 
@@ -158,19 +150,20 @@ namespace samurai
 
         assert(layer > 0 && layer <= mesh.max_stencil_radius());
 
-        for_each_entry(mesh,
-                       detail::bc_projection_ghosts<Field::dim>{proj_level,
-                                                                direction_code<Field::dim>(direction),
-                                                                static_cast<std::size_t>(layer),
-                                                                detail::bc_ghost_layers_left_out(field)},
-                       [&](const auto& entry, std::span<const std::size_t> pool)
-                       {
+        detail::for_each_table_entry(
+            mesh,
+            detail::bc_projection_ghosts<Field::dim>{proj_level,
+                                                     direction_code<Field::dim>(direction),
+                                                     static_cast<std::size_t>(layer),
+                                                     detail::bc_ghost_layers_left_out(field)},
+            [&](const auto& entry, std::span<const std::size_t> pool)
+            {
 #ifndef SAMURAI_WITH_MPI
-                           // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
-                           assert(entry.children.count > 0 || !mesh.domain().is_box());
+                // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
+                assert(entry.children.count > 0 || !mesh.domain().is_box());
 #endif
-                           detail::project_children(field, entry, pool);
-                       });
+                detail::project_children(field, ChildrenEntry{CellRef{entry.ghost}, CellRange(detail::cells_of(pool, entry.children))});
+            });
     }
 
     /**
@@ -340,13 +333,13 @@ namespace samurai
         const auto n_left_out = detail::bc_ghost_layers_left_out(field);
         const auto n_layers   = static_cast<std::size_t>(detail::bc_ghost_layers(field));
 
-        for_each_entry(mesh,
-                       detail::bc_prediction_ghosts<Field::dim>{pred_level, dir, n_layers, n_left_out},
-                       [&](const auto& cells)
-                       {
-                           detail::stop_on_nan(field, cells[0], cells[1], "prediction of the B.C.");
-                           detail::extrapolate_cells(field, cells);
-                       });
+        detail::for_each_table_entry(mesh,
+                                     detail::bc_prediction_ghosts<Field::dim>{pred_level, dir, n_layers, n_left_out},
+                                     [&](const auto& cells)
+                                     {
+                                         detail::stop_on_nan(field, CellRef{cells[0]}, CellRef{cells[1]}, "prediction of the B.C.");
+                                         detail::extrapolate_cells(field, cells);
+                                     });
     }
 
     /**
@@ -357,12 +350,12 @@ namespace samurai
     {
         // A plain copy, left unchecked for NaN: the corner ghost it reads is
         // not always filled at this point (seen on adapted 3D meshes).
-        for_each_entry(field.mesh(),
-                       detail::corner_ghosts_below<Field::dim>{level, direction_code<Field::dim>(direction)},
-                       [&](const auto& cells)
-                       {
-                           detail::extrapolate_cells(field, cells);
-                       });
+        detail::for_each_table_entry(field.mesh(),
+                                     detail::corner_ghosts_below<Field::dim>{level, direction_code<Field::dim>(direction)},
+                                     [&](const auto& cells)
+                                     {
+                                         detail::extrapolate_cells(field, cells);
+                                     });
     }
 
     // Field projection of the corner ghosts at `level` to level-1 and level-2,

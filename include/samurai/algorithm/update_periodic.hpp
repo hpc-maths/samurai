@@ -199,7 +199,7 @@ namespace samurai
             {
                 continue;
             }
-            for_each_entry(mesh, detail::periodic_copies{level, d}, copy_images);
+            detail::for_each_table_entry(mesh, detail::periodic_copies{level, d}, copy_images);
 #ifdef SAMURAI_WITH_MPI
             if (neighbours.empty())
             {
@@ -212,12 +212,12 @@ namespace samurai
             req.reserve(neighbours.size());
             for (std::size_t k = 0; k < neighbours.size(); ++k)
             {
-                for_each_entry(mesh,
-                               detail::periodic_sent_cells{level, d, k},
-                               [&](const auto& rows)
-                               {
-                                   out[k].insert(out[k].end(), data + rows.at[0] * nc, data + (rows.at[0] + rows.len) * nc);
-                               });
+                detail::for_each_table_entry(mesh,
+                                             detail::periodic_sent_cells{level, d, k},
+                                             [&](const auto& rows)
+                                             {
+                                                 out[k].insert(out[k].end(), data + rows.at[0] * nc, data + (rows.at[0] + rows.len) * nc);
+                                             });
                 req.push_back(world.isend(neighbours[k].rank, neighbours[k].rank, out[k]));
             }
             std::vector<value_t> in;
@@ -225,14 +225,14 @@ namespace samurai
             {
                 world.recv(neighbours[k].rank, world.rank(), in);
                 auto it = in.cbegin();
-                for_each_entry(mesh,
-                               detail::periodic_received_ghosts{level, d, k},
-                               [&](const auto& rows)
-                               {
-                                   const auto n = static_cast<std::ptrdiff_t>(rows.len * nc);
-                                   std::copy(it, it + n, data + rows.at[0] * nc);
-                                   it += n;
-                               });
+                detail::for_each_table_entry(mesh,
+                                             detail::periodic_received_ghosts{level, d, k},
+                                             [&](const auto& rows)
+                                             {
+                                                 const auto n = static_cast<std::ptrdiff_t>(rows.len * nc);
+                                                 std::copy(it, it + n, data + rows.at[0] * nc);
+                                                 it += n;
+                                             });
             }
             mpi::wait_all(req.begin(), req.end());
 #endif

@@ -1,0 +1,376 @@
+// Copyright 2018-2025 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
+// The interface of the entry tables (stencil_table.hpp, cell_ref.hpp): a
+// stencil or children table gives a per-cell kernel the cells of a set
+// expression, the same with and without tables, and the kernel reads and
+// writes scalar and vector fields through CellRef.
+
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <samurai/algorithm/update.hpp>
+#include <samurai/bc.hpp>
+#include <samurai/field.hpp>
+#include <samurai/mr/adapt.hpp>
+#include <samurai/mr/mesh.hpp>
+#include <samurai/stencil_table.hpp>
+
+namespace samurai
+{
+    namespace
+    {
+        // Sets entry_tables_enabled() for the time of a scope.
+        class WithEntryTables
+        {
+          public:
+
+            explicit WithEntryTables(bool enabled)
+                : m_previous(entry_tables_enabled())
+            {
+                entry_tables_enabled() = enabled;
+            }
+
+            ~WithEntryTables()
+            {
+                entry_tables_enabled() = m_previous;
+            }
+
+            WithEntryTables(const WithEntryTables&)            = delete;
+            WithEntryTables& operator=(const WithEntryTables&) = delete;
+
+          private:
+
+            bool m_previous;
+        };
+
+        // Every stored value, ghosts included, different from one slot to the next.
+        template <class Field>
+        void fill_all(Field& f, double seed)
+        {
+            auto* data = f.data();
+            for (std::size_t k = 0; k < f.array().size(); ++k)
+            {
+                data[k] = std::sin(seed + 0.37 * static_cast<double>(k));
+            }
+        }
+
+        template <class Field>
+        bool same_bits(const Field& a, const Field& b)
+        {
+            return std::memcmp(a.data(), b.data(), a.array().size() * sizeof(*a.data())) == 0;
+        }
+
+        // A 2D mesh adapted around a blob that reaches the boundary, with a
+        // Dirichlet B.C. and stencils up to radius 3.
+        template <class Func>
+        void with_adapted_mesh(Func&& f)
+        {
+            constexpr std::size_t dim = 2;
+            auto config               = mesh_config<dim>().min_level(2).max_level(6).max_stencil_radius(3).disable_args_parse();
+            auto mesh                 = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+            auto u                    = make_scalar_field<double>("u", mesh);
+            for_each_cell(mesh,
+                          [&](const auto& cell)
+                          {
+                              const double x = cell.center(0) - 0.1;
+                              const double y = cell.center(1) - 0.3;
+                              u[cell]        = std::exp(-100 * (x * x + y * y));
+                          });
+            make_bc<Dirichlet<1>>(u, 0.);
+            make_MRAdapt(u)(mra_config().epsilon(1e-3));
+            f(u);
+        }
+
+        using direction_t = DirectionVector<2>;
+
+        // The cells of `level` whose neighbour in `dir` is also a cell.
+        auto cells_with_neighbour = samurai::stencil_table(
+            [](const auto& mesh, std::size_t level, const direction_t& dir)
+            {
+                using mesh_id_t   = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                const auto& cells = mesh[mesh_id_t::cells][level];
+                return intersection(cells, translate(cells, -dir));
+        },
+            Stencil<2, 2>{{0, 0}, {1, 0}});
+
+        // How many times the set function below was called.
+        std::size_t n_set_builds = 0;
+
+        auto counted_cells = samurai::stencil_table(
+            [](const auto& mesh, std::size_t level)
+            {
+                using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                ++n_set_builds;
+                return intersection(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::cells][level]);
+        },
+            Stencil<1, 2>{{0, 0}});
+    }
+
+    // A stencil table gives the cells for_each_stencil gives, in the same
+    // order, with and without tables, and its parameters can be directions.
+    TEST(stencil_table, same_cells_as_for_each_stencil)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const auto& mesh = u.mesh();
+                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                fill_all(u, 0.2);
+                std::size_t n_compared = 0;
+                for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+                {
+                    for_each_cartesian_direction<2>(
+                        [&](const auto& dir)
+                        {
+                            const Stencil<2, 2> stencil{
+                                {0, 0},
+                                {1, 0}
+                            };
+                            const auto& cells = mesh[mesh_id_t::cells][level];
+                            auto set          = intersection(cells, translate(cells, -dir));
+                            std::vector<std::size_t> expected;
+                            for_each_stencil(mesh,
+                                             set,
+                                             make_stencil_analyzer(stencil),
+                                             [&](const auto& s)
+                                             {
+                                                 expected.push_back(static_cast<std::size_t>(s[0].index));
+                                                 expected.push_back(static_cast<std::size_t>(s[1].index));
+                                             });
+                            for (const bool tables : {true, false, true}) // records, traverses, reads
+                            {
+                                const WithEntryTables with(tables);
+                                std::vector<std::size_t> seen;
+                                for_each_entry(mesh,
+                                               cells_with_neighbour(level, direction_t(dir)),
+                                               [&](const auto& s)
+                                               {
+                                                   seen.push_back(s[0].index);
+                                                   seen.push_back(s[1].index);
+                                               });
+                                EXPECT_EQ(seen, expected) << "level " << level << ", direction " << dir << ", tables " << tables;
+                                n_compared += seen.size();
+                            }
+                        });
+                }
+                EXPECT_GT(n_compared, 0u);
+            });
+    }
+
+    // A table is recorded once per parameters, and rebuilt at each call without tables.
+    TEST(stencil_table, recorded_once_per_parameters)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const WithEntryTables on(true);
+                auto mesh         = u.mesh(); // a copy: no table yet
+                const auto level  = mesh.max_level();
+                std::size_t count = 0;
+                auto kernel       = [&](const auto&)
+                {
+                    ++count;
+                };
+                n_set_builds = 0;
+                for_each_entry(mesh, counted_cells(level), kernel);
+                for_each_entry(mesh, counted_cells(level), kernel);
+                EXPECT_EQ(n_set_builds, 1u);
+                EXPECT_EQ(count, 2 * mesh[decltype(mesh)::mesh_id_t::cells][level].nb_cells());
+                for_each_entry(mesh, counted_cells(level - 1), kernel);
+                EXPECT_EQ(n_set_builds, 2u); // other parameters, other table
+                {
+                    const WithEntryTables off(false);
+                    for_each_entry(mesh, counted_cells(level), kernel);
+                    for_each_entry(mesh, counted_cells(level), kernel);
+                    EXPECT_EQ(n_set_builds, 4u);
+                }
+            });
+    }
+
+    // A children table gives, with the kernel a user writes, the bits of the
+    // projection of the B.C. into the outer ghosts, children two levels down included.
+    TEST(stencil_table, children_table_gives_the_bc_projection)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const auto& mesh = u.mesh();
+                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                auto bc_ghosts   = children_table<2>(
+                    [](const auto& m, std::size_t level, const direction_t& dir, int layer)
+                    {
+                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                        auto outside = difference(translate(m.get_union()[level], layer * dir),
+                                                  translate(m.domain(level), (layer - 1) * dir));
+                        return intersection(outside, m[m_id_t::reference][level]).on(level);
+                    },
+                    2);
+
+                fill_all(u, 0.5);
+                auto by_library       = u;
+                auto by_user          = u;
+                std::size_t n_entries = 0;
+                for (const bool tables : {true, false})
+                {
+                    const WithEntryTables with(tables);
+                    for (std::size_t level = mesh.max_level(); level-- > mesh.min_level() - 1;)
+                    {
+                        for_each_cartesian_direction<2>(
+                            [&](const auto& dir)
+                            {
+                                for (int layer = 1; layer <= 2; ++layer)
+                                {
+                                    project_bc(level, dir, layer, by_library);
+                                    for_each_entry(mesh,
+                                                   bc_ghosts(level, direction_t(dir), layer),
+                                                   [&](const auto& e)
+                                                   {
+                                                       double sum = 0;
+                                                       for (auto c : e.children)
+                                                       {
+                                                           sum += by_user[c];
+                                                       }
+                                                       if (!e.children.empty())
+                                                       {
+                                                           sum /= static_cast<double>(e.children.size());
+                                                       }
+                                                       by_user[e.cell] = sum;
+                                                       ++n_entries;
+                                                   });
+                                }
+                            });
+                    }
+                    EXPECT_TRUE(same_bits(by_library, by_user)) << "tables " << tables;
+                }
+                EXPECT_GT(n_entries, 0u);
+
+                // the entries are those of the library key, children two levels down included
+                std::size_t n_two_down = 0;
+                for (std::size_t level = mesh.max_level(); level-- > mesh.min_level() - 1;)
+                {
+                    for_each_cartesian_direction<2>(
+                        [&](const auto& dir)
+                        {
+                            for (int layer = 1; layer <= 2; ++layer)
+                            {
+                                const auto lib = detail::record_entries(
+                                    mesh,
+                                    detail::bc_projection_ghosts<2>{level, direction_code<2>(dir), static_cast<std::size_t>(layer), 0});
+                                const auto mine = detail::record_entries(mesh, bc_ghosts(level, direction_t(dir), layer));
+                                ASSERT_EQ(lib.entries.size(), mine.entries.size());
+                                EXPECT_EQ(lib.pool, mine.pool);
+                                for (std::size_t k = 0; k < lib.entries.size(); ++k)
+                                {
+                                    EXPECT_EQ(lib.entries[k].ghost, mine.entries[k].cell);
+                                    const auto& children = mine.entries[k].children;
+                                    if (children.count > 0)
+                                    {
+                                        const auto& fine = mesh[mesh_id_t::reference][level + 2];
+                                        const auto first = mine.pool[children.first];
+                                        for_each_interval(fine,
+                                                          [&](std::size_t, const auto& i, const auto&)
+                                                          {
+                                                              const auto start = static_cast<std::size_t>(i.index + i.start);
+                                                              n_two_down += first >= start && first < start + i.size() ? std::size_t{1}
+                                                                                                                       : std::size_t{0};
+                                                          });
+                                    }
+                                }
+                            }
+                        });
+                }
+                EXPECT_GT(n_two_down, 0u);
+            });
+    }
+
+    // Through CellRef, a vector field cell is a proxy: read, it is a value;
+    // assigned, it copies values, from another cell too.
+    TEST(stencil_table, vector_field_cells)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                auto v = make_vector_field<double, 3>("v", u.mesh());
+                fill_all(v, 0.3);
+                const CellRef a{3};
+                const CellRef b{7};
+                const CellRef c{11};
+
+                const CellValue<double, 3> va = v[a];
+                const CellValue<double, 3> vb = v[b];
+
+                v[c] = v[a] - v[b] * 2.0;
+                for (std::size_t n = 0; n < 3; ++n)
+                {
+                    EXPECT_EQ(v[c][n], va[n] - vb[n] * 2.0);
+                }
+
+                auto proxy = v[a]; // refers to a
+                proxy      = v[b]; // copies the values of b into a, does not move to b
+                for (std::size_t n = 0; n < 3; ++n)
+                {
+                    EXPECT_EQ(v[a][n], vb[n]);
+                }
+                v[b][0] = 42.;
+                EXPECT_EQ(v[a][0], vb[0]);
+
+                auto sum = zero_value(v);
+                sum += v[a];
+                sum += v[c];
+                sum /= 2.;
+                v[a] = sum;
+                for (std::size_t n = 0; n < 3; ++n)
+                {
+                    EXPECT_EQ(v[a][n], (vb[n] + (va[n] - vb[n] * 2.0)) / 2.);
+                }
+
+                // a scalar field cell is a reference to its value
+                auto& value = u[a];
+                value       = 5.;
+                EXPECT_EQ(u.data()[a.index], 5.);
+                EXPECT_EQ(zero_value(u), 0.);
+            });
+    }
+
+    // The same kernel text works on scalar and vector fields.
+    TEST(stencil_table, same_kernel_on_scalar_and_vector_fields)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const auto& mesh = u.mesh();
+                auto v           = make_vector_field<double, 2>("v", mesh);
+                for (std::size_t k = 0; k < u.array().size(); ++k)
+                {
+                    u.data()[k]         = std::cos(0.1 * static_cast<double>(k));
+                    v.data()[2 * k]     = u.data()[k];
+                    v.data()[2 * k + 1] = 2 * u.data()[k];
+                }
+                auto du         = make_scalar_field<double>("du", mesh, 0.);
+                auto dv         = make_vector_field<double, 2>("dv", mesh, 0.);
+                auto difference = [](auto& d, const auto& f)
+                {
+                    return [&](const auto& s)
+                    {
+                        d[s[0]] = f[s[1]] - f[s[0]];
+                    };
+                };
+                for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+                {
+                    for_each_entry(mesh, cells_with_neighbour(level, direction_t{1, 0}), difference(du, u));
+                    for_each_entry(mesh, cells_with_neighbour(level, direction_t{1, 0}), difference(dv, v));
+                }
+                bool same = true;
+                for (std::size_t k = 0; k < u.array().size(); ++k)
+                {
+                    same = same && dv.data()[2 * k] == du.data()[k] && dv.data()[2 * k + 1] == 2 * du.data()[k];
+                }
+                EXPECT_TRUE(same);
+            });
+    }
+}

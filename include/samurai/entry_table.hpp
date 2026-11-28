@@ -22,42 +22,26 @@
 
 #include "utils.hpp"
 
-// Entry tables: the traversal of a set expression kept as a flat list of
-// entries, so that a kernel applied again and again on the same mesh does not
-// traverse the set expression each time.
+// The engine of the entry tables (see stencil_table.hpp for the interface):
+// the traversal of a set expression kept as a flat list of entries, so that a
+// kernel applied again and again on the same mesh does not traverse the set
+// expression each time.
 //
 // A table is named by a key, a small struct that
 // - gives the type of the entries: `using entry_type = ...;`, any trivially
 //   copyable struct (Rows and Cells below cover the usual cases);
 // - holds, as members, everything the traversal depends on besides the mesh
 //   (level, direction, layer...), or nothing when the traversal depends on the
-//   mesh only. Two keys are the same when their bytes are, so
-//   a key is trivially copyable and has no padding: members of one integer
-//   type, std::size_t for instance, and direction_code() for a direction;
+//   mesh only. Two keys are the same when their bytes are, so a key is
+//   trivially copyable and has no padding: members of one integer type,
+//   std::size_t for instance, and direction_code() for a direction;
 // - knows how to produce the entries, by traversing the set expression:
 //       template <class Mesh, class Emit>
 //       void produce(const Mesh& mesh, Emit& emit) const; // calls emit(entry)
 //
-//     struct my_key
-//     {
-//         using entry_type = samurai::Rows<2>;
-//         std::size_t level;
-//
-//         void produce(const auto& mesh, auto& emit) const
-//         {
-//             auto set = ...; // depends on mesh and level only
-//             set([&](const auto& i, const auto& index)
-//                 {
-//                     emit(samurai::make_rows(mesh, i.size(), {{level, i.start, index}, {level, i.start + 1, index}}));
-//                 });
-//         }
-//     };
-//
-//     samurai::for_each_entry(mesh, my_key{level}, [&](const auto& rows) { ... });
-//
-// for_each_entry runs the kernel on the entries of the table when the mesh
-// keeps one, and on the entries produce() emits otherwise: the kernel is the
-// same, only where the entries come from changes.
+// for_each_table_entry(mesh, key, kernel) runs the kernel on the entries of the
+// table when the mesh keeps one, and on the entries produce() emits otherwise:
+// the kernel is the same, only where the entries come from changes.
 //
 // An entry with a variable number of cells holds a PoolRange:
 //     auto cells = emit.new_range();
@@ -66,35 +50,10 @@
 // and its kernel takes the pool as second argument:
 //     [&](const auto& entry, std::span<const std::size_t> pool)
 //     {
-//         for (const auto index : samurai::cells_of(pool, entry.cells)) { ... }
+//         for (const auto index : cells_of(pool, entry.cells)) { ... }
 //     }
 namespace samurai
 {
-    // N rows of `len` consecutive cells, each given by the storage index of its first cell.
-    template <std::size_t N>
-    struct Rows
-    {
-        std::size_t len;
-        std::array<std::size_t, N> at;
-    };
-
-    // N cells, given by their storage index.
-    template <std::size_t N>
-    using Cells = std::array<std::size_t, N>;
-
-    // `count` storage indices from `first` in the pool of the table.
-    struct PoolRange
-    {
-        std::size_t first;
-        std::size_t count;
-    };
-
-    // The storage indices of `range`.
-    inline std::span<const std::size_t> cells_of(std::span<const std::size_t> pool, const PoolRange& range)
-    {
-        return pool.subspan(range.first, range.count);
-    }
-
     // Whether meshes keep tables. Set the environment variable
     // SAMURAI_ENTRY_TABLES to 0 to always traverse the set expressions.
     inline bool& entry_tables_enabled()
@@ -109,6 +68,31 @@ namespace samurai
 
     namespace detail
     {
+        // N rows of `len` consecutive cells, each given by the storage index of its first cell.
+        template <std::size_t N>
+        struct Rows
+        {
+            std::size_t len;
+            std::array<std::size_t, N> at;
+        };
+
+        // N cells, given by their storage index.
+        template <std::size_t N>
+        using Cells = std::array<std::size_t, N>;
+
+        // `count` storage indices from `first` in the pool of the table.
+        struct PoolRange
+        {
+            std::size_t first;
+            std::size_t count;
+        };
+
+        // The storage indices of `range`.
+        inline std::span<const std::size_t> cells_of(std::span<const std::size_t> pool, const PoolRange& range)
+        {
+            return pool.subspan(range.first, range.count);
+        }
+
         template <class Key>
         constexpr void check_entry_table_key()
         {
@@ -385,42 +369,44 @@ namespace samurai
         };
     }
 
-    // Calls kernel(entry), or kernel(entry, pool), for each entry of `key` on
-    // `mesh`, in the order produce() emits them: from the table of the mesh when
-    // it keeps tables, by traversing the set expression otherwise.
-    template <class Mesh, class Key, class Kernel>
-    void for_each_entry(const Mesh& mesh, const Key& key, Kernel&& kernel)
+    namespace detail
     {
-        detail::check_entry_table_key<Key>();
-        if constexpr (detail::has_entry_tables<Mesh>)
+        // Calls kernel(entry), or kernel(entry, pool), for each entry of `key` on
+        // `mesh`, in the order produce() emits them: from the table of the mesh when
+        // it keeps tables, by traversing the set expression otherwise.
+        template <class Mesh, class Key, class Kernel>
+        void for_each_table_entry(const Mesh& mesh, const Key& key, Kernel&& kernel)
         {
-            if (entry_tables_enabled())
+            check_entry_table_key<Key>();
+            if constexpr (has_entry_tables<Mesh>)
             {
-                const auto& table = mesh.entry_tables().get(key, mesh);
-                const std::span<const std::size_t> pool(table.pool);
-                for (const auto& entry : table.entries)
+                if (entry_tables_enabled())
                 {
-                    detail::call_kernel(kernel, entry, pool);
+                    const auto& table = mesh.entry_tables().get(key, mesh);
+                    const std::span<const std::size_t> pool(table.pool);
+                    for (const auto& entry : table.entries)
+                    {
+                        call_kernel(kernel, entry, pool);
+                    }
+                    return;
                 }
-                return;
             }
+            std::vector<std::size_t> pool;
+            EntryForwarder<typename Key::entry_type, std::remove_reference_t<Kernel>> forwarder(kernel, pool);
+            key.produce(mesh, forwarder);
         }
-        std::vector<std::size_t> pool;
-        detail::EntryForwarder<typename Key::entry_type, std::remove_reference_t<Kernel>> forwarder(kernel, pool);
-        key.produce(mesh, forwarder);
-    }
 
-    // The rows of `len` cells along x from each of the given cells:
-    //     make_rows(mesh, i.size(), {{level, i.start, index}, {level + 1, 2 * i.start, 2 * index}})
-    template <class Mesh, std::size_t N>
-    auto
-    make_rows(const Mesh& mesh, std::size_t len, const detail::CellCoord<Mesh::dim, typename Mesh::interval_t::value_t> (&first_cells)[N])
-    {
-        Rows<N> rows{len, {}};
-        for (std::size_t k = 0; k < N; ++k)
+        // The rows of `len` cells along x from each of the given cells:
+        //     make_rows(mesh, i.size(), {{level, i.start, index}, {level + 1, 2 * i.start, 2 * index}})
+        template <class Mesh, std::size_t N>
+        auto make_rows(const Mesh& mesh, std::size_t len, const CellCoord<Mesh::dim, typename Mesh::interval_t::value_t> (&first_cells)[N])
         {
-            rows.at[k] = memory_offset(mesh, first_cells[k]);
+            Rows<N> rows{len, {}};
+            for (std::size_t k = 0; k < N; ++k)
+            {
+                rows.at[k] = memory_offset(mesh, first_cells[k]);
+            }
+            return rows;
         }
-        return rows;
     }
 }
