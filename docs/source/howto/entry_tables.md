@@ -1,87 +1,76 @@
-# How-to: keep the traversal of a set expression in an entry table
+# How-to: run a kernel on the cells of a set expression with an entry table
 
 This guide shows how to run a computation again and again on the cells a set expression selects, without traversing the set expression each time.
-You describe the cells once, in a key, and `samurai::for_each_entry` keeps what the traversal gives in a table of the mesh.
+You describe the cells once, in a table, and write a kernel that is called once per cell.
+The mesh keeps what the traversal gives and hands it back at each call.
 The ghost update of {{ project }} fills its ghosts this way.
 
 ## Before you start
 
 - You have a mesh and a field. See the {doc}`mesh how-to <mesh>` and the {doc}`field how-to <field>`.
-- You know how to traverse a set expression with a function of an interval `i` and an index `index`. See the {doc}`set algebra reference <../reference/subset>`.
+- You know how to build a set expression. See the {doc}`set algebra reference <../reference/subset>`.
 - Your computation runs many times between two changes of the mesh. A table is recorded the first time it is asked for, and dropped when the mesh rebuilds its cells: it pays off when it is read more than once.
-- Your set expression depends on the mesh and on a few integers only (a level, a direction, a number of layers). What it depends on becomes the members of the key.
+- Your set expression depends on the mesh and on a few parameters only: integers (a level, a number of layers) or directions.
 
-The examples read and write the values of a field through its storage, `field.data()`, where the cell of storage index `k` of a scalar field is `field.data()[k]`.
+The examples come from one program, `docs/source/howto/snippet/entry_tables/entry_table.cpp`, built with `-DBUILD_SNIPPETS=ON`.
+Include `samurai/stencil_table.hpp` to use entry tables.
 
-## Describe the entries with a key
+## Describe a stencil table
 
-A key is a struct that gives three things:
+A stencil table lays a stencil on each cell of a set expression.
+Create it with `samurai::stencil_table(set_function, stencil)`:
 
-- the type of the entries, `entry_type`. `samurai::Rows<N>` is N rows of consecutive cells of the same length, each given by the storage index of its first cell. `samurai::Cells<N>` is N cells. You can also write your own struct, as long as it is trivially copyable.
-- as members, what the set expression depends on besides the mesh.
-- a member function `produce(mesh, emit)` that traverses the set expression and calls `emit(entry)` for each entry.
+- `set_function` builds the set expression from the mesh and the parameters of the table. It must be a lambda without captures: pass what the set depends on as parameters, so that the table only depends on the mesh and on them.
+- `stencil` gives the cells of an entry, as offsets from the cell of the set. The order of the offsets is the role of each cell in the kernel.
 
-The following program defines the key `cell_and_next`: at one level, the rows of cells whose next cell along $x$ is also a cell.
-For each interval of the set, `samurai::make_rows` turns the first cell of the row and its next cell into storage indices:
+The following table selects, at one level, the cells whose next cell along $x$ is also a cell, and gives each of them with its next cell:
 
 ```{literalinclude} snippet/entry_tables/entry_table.cpp
   :language: c++
   :start-at: // The cells of one level
-  :end-before: int main
+  :end-before: auto du
+  :dedent:
 ```
 
-Two keys are the same when their bytes are the same.
-The members of a key must therefore be of one integer type, such as `std::size_t`, so that the struct has no padding.
-To keep a direction, store `samurai::direction_code(direction)` and get the vector back with `samurai::direction_from_code<dim>(code)`.
+## Run a kernel on a table
 
-## Run a kernel on the entries
-
-Call `samurai::for_each_entry(mesh, key, kernel)`.
-The kernel is a function of one entry.
-Here it computes, for each cell, the difference with its next cell, three times in a row:
+Call `samurai::for_each_entry(mesh, table(parameters...), kernel)`.
+The parameters are given to the set function after the mesh, here the level.
+The kernel is called once per cell of the set, with the cells of its stencil: `s[0]`, `s[1]`, ... in the order of the stencil.
+Read and write any field of the mesh with `field[s[k]]`.
+Here the kernel computes, for each cell, the difference with its next cell, three times in a row:
 
 ```{literalinclude} snippet/entry_tables/entry_table.cpp
   :language: c++
-  :start-at: // the kernel
+  :start-at: // the kernel: the difference
   :end-at: differences per step
   :dedent:
 ```
 
-The first call for a key records its table, by calling `produce`.
+The first call for a level records its table.
 The next calls read the table: the set expression is not traversed again.
-The entries come in the order `produce` emits them.
+The cells come in the order of the set traversal.
 
-## Use entries with a variable number of cells
+For a vector field, `field[s[k]]` gives the `n_comp` values of the cell.
+They take part in sums, differences and products by a number component by component, and an assignment copies them, so the same kernel works on scalar and vector fields.
+To start a sum, use `samurai::zero_value(field)`: a number for a scalar field, `n_comp` numbers for a vector field.
 
-When the number of cells changes from one entry to the next, put a `samurai::PoolRange` in your entry struct and fill it in `produce`:
+A direction can be a parameter of a table too: declare it as `samurai::DirectionVector<dim>` in the set function, and pass it to the table.
 
-```c++
-struct my_entry
-{
-    std::size_t cell;
-    samurai::PoolRange neighbours;
-};
+## Give each cell with its children
 
-// in produce
-my_entry entry{cell_index, emit.new_range()};
-emit.add(entry.neighbours, neighbour_index); // as many times as needed
-emit(entry);
+`samurai::children_table<dim>(set_function, max_depth)` gives each cell of the set with its children in the reference mesh, one level down.
+When a cell has no children there and `max_depth` is 2 or more, it gets its children up to `max_depth` levels down instead.
+The kernel receives `e.cell` and `e.children`, a range of cells:
+
+```{literalinclude} snippet/entry_tables/entry_table.cpp
+  :language: c++
+  :start-at: // The cells of the reference mesh
+  :end-at: means of children
+  :dedent:
 ```
 
-The kernel then takes the pool as second argument and reads the cells of the range with `samurai::cells_of`:
-
-```c++
-samurai::for_each_entry(mesh, my_key{level},
-                        [&](const auto& entry, std::span<const std::size_t> pool)
-                        {
-                            for (const auto neighbour : samurai::cells_of(pool, entry.neighbours))
-                            {
-                                // ...
-                            }
-                        });
-```
-
-Fill one range at a time: `emit.add` appends to the range opened last.
+The children come in the order of a set traversal: $x$ fastest.
 
 ## Run without tables
 
@@ -96,8 +85,6 @@ This is the way to compare both paths, or to save the memory of the tables.
 In a program, `samurai::entry_tables_enabled() = false;` does the same for the calls that follow: the tables already recorded stay in their mesh until it rebuilds its cells.
 Set it before any thread calls `for_each_entry`.
 
-A mesh type that has no `entry_tables()` member also runs without tables.
-
 ## Know when a table is dropped
 
 A mesh empties its tables each time it rebuilds its cells or the meshes of its neighbours: after a mesh adaptation or a load balancing, the next call records the table again.
@@ -109,5 +96,5 @@ Change the configuration of a mesh before the first call to `for_each_entry`.
 ## Next steps
 
 - {doc}`Loop over cells <loop>`: the loops to use when the computation runs once.
-- {doc}`Set algebra reference <../reference/subset>`: the set expressions a key can traverse.
+- {doc}`Set algebra reference <../reference/subset>`: the set expressions a table can select.
 - {doc}`Measure execution time <timers>`: find the computations worth a table.
