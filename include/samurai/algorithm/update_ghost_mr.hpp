@@ -45,7 +45,7 @@
 #include "../numeric/projection.hpp"
 #include "../timers.hpp"
 
-#include "ghost_entries.hpp"      // projection_ghosts, prediction_ghosts
+#include "ghost_entries.hpp"      // projection_table, prediction_table
 #include "update_outer_ghost.hpp" // update_outer_ghosts
 #include "update_periodic.hpp"    // update_ghost_periodic
 #include "update_subdomain.hpp"   // outer_subdomain_corner
@@ -217,16 +217,18 @@ namespace samurai::detail
         constexpr std::size_t dim        = Field::dim;
         constexpr std::size_t pred_order = Field::mesh_t::config_t::prediction_stencil_radius;
         // the kernels, on every field
-        auto project = [&](const auto& rows)
+        auto project = [&](const auto& s)
         {
-            project_entry(field, rows);
-            (project_entry(other_fields, rows), ...);
+            project_entry(field, s);
+            (project_entry(other_fields, s), ...);
         };
-        auto predict = [&](const auto& entry)
+        auto predict = [&](const auto& row)
         {
-            predict_entry<pred_order>(field, entry);
-            (predict_entry<pred_order>(other_fields, entry), ...);
+            predict_row<pred_order>(field, row);
+            (predict_row<pred_order>(other_fields, row), ...);
         };
+        const auto projection = projection_table<dim>();
+        const auto prediction = prediction_table<dim, pred_order>();
 
         const auto& mesh      = field.mesh();
         auto max_level        = mesh.max_level();
@@ -253,13 +255,13 @@ namespace samurai::detail
 
             if (level > min_level)
             {
-                detail::for_each_table_entry(mesh, projection_ghosts<dim>{level - 1}, project);
+                for_each_entry(mesh, projection(level - 1), project);
             }
         }
 
         for (std::size_t level = min_level + 1; level <= max_level; ++level)
         {
-            detail::for_each_table_entry(mesh, prediction_ghosts<dim, pred_order>{level}, predict);
+            for_each_table_row(mesh, prediction(level), predict);
             exchange_subdomains_merged(level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
         }

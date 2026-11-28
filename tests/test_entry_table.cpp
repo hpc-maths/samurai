@@ -549,14 +549,14 @@ namespace samurai
                             intersection(mesh[mesh_id_t::reference][level], mesh[mesh_id_t::proj_cells][level - 1])
                                 .on(level - 1)
                                 .apply_op(variadic_projection(s_ref, v_ref));
-                            detail::for_each_table_entry(mesh,
-                                                         detail::projection_ghosts<dim>{level - 1},
-                                                         [&](const auto& rows)
-                                                         {
-                                                             detail::project_entry(s_new, rows);
-                                                             detail::project_entry(v_new, rows);
-                                                             ++n_projected;
-                                                         });
+                            for_each_entry(mesh,
+                                           detail::projection_table<dim>()(level - 1),
+                                           [&](const auto& cell_and_children)
+                                           {
+                                               detail::project_entry(s_new, cell_and_children);
+                                               detail::project_entry(v_new, cell_and_children);
+                                               ++n_projected;
+                                           });
                             EXPECT_TRUE(same_bits(s_ref, s_new) && same_bits(v_ref, v_new))
                                 << "field projection to level " << level - 1 << ", tables " << tables;
 
@@ -569,14 +569,14 @@ namespace samurai
                             intersection(pred_ghosts, mesh.subdomain(level), mesh[mesh_id_t::all_cells][level - 1])
                                 .on(level)
                                 .apply_op(variadic_prediction<radius, false>(s_ref, v_ref));
-                            detail::for_each_table_entry(mesh,
-                                                         detail::prediction_ghosts<dim, radius>{level},
-                                                         [&](const auto& entry)
-                                                         {
-                                                             detail::predict_entry<radius>(s_new, entry);
-                                                             detail::predict_entry<radius>(v_new, entry);
-                                                             ++n_predicted;
-                                                         });
+                            detail::for_each_table_row(mesh,
+                                                       detail::prediction_table<dim, radius>()(level),
+                                                       [&](const auto& row)
+                                                       {
+                                                           detail::predict_row<radius>(s_new, row);
+                                                           detail::predict_row<radius>(v_new, row);
+                                                           ++n_predicted;
+                                                       });
                             EXPECT_TRUE(same_bits(s_ref, s_new) && same_bits(v_ref, v_new))
                                 << "prediction at level " << level << ", tables " << tables;
 
@@ -688,8 +688,8 @@ namespace samurai
                 for_each_cartesian_direction<dim>(
                     [&](const auto& direction)
                     {
-                        const auto dir   = direction_code<dim>(direction);
-                        const auto table = detail::record_entries(adapted, detail::bc_projection_ghosts<dim>{level, dir, 1, 0});
+                        const DirectionVector<dim> dir(direction);
+                        const auto table = detail::record_entries(adapted, detail::bc_projection_table<dim>()(level, dir, std::size_t{1}));
                         n_projected += table.entries.size();
                         n_children += table.pool.size();
                         for (std::size_t layer = 2; layer <= ghost_width; ++layer)
@@ -697,18 +697,22 @@ namespace samurai
                             // layers 2 and 3: stencils of 4 and 6 cells
                             if (layer == 2)
                             {
-                                n_at_cells += detail::record_entries(adapted, detail::extrapolated_ghosts_at_cells<dim, 4>{level, dir, layer})
+                                n_at_cells += detail::record_entries(adapted,
+                                                                     detail::extrapolated_ghosts_at_cells_table<dim, 4>()(level, dir, layer))
                                                   .entries.size();
-                                n_at_ghosts += detail::record_entries(adapted,
-                                                                      detail::extrapolated_ghosts_at_inner_ghosts<dim, 4>{level, dir, layer})
+                                n_at_ghosts += detail::record_entries(
+                                                   adapted,
+                                                   detail::extrapolated_ghosts_at_inner_ghosts_table<dim, 4>()(level, dir, layer))
                                                    .entries.size();
                             }
                             else if (layer == 3)
                             {
-                                n_at_cells += detail::record_entries(adapted, detail::extrapolated_ghosts_at_cells<dim, 6>{level, dir, layer})
+                                n_at_cells += detail::record_entries(adapted,
+                                                                     detail::extrapolated_ghosts_at_cells_table<dim, 6>()(level, dir, layer))
                                                   .entries.size();
-                                n_at_ghosts += detail::record_entries(adapted,
-                                                                      detail::extrapolated_ghosts_at_inner_ghosts<dim, 6>{level, dir, layer})
+                                n_at_ghosts += detail::record_entries(
+                                                   adapted,
+                                                   detail::extrapolated_ghosts_at_inner_ghosts_table<dim, 6>()(level, dir, layer))
                                                    .entries.size();
                             }
                         }
@@ -732,9 +736,12 @@ namespace samurai
         const DirectionVector<dim> diagonal{1, 1};
         const DirectionVector<dim> cartesian{1, 0};
 
-        // no corner ghost below the level 0
-        const detail::corner_ghosts_below<dim> below_level_0{0, direction_code<dim>(diagonal)};
-        EXPECT_TRUE(detail::record_entries(mesh, below_level_0).entries.empty());
+        // no corner ghost below the level 0: the field is left as it is
+        auto u = make_scalar_field<double>("u", mesh, 1.);
+        fill_all(u, 0.4);
+        const auto before = u;
+        project_corner_below(0, diagonal, u);
+        EXPECT_TRUE(same_bits(u, before));
 
         // a cartesian direction has no off-diagonal ghost
         std::size_t n_offsets = 0;
@@ -898,7 +905,10 @@ namespace samurai
             for_each_cartesian_direction<dim>(
                 [&](const auto& direction)
                 {
-                    const detail::bc_projection_ghosts<dim> key{level, direction_code<dim>(direction), 1, 1};
+                    const auto key = detail::bc_projection_left_out_table<dim>()(level,
+                                                                                 DirectionVector<dim>(direction),
+                                                                                 std::size_t{1},
+                                                                                 std::size_t{1});
                     n_projection += detail::record_entries(adapted, key).entries.size();
                 });
         }

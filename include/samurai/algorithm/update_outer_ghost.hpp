@@ -37,94 +37,62 @@ namespace samurai
             return field.mesh().domain().is_box() ? std::size_t{0} : static_cast<std::size_t>(bc_ghost_layers(field));
         }
 
-        // Calls f(i, index) on the intervals of `ghosts`, without those within
-        // `n_left_out` cells of the boundary of `level` in any direction.
-        template <class Mesh, class Set, class Func>
-        void for_each_ghost_interval(const Mesh& mesh, std::size_t level, std::size_t n_left_out, Set& ghosts, Func&& f)
+        // The cells of `ghosts`, without those within `n_left_out` cells of the
+        // boundary of `level` in any direction, as a level cell array.
+        template <class Mesh, class Set>
+        auto without_left_out_ghosts(const Mesh& mesh, std::size_t level, std::size_t n_left_out, const Set& ghosts)
         {
+            using lca_t = typename Mesh::lca_type;
             if (n_left_out == 0)
             {
-                ghosts(f);
+                return lca_t(ghosts);
             }
-            else
-            {
-                auto bc_ghosts_in_other_directions = domain_boundary_outer_layer(mesh, level, static_cast<int>(n_left_out));
-                difference(ghosts, bc_ghosts_in_other_directions)(f);
-            }
+            return lca_t(difference(ghosts, domain_boundary_outer_layer(mesh, level, static_cast<int>(n_left_out))));
         }
-
-        // A ghost outside the domain and its children in the reference mesh.
-        struct BcProjectionEntry
-        {
-            std::size_t ghost;
-            PoolRange children;
-        };
 
         // The ghosts of `level` in the layer `layer` outside the domain in
         // `direction`, facing the union: those project_bc fills with the mean
-        // of their children, at level + 1 or, when they have none there, at
-        // level + 2, without the n_left_out layers of bc_ghost_layers_left_out.
-        template <std::size_t dim>
-        struct bc_projection_ghosts
+        // of their children.
+        template <class Mesh, std::size_t dim>
+        auto bc_projection_ghosts(const Mesh& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
         {
-            using entry_type = BcProjectionEntry;
+            using mesh_id_t         = typename Mesh::mesh_id_t;
+            const auto signed_layer = static_cast<int>(layer);
+            // only the layer `layer`: the closer ones are removed with the domain translated by (layer - 1) * direction
+            auto outside_layer = difference(translate(mesh.get_union()[level], signed_layer * direction),
+                                            translate(mesh.domain(level), (signed_layer - 1) * direction));
+            return intersection(outside_layer, mesh[mesh_id_t::reference][level]).on(level);
+        }
 
-            std::size_t level;
-            std::size_t direction;
-            std::size_t layer;
-            std::size_t n_left_out;
+        // These ghosts with their children at level + 1 or, when they have
+        // none there, at level + 2. On a box domain.
+        template <std::size_t dim>
+        auto bc_projection_table()
+        {
+            return children_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
+                {
+                    return bc_projection_ghosts(mesh, level, direction, layer);
+                },
+                2);
+        }
 
-            template <class Mesh, class Emit>
-            void produce(const Mesh& mesh, Emit& emit) const
-            {
-                using mesh_id_t = typename Mesh::mesh_id_t;
-                using lca_t     = typename Mesh::lca_type;
-
-                const auto dir          = direction_from_code<dim>(direction);
-                const auto signed_layer = static_cast<int>(layer);
-                const auto& domain      = mesh.domain(level);
-                const auto& inner       = mesh.get_union()[level];
-
-                // only the layer `layer`: the closer ones are removed with the domain translated by (layer - 1) * direction
-                auto outside_layer     = difference(translate(inner, signed_layer * dir), translate(domain, (signed_layer - 1) * dir));
-                auto projection_ghosts = intersection(outside_layer, mesh[mesh_id_t::reference][level]).on(level);
-
-                lca_t ghost_lca(level, mesh.origin_point(), mesh.scaling_factor());
-                for_each_ghost_interval(
-                    mesh,
-                    level,
-                    n_left_out,
-                    projection_ghosts,
-                    [&](const auto& i, const auto& index)
-                    {
-                        const auto first = memory_offset(mesh, {level, i.start, index});
-                        for (auto ii = i.start; ii < i.end; ++ii)
-                        {
-                            BcProjectionEntry entry{first + static_cast<std::size_t>(ii - i.start), emit.new_range()};
-                            ghost_lca.add_point_back(ii, index); // only the current ghost
-                            for (auto children_level = level + 1; children_level <= level + 2 && entry.children.count == 0; ++children_level)
-                            {
-                                auto children = intersection(self(ghost_lca).on(children_level), mesh[mesh_id_t::reference][children_level]);
-                                children(
-                                    [&](const auto& i_child, const auto& index_child)
-                                    {
-                                        const auto first_child = memory_offset(mesh, {children_level, i_child.start, index_child});
-                                        for (std::size_t k = 0; k < i_child.size(); ++k)
-                                        {
-                                            emit.add(entry.children, first_child + k);
-                                        }
-                                    });
-                            }
-                            ghost_lca.clear();
-                            emit(entry);
-                        }
-                    });
-            }
-        };
+        // The same, without the n_left_out layers of bc_ghost_layers_left_out:
+        // on a domain with a hole.
+        template <std::size_t dim>
+        auto bc_projection_left_out_table()
+        {
+            return children_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer, std::size_t n_left_out)
+                {
+                    return without_left_out_ghosts(mesh, level, n_left_out, bc_projection_ghosts(mesh, level, direction, layer));
+                },
+                2);
+        }
 
         // The sum of the children from 0, divided by their number.
         template <class Field>
-        void project_children(Field& field, const ChildrenEntry& e)
+        SAMURAI_INLINE void project_children(Field& field, const ChildrenEntry& e)
         {
             for (auto c : e.children)
             {
@@ -150,20 +118,26 @@ namespace samurai
 
         assert(layer > 0 && layer <= mesh.max_stencil_radius());
 
-        detail::for_each_table_entry(
-            mesh,
-            detail::bc_projection_ghosts<Field::dim>{proj_level,
-                                                     direction_code<Field::dim>(direction),
-                                                     static_cast<std::size_t>(layer),
-                                                     detail::bc_ghost_layers_left_out(field)},
-            [&](const auto& entry, std::span<const std::size_t> pool)
-            {
+        auto project = [&](const ChildrenEntry& e)
+        {
 #ifndef SAMURAI_WITH_MPI
-                // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
-                assert(entry.children.count > 0 || !mesh.domain().is_box());
+            // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
+            assert(!e.children.empty() || !mesh.domain().is_box());
 #endif
-                detail::project_children(field, ChildrenEntry{CellRef{entry.ghost}, CellRange(detail::cells_of(pool, entry.children))});
-            });
+            detail::project_children(field, e);
+        };
+        const DirectionVector<Field::dim> dir(direction);
+        const auto n_left_out = detail::bc_ghost_layers_left_out(field);
+        if (n_left_out == 0)
+        {
+            for_each_entry(mesh, detail::bc_projection_table<Field::dim>()(proj_level, dir, static_cast<std::size_t>(layer)), project);
+        }
+        else
+        {
+            for_each_entry(mesh,
+                           detail::bc_projection_left_out_table<Field::dim>()(proj_level, dir, static_cast<std::size_t>(layer), n_left_out),
+                           project);
+        }
     }
 
     /**
@@ -213,114 +187,59 @@ namespace samurai
         // those predict_bc copies from their parent, without the n_left_out
         // layers of bc_ghost_layers_left_out.
         template <std::size_t dim>
-        struct bc_prediction_ghosts
+        auto bc_prediction_table()
         {
-            using entry_type = Cells<2>;
+            return stencil_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t n_layers, std::size_t n_left_out)
+                {
+                    using mesh_id_t      = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    const auto bc_ghosts = domain_boundary_outer_layer(mesh, level - 1, direction, static_cast<int>(n_layers));
+                    return without_left_out_ghosts(mesh,
+                                                   level,
+                                                   n_left_out,
+                                                   intersection(bc_ghosts, mesh[mesh_id_t::reference][level]).on(level));
+                },
+                [](std::size_t, const DirectionVector<dim>&, std::size_t, std::size_t)
+                {
+                    LevelStencil<2, dim> stencil{
+                        {-1, 0},
+                        {}
+                    }; // the parent, then the ghost
+                    stencil.offsets.fill(0);
+                    return stencil;
+                });
+        }
 
-            std::size_t level;
-            std::size_t direction;
-            std::size_t n_layers;
-            std::size_t n_left_out;
-
-            template <class Mesh, class Emit>
-            void produce(const Mesh& mesh, Emit& emit) const
-            {
-                using mesh_id_t = typename Mesh::mesh_id_t;
-
-                const auto dir       = direction_from_code<dim>(direction);
-                const auto bc_ghosts = domain_boundary_outer_layer(mesh, level - 1, dir, static_cast<int>(n_layers));
-                auto ghosts          = intersection(bc_ghosts, mesh[mesh_id_t::reference][level]).on(level);
-                for_each_ghost_interval(
-                    mesh,
-                    level,
-                    n_left_out,
-                    ghosts,
-                    [&](const auto& i, const auto& index)
-                    {
-                        for (auto ii = i.start; ii < i.end; ++ii)
-                        {
-                            emit(entry_type{memory_offset(mesh, {level - 1, ii >> 1, index >> 1}), memory_offset(mesh, {level, ii, index})});
-                        }
-                    });
-            }
-        };
-
-        // The corner ghosts at level - 1 and level - 2 below the corner ghosts
+        // The corner ghosts at level - delta_l below the outer corner ghosts
         // of `level` in the diagonal `direction`, each after the cell it is
         // copied from: its corner-most child at `level`, when it exists.
         template <std::size_t dim>
-        struct corner_ghosts_below
+        auto corner_below_table()
         {
-            using entry_type = Cells<2>;
-
-            std::size_t level;
-            std::size_t direction;
-
-            template <class Mesh, class Emit>
-            void produce(const Mesh& mesh, Emit& emit) const
-            {
-                using mesh_id_t = typename Mesh::mesh_id_t;
-                using coord_t   = typename Mesh::lca_type::all_coord_type;
-
-                if (level == 0)
+            return stencil_table(
+                [](const auto& mesh, std::size_t proj_level, const DirectionVector<dim>& dir, std::size_t delta)
                 {
-                    return;
-                }
-                const auto dir = direction_from_code<dim>(direction);
-                for (std::size_t delta_l = 1; delta_l <= 2; ++delta_l) // lower level (1 or 2)
-                {
-                    auto proj_level = level - delta_l;
-
-                    // The source is the corner ghost at `level`, whether the corner has cells at `level`
-                    // (ghost filled by polynomial extrapolation) or not (ghost filled by the projection
-                    // from level+1, which has already been done since the levels are processed from fine
-                    // to coarse). This cascade fills the corner ghosts at every level below the corner
-                    // cells, even when max_level - min_level > 2.
+                    using mesh_id_t        = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    const auto level       = proj_level + delta;
                     auto fine_inner_corner = self(mesh.corner(dir)).on(level);
                     auto fine_outer_corner = intersection(translate(fine_inner_corner, dir), mesh[mesh_id_t::reference][level]);
-                    auto projection_ghost  = intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]);
-
-                    // Each coarse corner ghost is copied from its corner-most child at `level`, the cell at
-                    // the reconstructed fixed-parity position (ii << delta_l) + offset. projection_ghost keeps
-                    // a coarse ghost as soon as one of its children lies in the reference array, but on an
-                    // adapted mesh whose refinement reaches the domain boundary the corner-most child may be
-                    // absent while another child is present. The child is therefore looked up per cell and
-                    // copied only when it exists.
-                    const auto& ref_level = mesh[mesh_id_t::reference][level];
-                    projection_ghost(
-                        [&](const auto& i, const auto& index)
-                        {
-                            using index_t = std::decay_t<decltype(index)>;
-
-                            index_t index_child = index << delta_l;
-                            for (std::size_t d = 0; d < dim - 1; ++d)
-                            {
-                                index_child[d] += dir[d + 1] == -1 ? ((1 << delta_l) - 1) : 0;
-                            }
-
-                            coord_t child_coord;
-                            auto i_child = (i.start << delta_l) + (dir[0] == -1 ? ((1 << delta_l) - 1) : 0);
-                            for (auto ii = i.start; ii < i.end; ++ii, i_child += (1 << delta_l))
-                            {
-                                child_coord[0] = i_child;
-                                for (std::size_t d = 1; d < dim; ++d)
-                                {
-                                    child_coord[d] = index_child[d - 1];
-                                }
-                                if (find(ref_level, child_coord) >= 0)
-                                {
-                                    emit(entry_type{memory_offset(mesh, {level, i_child, index_child}),
-                                                    memory_offset(mesh, {proj_level, ii, index})});
-                                }
-                            }
-                        });
-                    if (proj_level == 0)
+                    return intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]).on(proj_level);
+                },
+                [](std::size_t, const DirectionVector<dim>& dir, std::size_t delta)
+                {
+                    LevelStencil<2, dim> stencil{
+                        {static_cast<int>(delta), 0},
+                        {}
+                    };
+                    stencil.offsets.fill(0);
+                    for (std::size_t d = 0; d < dim; ++d)
                     {
-                        break;
+                        stencil.offsets(0, d) = dir[d] == -1 ? (1 << delta) - 1 : 0;
                     }
-                }
-            }
-        };
+                    return stencil;
+                },
+                MissingCells::skip);
+        }
     }
 
     // Prediction of order 0 of the B.C. ghosts at pred_level - 1 to their
@@ -329,17 +248,17 @@ namespace samurai
     void predict_bc(std::size_t pred_level, const DirectionVector<Field::dim>& direction, Field& field)
     {
         const auto& mesh      = field.mesh();
-        const auto dir        = direction_code<Field::dim>(direction);
         const auto n_left_out = detail::bc_ghost_layers_left_out(field);
         const auto n_layers   = static_cast<std::size_t>(detail::bc_ghost_layers(field));
 
-        detail::for_each_table_entry(mesh,
-                                     detail::bc_prediction_ghosts<Field::dim>{pred_level, dir, n_layers, n_left_out},
-                                     [&](const auto& cells)
-                                     {
-                                         detail::stop_on_nan(field, CellRef{cells[0]}, CellRef{cells[1]}, "prediction of the B.C.");
-                                         detail::extrapolate_cells(field, cells);
-                                     });
+        const auto table = detail::bc_prediction_table<Field::dim>();
+        for_each_entry(mesh,
+                       table(pred_level, DirectionVector<Field::dim>(direction), n_layers, n_left_out),
+                       [&](const auto& s)
+                       {
+                           detail::stop_on_nan(field, s[0], s[1], "prediction of the B.C.");
+                           detail::extrapolate_cells(field, s);
+                       });
     }
 
     /**
@@ -350,12 +269,25 @@ namespace samurai
     {
         // A plain copy, left unchecked for NaN: the corner ghost it reads is
         // not always filled at this point (seen on adapted 3D meshes).
-        detail::for_each_table_entry(field.mesh(),
-                                     detail::corner_ghosts_below<Field::dim>{level, direction_code<Field::dim>(direction)},
-                                     [&](const auto& cells)
-                                     {
-                                         detail::extrapolate_cells(field, cells);
-                                     });
+        if (level == 0)
+        {
+            return;
+        }
+        const DirectionVector<Field::dim> dir(direction);
+        for (std::size_t delta_l = 1; delta_l <= 2; ++delta_l) // lower level (1 or 2)
+        {
+            const auto proj_level = level - delta_l;
+            for_each_entry(field.mesh(),
+                           detail::corner_below_table<Field::dim>()(proj_level, dir, delta_l),
+                           [&](const auto& s)
+                           {
+                               detail::extrapolate_cells(field, s);
+                           });
+            if (proj_level == 0)
+            {
+                break;
+            }
+        }
     }
 
     // Field projection of the corner ghosts at `level` to level-1 and level-2,
