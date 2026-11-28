@@ -61,12 +61,20 @@ namespace samurai::detail
         }
     };
 
-    // The arithmetic of projection_op_.
+    // The arithmetic of projection_op_: the cell k of the destination row gets
+    // the mean of the cells 2k and 2k + 1 of each source row.
     template <class Field, std::size_t N>
     void project_entry(Field& field, const Rows<N>& rows)
     {
-        auto* data = field.data();
-        project_rows<Field::dim, Field::n_comp>(data, rows.at[0], data, std::span(rows.at).template subspan<1>(), rows.len);
+        for (std::size_t k = 0; k < rows.len; ++k)
+        {
+            std::array<std::size_t, N - 1> first_children;
+            for (std::size_t r = 1; r < N; ++r)
+            {
+                first_children[r - 1] = rows.at[r] + 2 * k;
+            }
+            project_cell<Field::dim>(field, CellRef{rows.at[0] + k}, field, first_children);
+        }
     }
 
     //////////////////////////////////////////////////////////////////////

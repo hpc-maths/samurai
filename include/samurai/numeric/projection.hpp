@@ -3,8 +3,10 @@
 
 #pragma once
 
-#include <span>
+#include <array>
+#include <cstddef>
 
+#include "../cell_ref.hpp"
 #include "../operators_base.hpp"
 #include "../static_algorithm.hpp"
 
@@ -16,34 +18,32 @@ namespace samurai
 
     namespace detail
     {
-        // Field projection of `len` cells of a row: the cell k of the row that
-        // starts at the storage index `dest_row` gets the mean of its 2^dim
-        // children, the cells 2k and 2k + 1 of each of the 2^(dim-1) rows that
-        // start at `src_rows`. The n_comp components of a cell are next to each other.
-        template <std::size_t dim, std::size_t n_comp, class Dest, class Src>
-        SAMURAI_INLINE void project_rows(Dest* dest,
-                                         std::size_t dest_row,
-                                         const Src* src,
-                                         std::span<const std::size_t, std::size_t{1} << (dim - 1)> src_rows,
-                                         std::size_t len)
+        // Field projection of one cell: `cell` of `dest` gets the mean of its
+        // 2^dim children in `src`, the cells c and c + 1 for each c of
+        // `first_children`, one per row of children. The sum is kept in double
+        // whatever the value type of the fields.
+        template <std::size_t dim, class Dest, class Src, std::size_t n_rows>
+        SAMURAI_INLINE void project_cell(Dest& dest, CellRef cell, const Src& src, const std::array<std::size_t, n_rows>& first_children)
         {
-            constexpr double inv = 1.0 / static_cast<double>(1ULL << dim);
-
-            for (std::size_t ii = 0, i_f = 0; ii < len; ++ii, i_f += 2)
+            constexpr double inv = 1.0 / static_cast<double>(std::size_t{1} << dim);
+            if constexpr (Src::is_scalar)
             {
-                std::array<double, n_comp> sum;
-                sum.fill(0);
-                for (const auto src_row : src_rows)
+                double sum = 0;
+                for (const auto c : first_children)
                 {
-                    for (std::size_t n = 0; n < n_comp; ++n)
-                    {
-                        sum[n] += src[(src_row + i_f) * n_comp + n] + src[(src_row + i_f + 1) * n_comp + n];
-                    }
+                    sum += src[CellRef{c}] + src[CellRef{c + 1}];
                 }
-                for (std::size_t n = 0; n < n_comp; ++n)
+                dest[cell] = static_cast<typename Dest::value_type>(sum * inv);
+            }
+            else
+            {
+                CellValue<double, Src::n_comp> sum;
+                sum.values.fill(0);
+                for (const auto c : first_children)
                 {
-                    dest[(dest_row + ii) * n_comp + n] = sum[n] * inv;
+                    sum += src[CellRef{c}] + src[CellRef{c + 1}];
                 }
+                dest[cell] = sum * inv;
             }
         }
     }
@@ -77,7 +77,15 @@ namespace samurai
                     });
             }
 
-            detail::project_rows<dim, SRC::n_comp>(dest.data(), dst_offsets, src.data(), src_offsets, i.size());
+            for (std::size_t ii = 0; ii < i.size(); ++ii)
+            {
+                std::array<std::size_t, std::size_t{1} << (dim - 1)> first_children;
+                for (std::size_t r = 0; r < first_children.size(); ++r)
+                {
+                    first_children[r] = src_offsets[r] + 2 * ii;
+                }
+                detail::project_cell<dim>(dest, CellRef{dst_offsets + ii}, src, first_children);
+            }
         }
     };
 
