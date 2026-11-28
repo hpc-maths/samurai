@@ -55,11 +55,44 @@ For a vector field, `field[s[k]]` gives the `n_comp` values of the cell.
 They take part in sums, differences and products by a number component by component, and an assignment copies them, so the same kernel works on scalar and vector fields.
 To start a sum, use `samurai::zero_value(field)`: a number for a scalar field, `n_comp` numbers for a vector field.
 
-A direction can be a parameter of a table too: declare it as `samurai::DirectionVector<dim>` in the set function, and pass it to the table.
+A vector can be a parameter of a table too, such as a direction: declare it as `samurai::DirectionVector<dim>` in the set function, and pass it to the table.
+
+If the set function needs a temporary level cell array, return the level cell array built from the set expression, `lca_type(expression)`: an expression must not refer to a level cell array that dies with the function.
+
+## Reach cells at other levels
+
+A `samurai::LevelStencil<N, dim>` gives each cell of the stencil a level shift: `level_shift[k]` levels finer (positive) or coarser (negative).
+Its offsets start from the position of the cell at that level: $2^{shift} x$ for a finer level, $x / 2^{-shift}$ rounded down for a coarser one.
+For instance, the cell and its parent:
+
+```c++
+samurai::LevelStencil<2, dim> cell_and_parent{{0, -1}, {}};
+cell_and_parent.offsets.fill(0);
+```
+
+`s.coords` gives the coordinates of the cell of the set, to tell the children of a parent apart.
+
+When a cell of the stencil may be missing from the reference mesh, pass `samurai::MissingCells::skip` as last argument of `stencil_table`: the cells whose stencil is not complete get no entry.
+
+## Compute the stencil from the parameters
+
+When the stencil depends on the parameters of the table, give a function in place of the stencil: a lambda without captures that takes the parameters, without the mesh, and returns a `Stencil` or a `LevelStencil`.
+
+```c++
+auto layered = samurai::stencil_table(set_function,
+                                      [](std::size_t level, std::size_t layer)
+                                      {
+                                          samurai::Stencil<2, dim> stencil{};
+                                          stencil(1, 0) = static_cast<int>(layer);
+                                          return stencil;
+                                      });
+```
+
+The parameters alone then name the table, and the stencil is only computed when the table is recorded.
 
 ## Give each cell with its children
 
-`samurai::children_table<dim>(set_function, max_depth)` gives each cell of the set with its children in the reference mesh, one level down.
+`samurai::children_table(set_function, max_depth)` gives each cell of the set with its children in the reference mesh, one level down.
 When a cell has no children there and `max_depth` is 2 or more, it gets its children up to `max_depth` levels down instead.
 The kernel receives `e.cell` and `e.children`, a range of cells:
 
@@ -71,6 +104,12 @@ The kernel receives `e.cell` and `e.children`, a range of cells:
 ```
 
 The children come in the order of a set traversal: $x$ fastest.
+
+## Write another family
+
+`stencil_table` and `children_table` are shorthands for `samurai::table(set_function, family)`, with the stencil and children families of `samurai/tables/stencil.hpp` and `samurai/tables/children.hpp`.
+A family says what a table keeps and how the kernel sees it: a trivially copyable struct whose members are 8-byte integers, with a `row_type`, a `record` member that emits the rows of the cells of the set, and a `visitor` member that calls the kernel on them.
+`samurai/table.hpp` describes this contract, and the two families of the library are examples of it.
 
 ## Run without tables
 

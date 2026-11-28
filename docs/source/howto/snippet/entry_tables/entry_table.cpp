@@ -71,7 +71,7 @@ int main(int argc, char* argv[])
 
     // The cells of the reference mesh at one level that the cells of the next
     // level cover
-    auto covered_cells = samurai::children_table<dim>(
+    auto covered_cells = samurai::children_table(
         [](const auto& m, std::size_t level)
         {
             return samurai::intersection(
