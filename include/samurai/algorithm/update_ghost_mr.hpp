@@ -200,7 +200,7 @@ namespace samurai::detail
         constexpr std::size_t dim        = Field::dim;
         constexpr std::size_t pred_order = Field::mesh_t::config_t::prediction_stencil_radius;
         const auto field_projection      = field_projection_table<dim>();
-        const auto prediction            = prediction_table<dim, pred_order>();
+        const auto prediction_entries    = prediction_table<dim, pred_order>();
 
         // Field by field, each on the tables of its own mesh: the fields need
         // not share a mesh.
@@ -216,7 +216,7 @@ namespace samurai::detail
         auto predict = [&](auto& f, std::size_t level)
         {
             for_each_table_row(f.mesh(),
-                               prediction(level),
+                               prediction_entries(level),
                                [&](const auto& row)
                                {
                                    predict_row<pred_order>(f, level, row);
