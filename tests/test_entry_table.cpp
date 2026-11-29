@@ -4,7 +4,7 @@
 // Entry tables (entry_table.hpp): a kernel gets the same entries, in the same
 // order, from the table of the mesh and from the traversal of the set
 // expression; the mesh records a table once per key and drops it when its cells
-// change.
+// change (the ghosts it fills are compared in test_entry_table_ghosts.cpp).
 
 #include <atomic>
 #include <cmath>
@@ -12,6 +12,8 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -30,7 +32,9 @@ namespace samurai
 {
     namespace
     {
+        using test::fill_all;
         using test::make_rows;
+        using test::same_bits;
         using test::WithEntryTables;
 
         using test::with_adapted_field;
@@ -464,4 +468,194 @@ namespace samurai
                               });
     }
 
+    // Two threads can update the ghosts of two fields that share a mesh, while
+    // the tables of the mesh are recorded.
+    TEST(entry_table, ghosts_of_fields_sharing_a_mesh_updated_from_two_threads)
+    {
+        static constexpr std::size_t dim = 2;
+        const WithEntryTables on(true);
+        // A new mesh each time: it has no table yet.
+        const auto make_mesh = []
+        {
+            auto config = mesh_config<dim>().min_level(2).max_level(6).disable_args_parse();
+            return mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        };
+        const auto make_fields = [](const auto& mesh)
+        {
+            auto a = make_scalar_field<double>("a", mesh);
+            auto b = make_vector_field<double, 2>("b", mesh);
+            make_bc<Dirichlet<1>>(a, 0.);
+            make_bc<Neumann<1>>(b, 0., 0.);
+            fill_all(a, 0.1);
+            fill_all(b, 0.7);
+            return std::make_pair(std::move(a), std::move(b));
+        };
+
+        auto sequential_mesh          = make_mesh();
+        auto [a_expected, b_expected] = make_fields(sequential_mesh);
+        update_ghost_mr(a_expected);
+        update_ghost_mr(b_expected);
+
+        for (std::size_t repeat = 0; repeat < 10; ++repeat)
+        {
+            auto mesh   = make_mesh();
+            auto [a, b] = make_fields(mesh);
+            {
+                std::jthread with_a(
+                    [&a]
+                    {
+                        update_ghost_mr(a);
+                    });
+                std::jthread with_b(
+                    [&b]
+                    {
+                        update_ghost_mr(b);
+                    });
+            }
+            EXPECT_TRUE(same_bits(a, a_expected));
+            EXPECT_TRUE(same_bits(b, b_expected));
+        }
+    }
+
+    // The keys where there is nothing to emit.
+    TEST(entry_table, keys_with_nothing_to_emit)
+    {
+        static constexpr std::size_t dim = 2;
+        auto config                      = mesh_config<dim>().min_level(3).max_level(3).max_stencil_radius(2);
+        const auto mesh                  = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        const DirectionVector<dim> diagonal{1, 1};
+        const DirectionVector<dim> cartesian{1, 0};
+
+        // no corner ghost below the level 0: the field is left as it is
+        auto u = make_scalar_field<double>("u", mesh, 1.);
+        fill_all(u, 0.4);
+        const auto before = u;
+        project_corner_below(0, diagonal, u);
+        EXPECT_TRUE(same_bits(u, before));
+
+        // a cartesian direction has no off-diagonal ghost
+        std::size_t n_offsets = 0;
+        detail::for_each_off_diagonal_offset<dim>(cartesian,
+                                                  2,
+                                                  [&](int, const auto&)
+                                                  {
+                                                      ++n_offsets;
+                                                  });
+        EXPECT_EQ(n_offsets, 0u);
+        detail::for_each_off_diagonal_offset<dim>(diagonal,
+                                                  2,
+                                                  [&](int, const auto&)
+                                                  {
+                                                      ++n_offsets;
+                                                  });
+        EXPECT_EQ(n_offsets, 2u); // one per layer
+    }
+
+    // The NaN checks of project_bc and predict_bc name a cell by its level and
+    // its coordinates, found back from its storage index.
+    TEST(entry_table, cell_described_from_its_storage_index)
+    {
+        with_adapted_field<2>(
+            false,
+            [](auto& u)
+            {
+                const auto& mesh    = u.mesh();
+                std::size_t n_cells = 0;
+                for_each_cell(mesh,
+                              [&](const auto& cell)
+                              {
+                                  if (n_cells++ % 97 != 0)
+                                  {
+                                      return;
+                                  }
+                                  std::ostringstream expected;
+                                  expected << "storage index " << cell.index << " (level " << cell.level << ", i = " << cell.indices[0]
+                                           << ", index = {" << cell.indices[1] << "})";
+                                  EXPECT_EQ(detail::describe_cell(mesh, static_cast<std::size_t>(cell.index)), expected.str());
+                              });
+                EXPECT_GT(n_cells, 97u);
+                // an index that is no cell of the mesh
+                EXPECT_EQ(detail::describe_cell(mesh, u.array().size() + 1), "storage index " + std::to_string(u.array().size() + 1));
+            });
+    }
+
+    // project_bc(level, field) fills the layers update_outer_ghosts projects.
+    TEST(entry_table, project_bc_on_all_directions)
+    {
+        with_adapted_field<2>(false,
+                              [](auto& u)
+                              {
+                                  const auto& mesh = u.mesh();
+                                  auto by_level    = u;
+                                  auto by_layer    = u;
+                                  for (std::size_t level = mesh.max_level(); level-- > mesh.min_level() - 1;)
+                                  {
+                                      project_bc(level, by_level);
+                                      for_each_cartesian_direction<2>(
+                                          [&](const auto& direction)
+                                          {
+                                              project_bc(level, direction, 1, by_layer);
+                                          });
+                                  }
+                                  EXPECT_TRUE(same_bits(by_level, by_layer));
+                              });
+    }
+
+    // update_ghost_mr updates each field on the tables of its own mesh: fields
+    // on different meshes, updated together, hold the values of separate updates.
+    TEST(entry_table, fields_on_different_meshes)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "the subdomain exchange of update_ghost_mr follows the mesh of its first field";
+#endif
+        with_adapted_field<2>(false,
+                              [](auto& u)
+                              {
+                                  auto config     = mesh_config<2>().min_level(2).max_level(5).max_stencil_radius(2).disable_args_parse();
+                                  auto other_mesh = mra::make_mesh(Box<double, 2>({0., 0.}, {1., 1.}), config);
+                                  auto v          = make_vector_field<double, 2>("v", other_mesh);
+                                  make_bc<Neumann<1>>(v, 0., 0.);
+                                  fill_all(u, 0.2);
+                                  fill_all(v, 0.6);
+                                  auto u_alone = u;
+                                  auto v_alone = v;
+                                  update_ghost_mr(u_alone);
+                                  update_ghost_mr(v_alone);
+                                  update_ghost_mr(u, v);
+                                  EXPECT_TRUE(same_bits(u, u_alone));
+                                  EXPECT_TRUE(same_bits(v, v_alone));
+                              });
+    }
+
+#ifdef SAMURAI_CHECK_NAN
+    // A NaN read by the polynomial extrapolation of the ghosts beyond those the
+    // B.C. fills stops the run.
+    TEST(entry_table, nan_read_by_polynomial_extrapolation_stops)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "death test";
+#endif
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        for (const bool tables : {true, false})
+        {
+            EXPECT_EXIT(
+                {
+                    const WithEntryTables with(tables);
+                    static constexpr std::size_t dim = 2;
+                    const std::size_t level          = 3;
+                    auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).disable_args_parse();
+                    auto mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+                    auto u      = make_scalar_field<double>("u", mesh);
+                    make_bc<Neumann<1>>(u, 0.);
+                    fill_all(u, 0.3);
+                    u.data()[memory_offset(mesh, {level, 6, 3})] = std::nan("");
+                    update_ghost_mr(u);
+                    std::exit(0);
+                },
+                testing::ExitedWithCode(1),
+                "NaN found in the cell of .* during the polynomial extrapolation into the ghost of")
+                << "with tables: " << tables;
+        }
+    }
+#endif
 }

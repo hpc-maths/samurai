@@ -3,7 +3,14 @@
 
 #pragma once
 
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <numeric>
 #include <ranges>
+#include <span>
+#include <sstream>
+#include <string>
 
 #include "../algorithm.hpp"
 #include "../bc/apply_field_bc.hpp"
@@ -11,153 +18,146 @@
 #ifndef NDEBUG
 #include "../io/hdf5.hpp"
 #endif
-
-#ifdef SAMURAI_WITH_MPI
-#include <boost/mpi.hpp>
-namespace mpi = boost::mpi;
-#endif
+#include "../tables.hpp"
+#include "../tables/entry_table.hpp"
 
 namespace samurai
 {
-    template <class Field>
-    void project_bc(std::size_t proj_level, const DirectionVector<Field::dim>& direction, int layer, Field& field)
+    namespace detail
     {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-
-        auto& mesh = field.mesh();
-
-        assert(layer > 0 && layer <= mesh.max_stencil_radius());
-
-        const auto& domain = mesh.domain(proj_level);
-
-        auto& inner = mesh.get_union()[proj_level];
-        // auto inner = self(mesh[mesh_id_t::cells][proj_level + 1]).on(proj_level);
-
-        // We want only 1 layer (the further one),
-        // so we remove all closer layers by making the difference with the domain translated by (layer - 1) * direction
-        auto outside_layer     = difference(translate(inner, layer * direction), translate(domain, (layer - 1) * direction));
-        auto projection_ghosts = intersection(outside_layer, mesh[mesh_id_t::reference][proj_level]).on(proj_level);
-
-        if (mesh.domain().is_box())
+        // The number of ghost layers the B.C. of `field` fills.
+        template <class Field>
+        int bc_ghost_layers(Field& field)
         {
-            project_bc(projection_ghosts, proj_level, direction, layer, field);
+            return field.get_bc().empty() ? field.mesh().max_stencil_radius() : static_cast<int>(field.get_bc().front()->stencil_size()) / 2;
         }
-        else
+
+        // On a domain with a hole, project_bc and predict_bc leave to the B.C.
+        // the ghosts it fills in other directions: the number of layers left
+        // out, 0 on a box domain.
+        template <class Field>
+        std::size_t bc_ghost_layers_left_out(Field& field)
         {
-            // We don't want to fill by projection the ghosts that have been/will be filled by the B.C. in other directions.
-            // This can happen when there is a hole in the domain.
+            return field.mesh().domain().is_box() ? std::size_t{0} : static_cast<std::size_t>(bc_ghost_layers(field));
+        }
 
-            int n_bc_ghosts = mesh.max_stencil_radius();
-            if (!field.get_bc().empty())
+        // The cells of `ghosts`, without those within `n_left_out` cells of the
+        // boundary of `level` in any direction, as a level cell array.
+        template <class Mesh, class Set>
+        auto without_left_out_ghosts(const Mesh& mesh, std::size_t level, std::size_t n_left_out, const Set& ghosts)
+        {
+            using lca_t = typename Mesh::lca_type;
+            if (n_left_out == 0)
             {
-                n_bc_ghosts = field.get_bc().front()->stencil_size() / 2;
+                return lca_t(ghosts);
             }
+            return lca_t(difference(ghosts, domain_boundary_outer_layer(mesh, level, static_cast<int>(n_left_out))));
+        }
 
-            auto bc_ghosts_in_other_directions  = domain_boundary_outer_layer(mesh, proj_level, n_bc_ghosts);
-            auto projection_ghosts_no_bc_ghosts = difference(projection_ghosts, bc_ghosts_in_other_directions);
+        // The ghosts of `level` in the layer `layer` outside the domain in
+        // `direction`, facing the union: those project_bc fills with the mean
+        // of their children.
+        template <class Mesh, std::size_t dim>
+        auto bc_projection_ghosts(const Mesh& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
+        {
+            using mesh_id_t         = typename Mesh::mesh_id_t;
+            const auto signed_layer = static_cast<int>(layer);
+            // only the layer `layer`: the closer ones are removed with the domain translated by (layer - 1) * direction
+            auto outside_layer = difference(translate(mesh.get_union()[level], signed_layer * direction),
+                                            translate(mesh.domain(level), (signed_layer - 1) * direction));
+            return intersection(outside_layer, mesh[mesh_id_t::reference][level]).on(level);
+        }
 
-            project_bc(projection_ghosts_no_bc_ghosts, proj_level, direction, layer, field);
+        // These ghosts with their children at level + 1 or, when they have
+        // none there, at level + 2. On a box domain.
+        template <std::size_t dim>
+        auto bc_projection_table()
+        {
+            return children_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
+                {
+                    return bc_projection_ghosts(mesh, level, direction, layer);
+                },
+                2);
+        }
+
+        // The same, without the n_left_out layers of bc_ghost_layers_left_out:
+        // on a domain with a hole.
+        template <std::size_t dim>
+        auto bc_projection_left_out_table()
+        {
+            return children_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer, std::size_t n_left_out)
+                {
+                    return without_left_out_ghosts(mesh, level, n_left_out, bc_projection_ghosts(mesh, level, direction, layer));
+                },
+                2);
+        }
+
+        // The sum of the children from 0, divided by their number.
+        template <class Field>
+        SAMURAI_INLINE void project_children(Field& field, const ChildrenEntry& e)
+        {
+            for (auto c : e.children)
+            {
+                stop_on_nan(field, c, e.cell, "projection of the B.C.");
+            }
+            auto sum = std::accumulate(e.children.begin(),
+                                       e.children.end(),
+                                       zero_value(field),
+                                       [&](auto partial, CellRef c)
+                                       {
+                                           partial += field[c];
+                                           return partial;
+                                       });
+            if (!e.children.empty())
+            {
+                sum /= static_cast<typename Field::value_type>(e.children.size());
+            }
+            field[e.cell] = sum;
         }
     }
 
-    template <class Subset, class Field>
-    void project_bc(Subset& projection_ghosts,
-                    std::size_t proj_level,
-                    [[maybe_unused]] const DirectionVector<Field::dim>& direction,
-                    [[maybe_unused]] int layer,
-                    Field& field)
+    template <class Field>
+    void project_bc(std::size_t proj_level, const DirectionVector<Field::dim>& direction, int layer, Field& field)
     {
-        using mesh_id_t  = typename Field::mesh_t::mesh_id_t;
-        using interval_t = typename Field::mesh_t::interval_t;
-        using lca_t      = typename Field::mesh_t::lca_type;
+        const auto& mesh = field.mesh();
 
-        auto& mesh = field.mesh();
-        lca_t proj_ghost_lca(proj_level, mesh.origin_point(), mesh.scaling_factor());
+        assert(layer > 0 && layer <= mesh.max_stencil_radius());
 
-        projection_ghosts(
-            [&](const auto& i, const auto& index)
+        auto project = [&](const ChildrenEntry& e)
+        {
+#if !defined(NDEBUG) && !defined(SAMURAI_WITH_MPI)
+            // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
+            if (e.children.empty() && mesh.domain().is_box())
             {
-                field(proj_level, i, index) = 0; // Initialize the sums to 0 to compute the average
-
-                interval_t i_cell = {i.start, i.start + 1};
-
-                for (auto ii = i.start; ii < i.end; ++ii, i_cell += 1)
-                {
-                    proj_ghost_lca.add_point_back(ii, index); // this LCA stores only the current ghost we need to fill
-                    int n_children = 0;
-
-                    // We loop over the upper levels to find children.
-                    // 99% of the time, children are found at level+1, but if there is no children there, we search at level+2
-                    // (this can actually happen in the lid-driven cavity)
-                    for (auto children_level = proj_level + 1; children_level <= proj_level + 2; ++children_level)
-                    {
-                        // We retrieve the children of the current ghost by intersecting it with the upper level
-                        auto children = intersection(self(proj_ghost_lca).on(children_level), mesh[mesh_id_t::reference][children_level]);
-                        // We iterate over the children and add their values to the current ghost in order to compute the average
-                        children(
-                            [&](const auto& i_child, const auto& index_child)
-                            {
-                                for (auto ii_child = i_child.start; ii_child < i_child.end; ++ii_child)
-                                {
-#ifdef SAMURAI_CHECK_NAN
-                                    if (xt::any(xt::isnan(field(children_level, {ii_child, ii_child + 1}, index_child))))
-                                    {
-                                        std::cerr << std::endl;
-#ifdef SAMURAI_WITH_MPI
-                                        mpi::communicator world;
-                                        std::cerr << "[" << world.rank() << "] ";
+                std::cerr << "No children found for the ghost of " << detail::describe_cell(mesh, e.cell.index)
+                          << " during the projection of the B.C. into level " << proj_level << std::endl;
+                save(fs::current_path(), "update_ghosts", {true, true}, mesh, field);
+                assert(false);
+            }
 #endif
-                                        std::cerr << "NaN found in field(" << children_level << "," << ii_child << "," << index_child
-                                                  << ") during projection of the B.C. into the cell at (" << proj_level << ", " << ii << ", "
-                                                  << index << ")   (dir = " << direction << ", layer = " << layer << ")" << std::endl;
-#ifndef NDEBUG
-                                        save(fs::current_path(), "update_ghosts", {true, true}, mesh, field);
-#endif
-                                        std::exit(1);
-                                    }
-#endif
-                                    field(proj_level, i_cell, index) += field(children_level, {ii_child, ii_child + 1}, index_child);
-                                    n_children++;
-                                }
-                            });
-                        // If we found children, we break the loop. Otherwise, we continue to search at the next level
-                        if (n_children > 0)
-                        {
-                            break;
-                        }
-                    }
-                    if (n_children > 0)
-                    {
-                        // We divide the sum by the number of children to get the average
-                        field(proj_level, i_cell, index) /= n_children;
-                    }
-#ifndef NDEBUG
-#ifndef SAMURAI_WITH_MPI
-                    else
-                    {
-                        // I'm not sure if this can happen in normal conditions, so I put this error message in debug mode only.
-                        // However, it can happen in normal conditions if the domain has a hole, so we don't raise an error in that case.
-                        if (mesh.domain().is_box())
-                        {
-                            std::cerr << "No children found for the ghost at level " << proj_level << ", i = " << ii
-                                      << ", index = " << index << " during projection of the B.C. into the cell at level " << proj_level
-                                      << ", i=" << i_cell << ", index=" << index << std::endl;
-                            save(fs::current_path(), "update_ghosts", {true, true}, mesh, field);
-                            assert(false);
-                        }
-                    }
-#endif
-#endif
-                    proj_ghost_lca.clear();
-                }
-            });
+            detail::project_children(field, e);
+        };
+        const DirectionVector<Field::dim> dir(direction);
+        const auto n_left_out = detail::bc_ghost_layers_left_out(field);
+        if (n_left_out == 0)
+        {
+            for_each_entry(mesh, detail::bc_projection_table<Field::dim>()(proj_level, dir, static_cast<std::size_t>(layer)), project);
+        }
+        else
+        {
+            for_each_entry(mesh,
+                           detail::bc_projection_left_out_table<Field::dim>()(proj_level, dir, static_cast<std::size_t>(layer), n_left_out),
+                           project);
+        }
     }
 
     /**
      * Project the B.C. from level+1 to level:
      * For projection ghost, we compute the average of its children,
      * and we do that layer by layer.
-     * For instance, if max_stencil_width = 3, then 3 fine boundary ghosts overlap 2 coarse ghosts.
+     * For instance, if the B.C. fills 3 ghost layers, then 3 fine boundary ghosts overlap 2 coarse ghosts.
      * Note that since we want to project the B.C. two levels down, it is done in two steps:
      * - the B.C. is projected onto the lower ghosts
      * - those lower ghosts are projected onto the even lower ghosts
@@ -169,8 +169,8 @@ namespace samurai
 
         if (level < mesh.max_level() && level >= (mesh.min_level() > 0 ? mesh.min_level() - 1 : 0))
         {
-            static constexpr std::size_t max_stencil_width = Field::mesh_t::config_t::max_stencil_width;
-            int max_coarse_layer = static_cast<int>(max_stencil_width % 2 == 0 ? max_stencil_width / 2 : (max_stencil_width + 1) / 2);
+            const int n_bc_ghosts      = detail::bc_ghost_layers(field);
+            const int max_coarse_layer = (n_bc_ghosts + 1) / 2;
 
             for_each_cartesian_direction<Field::dim>(
                 [&](auto direction_index, const auto& direction)
@@ -193,74 +193,85 @@ namespace samurai
         project_bc(level, other_fields...);
     }
 
-    template <class Field>
-    void predict_bc(std::size_t pred_level, const DirectionVector<Field::dim>& direction, Field& field)
+    namespace detail
     {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-
-        auto& mesh = field.mesh();
-
-        int n_bc_ghosts = mesh.max_stencil_radius();
-        if (!field.get_bc().empty())
+        // The ghosts of `level` below the n_layers layers of B.C. ghosts at
+        // level - 1 outside the domain in `direction`, each after its parent:
+        // those predict_bc copies from their parent, without the n_left_out
+        // layers of bc_ghost_layers_left_out.
+        template <std::size_t dim>
+        auto bc_prediction_table()
         {
-            n_bc_ghosts = field.get_bc().front()->stencil_size() / 2;
+            return stencil_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t n_layers, std::size_t n_left_out)
+                {
+                    using mesh_id_t      = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    const auto bc_ghosts = domain_boundary_outer_layer(mesh, level - 1, direction, static_cast<int>(n_layers));
+                    return without_left_out_ghosts(mesh,
+                                                   level,
+                                                   n_left_out,
+                                                   intersection(bc_ghosts, mesh[mesh_id_t::reference][level]).on(level));
+                },
+                [](std::size_t, const DirectionVector<dim>&, std::size_t, std::size_t)
+                {
+                    LevelStencil<2, dim> stencil{
+                        {-1, 0},
+                        {}
+                    }; // the parent, then the ghost
+                    stencil.offsets.fill(0);
+                    return stencil;
+                });
         }
 
-        // auto& cells = mesh[mesh_id_t::cells][pred_level - 1];
-        //  auto cells                     = domain_boundary(mesh, pred_level - 1, direction);
-        // auto bc_ghosts = difference(translate(cells, n_bc_ghosts * direction), self(mesh.domain()).on(pred_level - 1));
-        auto bc_ghosts = domain_boundary_outer_layer(mesh, pred_level - 1, direction, n_bc_ghosts);
-
-        auto outside_prediction_ghosts = intersection(bc_ghosts, mesh[mesh_id_t::reference][pred_level]).on(pred_level);
-
-        if (mesh.domain().is_box())
+        // The corner ghosts at level - delta_l below the outer corner ghosts
+        // of `level` in the diagonal `direction`, each after the cell it is
+        // copied from: its corner-most child at `level`, when it exists.
+        template <std::size_t dim>
+        auto corner_below_table()
         {
-            predict_bc(outside_prediction_ghosts, pred_level, direction, field);
-        }
-        else
-        {
-            // We don't want to fill by prediction the ghosts that have been/will be filled by the B.C. in other directions.
-            // This can happen when there is a hole in the domain.
-
-            auto bc_ghosts_in_other_directions  = domain_boundary_outer_layer(mesh, pred_level, n_bc_ghosts);
-            auto prediction_ghosts_no_bc_ghosts = difference(outside_prediction_ghosts, bc_ghosts_in_other_directions);
-
-            predict_bc(prediction_ghosts_no_bc_ghosts, pred_level, direction, field);
+            return stencil_table(
+                [](const auto& mesh, std::size_t proj_level, const DirectionVector<dim>& dir, std::size_t delta)
+                {
+                    using mesh_id_t        = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    const auto level       = proj_level + delta;
+                    auto fine_inner_corner = self(mesh.corner(dir)).on(level);
+                    auto fine_outer_corner = intersection(translate(fine_inner_corner, dir), mesh[mesh_id_t::reference][level]);
+                    return intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]).on(proj_level);
+                },
+                [](std::size_t, const DirectionVector<dim>& dir, std::size_t delta)
+                {
+                    LevelStencil<2, dim> stencil{
+                        {static_cast<int>(delta), 0},
+                        {}
+                    };
+                    stencil.offsets.fill(0);
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        stencil.offsets(0, d) = dir[d] == -1 ? (1 << delta) - 1 : 0;
+                    }
+                    return stencil;
+                },
+                MissingCells::skip);
         }
     }
 
-    template <class Subset, class Field>
-    void
-    predict_bc(Subset& prediction_ghosts, std::size_t pred_level, [[maybe_unused]] const DirectionVector<Field::dim>& direction, Field& field)
+    // Prediction of order 0 of the B.C. ghosts at pred_level - 1 to their
+    // children at pred_level: each ghost takes the value of its parent.
+    template <class Field>
+    void predict_bc(std::size_t pred_level, const DirectionVector<Field::dim>& direction, Field& field)
     {
-        using interval_t = typename Field::mesh_t::interval_t;
+        const auto& mesh      = field.mesh();
+        const auto n_left_out = detail::bc_ghost_layers_left_out(field);
+        const auto n_layers   = static_cast<std::size_t>(detail::bc_ghost_layers(field));
 
-        prediction_ghosts(
-            [&](const auto& i, const auto& index)
-            {
-                interval_t i_cell = {i.start, i.start + 1};
-                for (auto ii = i.start; ii < i.end; ++ii, i_cell += 1)
-                {
-#ifdef SAMURAI_CHECK_NAN
-                    if (xt::any(xt::isnan(field(pred_level - 1, i_cell >> 1, index >> 1))))
-                    {
-                        std::cerr << std::endl;
-#ifdef SAMURAI_WITH_MPI
-                        mpi::communicator world;
-                        std::cerr << "[" << world.rank() << "] ";
-#endif
-                        std::cerr << "NaN found in field(" << (pred_level - 1) << "," << (i_cell >> 1) << "," << (index >> 1)
-                                  << ") during prediction of the B.C. into the cell at (" << pred_level << ", " << ii << ", " << index
-                                  << ") " << std::endl;
-#ifndef NDEBUG
-                        samurai::save(fs::current_path(), "update_ghosts", {true, true}, field.mesh(), field);
-#endif
-                        std::exit(1);
-                    }
-#endif
-                    field(pred_level, i_cell, index) = field(pred_level - 1, i_cell >> 1, index >> 1);
-                }
-            });
+        const auto bc_ghosts = detail::bc_prediction_table<Field::dim>();
+        for_each_entry(mesh,
+                       bc_ghosts(pred_level, DirectionVector<Field::dim>(direction), n_layers, n_left_out),
+                       [&](const auto& s)
+                       {
+                           detail::stop_on_nan(field, s[0], s[1], "prediction of the B.C.");
+                           detail::extrapolate_cells(field, s);
+                       });
     }
 
     /**
@@ -269,67 +280,22 @@ namespace samurai
     template <class Field>
     void project_corner_below(std::size_t level, const DirectionVector<Field::dim>& direction, Field& field)
     {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-        using coord_t   = typename Field::mesh_t::lca_type::all_coord_type;
-
-        static constexpr std::size_t dim = Field::dim;
-
+        // A plain copy, left unchecked for NaN: the corner ghost it reads is
+        // not always filled at this point (seen on adapted 3D meshes).
         if (level == 0)
         {
             return;
         }
-
-        auto& mesh = field.mesh();
-
+        const DirectionVector<Field::dim> dir(direction);
         for (std::size_t delta_l = 1; delta_l <= 2; ++delta_l) // lower level (1 or 2)
         {
-            auto proj_level = level - delta_l;
-
-            // The source is the corner ghost at `level`, whether the corner has cells at `level`
-            // (ghost filled by polynomial extrapolation) or not (ghost filled by the projection
-            // from level+1, which has already been done since the levels are processed from fine
-            // to coarse). This cascade fills the corner ghosts at every level below the corner
-            // cells, even when max_level - min_level > 2.
-            auto fine_inner_corner = self(mesh.corner(direction)).on(level);
-            auto fine_outer_corner = intersection(translate(fine_inner_corner, direction), mesh[mesh_id_t::reference][level]);
-            auto projection_ghost  = intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]);
-
-            // Each coarse corner ghost is copied from its corner-most child at `level`, the cell at
-            // the reconstructed fixed-parity position (ii << delta_l) + offset. projection_ghost keeps
-            // a coarse ghost as soon as one of its children lies in the reference array, but on an
-            // adapted mesh whose refinement reaches the domain boundary the corner-most child may be
-            // absent while another child is present. Reading the absent child would index the cell
-            // array with the not-found offset (out of bounds). The child is therefore looked up per
-            // cell and copied only when it exists; where it exists it is the single relevant child, so
-            // the value matches the former unconditional read.
-            const auto& ref_level = mesh[mesh_id_t::reference][level];
-            projection_ghost(
-                [&](const auto& i, const auto& index)
-                {
-                    using index_t = std::decay_t<decltype(index)>;
-
-                    index_t index_child = index << delta_l;
-                    for (std::size_t d = 0; d < dim - 1; ++d)
-                    {
-                        index_child[d] += direction[d + 1] == -1 ? ((1 << delta_l) - 1) : 0;
-                    }
-
-                    coord_t child_coord;
-                    auto i_child = (i.start << delta_l) + (direction[0] == -1 ? ((1 << delta_l) - 1) : 0);
-                    for (auto ii = i.start; ii < i.end; ++ii, i_child += (1 << delta_l))
-                    {
-                        child_coord[0] = i_child;
-                        for (std::size_t d = 1; d < dim; ++d)
-                        {
-                            child_coord[d] = index_child[d - 1];
-                        }
-
-                        if (find(ref_level, child_coord) >= 0)
-                        {
-                            field(proj_level, {ii, ii + 1}, index) = field(level, {i_child, i_child + 1}, index_child);
-                        }
-                    }
-                });
+            const auto proj_level = level - delta_l;
+            for_each_entry(field.mesh(),
+                           detail::corner_below_table<Field::dim>()(proj_level, dir, delta_l),
+                           [&](const auto& s)
+                           {
+                               detail::extrapolate_cells(field, s);
+                           });
             if (proj_level == 0)
             {
                 break;
@@ -424,17 +390,13 @@ namespace samurai
                         // Project the B.C. from level+1 to level:
                         // For projection ghost, we compute the average of its children,
                         // and we do that layer by layer.
-                        // For instance, if max_stencil_width = 3, then 3 fine boundary ghosts overlap 2 coarse ghosts.
+                        // For instance, if the B.C. fills 3 ghost layers, then 3 fine boundary ghosts overlap 2 coarse ghosts.
                         // Note that since we want to project the B.C. two levels down, it is done in two steps:
                         // - the B.C. is projected onto the lower ghosts
                         // - those lower ghosts are projected onto the even lower ghosts
 
-                        int n_bc_ghosts = mesh.max_stencil_radius();
-                        if (!field.get_bc().empty())
-                        {
-                            n_bc_ghosts = static_cast<int>(field.get_bc().front()->stencil_size()) / 2;
-                        }
-                        int max_coarse_layer = n_bc_ghosts % 2 == 0 ? n_bc_ghosts / 2 : (n_bc_ghosts + 1) / 2;
+                        const int n_bc_ghosts = detail::bc_ghost_layers(field);
+                        int max_coarse_layer  = n_bc_ghosts % 2 == 0 ? n_bc_ghosts / 2 : (n_bc_ghosts + 1) / 2;
                         for (int layer = 1; layer <= max_coarse_layer; ++layer)
                         {
                             project_bc(level, direction, layer, field); // project from level+1 to level

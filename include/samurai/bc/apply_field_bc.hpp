@@ -6,10 +6,25 @@
 #include "../boundary.hpp"
 #include "../field/concepts.hpp"
 #include "../static_dispatch.hpp"
+#include "../tables.hpp"
+#include "../tables/entry_table.hpp"
 #include "polynomial_extrapolation.hpp"
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <tuple>
+#include <type_traits>
 
 #include <fmt/format.h>
+#if defined(SAMURAI_CHECK_NAN) && !defined(NDEBUG)
+#include "../io/hdf5.hpp"
+#endif
+#ifdef SAMURAI_WITH_MPI
+#include <boost/mpi.hpp>
+#endif
 #include <stdexcept>
 
 namespace samurai
@@ -237,8 +252,11 @@ namespace samurai
             }
 
             Stencil<2, dim> stencil;
-            xt::view(stencil, 0)  = 0;
-            xt::view(stencil, 1)  = direction;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                stencil(0, d) = 0;
+                stencil(1, d) = direction[d];
+            }
             auto stencil_analyzer = make_stencil_analyzer(stencil);
 
             // mesh.corner(direction) holds the inner corner cells of that diagonal, precomputed on
@@ -281,48 +299,6 @@ namespace samurai
         }
     }
 
-    /**
-     * Apply polynomial extrapolation on the outside ghosts close to boundary cells
-     * @param bc The PolynomialExtrapolation boundary condition holding the coefficients
-     * @param level Level where to apply the polynomial extrapolation
-     * @param field Field to apply the extrapolation on
-     * @param direction Direction of the boundary
-     * @param bdry_cells subset corresponding to boundary cells where to apply the extrapolation on (center of the BC stencil)
-     * @param stencil_in_x The stencil along the first axis, ending on the ghost to fill
-     * @param ghost_layer The outer ghost layer that stencil ends on, counted from the boundary
-     */
-    template <std::size_t stencil_size, class Field, class Subset>
-    void apply_extrapolation_bc_cells(Bc<Field>& bc,
-                                      std::size_t level,
-                                      Field& field,
-                                      const DirectionVector<Field::dim>& direction,
-                                      Subset& bdry_cells,
-                                      const Stencil<stencil_size, Field::dim>& stencil_in_x,
-                                      int ghost_layer)
-    {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-
-        auto& mesh = field.mesh();
-
-        auto stencil          = convert_for_direction(stencil_in_x, direction);
-        auto stencil_analyzer = make_stencil_analyzer(stencil);
-
-        //  We need to check that the furthest ghost exists. It's not always the case for large stencils!
-        if (ghost_layer == 1)
-        {
-            auto cells = intersection(mesh[mesh_id_t::cells][level], bdry_cells).on(level);
-
-            apply_bc_on_subset(bc, field, cells, stencil_analyzer, direction);
-        }
-        else
-        {
-            auto translated_outer_nghbr = translate(mesh[mesh_id_t::reference][level], -ghost_layer * direction); // can be removed?
-            auto cells                  = intersection(translated_outer_nghbr, mesh[mesh_id_t::cells][level], bdry_cells).on(level);
-
-            apply_bc_on_subset(bc, field, cells, stencil_analyzer, direction);
-        }
-    }
-
     template <class Mesh, std::size_t stencil_size, std::size_t... Is>
     auto stencil_origins_in_reference_impl(const Mesh& mesh,
                                            std::size_t level,
@@ -348,42 +324,6 @@ namespace samurai
         static_assert(stencil_size >= 2, "intersection requires at least two sets");
 
         return stencil_origins_in_reference_impl(mesh, level, stencil, std::make_index_sequence<stencil_size>{});
-    }
-
-    /**
-     * Apply polynomial extrapolation on the outside ghosts close to inner ghosts at the boundary
-     * (i.e. inner ghosts in the boundary region that have neighbouring ghosts outside the domain)
-     * @tparam ghost_layer Outer ghost layer to fill, counted from the boundary
-     * @param bc The PolynomialExtrapolation boundary condition holding the coefficients
-     * @param level Level where to apply the polynomial extrapolation
-     * @param field Field to apply the extrapolation on
-     * @param direction Direction of the boundary
-     * @param inner_ghosts_location subset corresponding to inner ghosts where to apply the extrapolation on (center of the BC stencil)
-     * @param stencil_in_x The stencil along the first axis, ending on the ghost to fill
-     */
-    template <std::size_t ghost_layer, std::size_t stencil_size, class Field, class Subset>
-    void apply_extrapolation_bc_ghosts(Bc<Field>& bc,
-                                       std::size_t level,
-                                       Field& field,
-                                       const DirectionVector<Field::dim>& direction,
-                                       Subset& inner_ghosts_location,
-                                       const Stencil<stencil_size, Field::dim>& stencil_in_x)
-    {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-
-        static_assert(ghost_layer < stencil_size, "the stencil must still reach the boundary cell");
-
-        auto& mesh = field.mesh();
-
-        auto stencil          = convert_for_direction(stencil_in_x, direction);
-        auto stencil_analyzer = make_stencil_analyzer(stencil);
-
-        auto stencil_origins                  = stencil_origins_in_reference(mesh, level, stencil);
-        auto potential_inner_cells_and_ghosts = intersection(stencil_origins, inner_ghosts_location).on(level);
-        auto inner_cells_and_ghosts           = intersection(potential_inner_cells_and_ghosts, mesh.get_union()[level]).on(level);
-        // auto inner_cells_and_ghosts        = intersection(potential_inner_cells_and_ghosts, mesh[mesh_id_t::cells][level + 1]).on(level);
-        auto inner_ghosts_with_outer_nghbr = difference(inner_cells_and_ghosts, mesh[mesh_id_t::cells][level]).on(level);
-        apply_bc_on_subset(bc, field, inner_ghosts_with_outer_nghbr, stencil_analyzer, direction);
     }
 
     template <class Field>
@@ -464,212 +404,438 @@ namespace samurai
         apply_field_bc(field, other_fields...);
     }
 
-    /**
-     * Fill the diagonal ghost of @a ghost_layer in the corner @a direction with the value of the
-     * inner diagonal cell it mirrors, the one at the offset 1 - ghost_layer from the corner cell.
-     *
-     * This is what the growing extrapolation stencil of that layer computes (see Step 1 of
-     * @c update_outer_corners_by_polynomial_extrapolation), written as the copy it reduces to,
-     * so that the layers beyond the largest implemented stencil size need no new coefficients.
-     */
-    template <class Field>
-    void mirror_corner_ghost_layer(std::size_t level, const DirectionVector<Field::dim>& direction, Field& field, int ghost_layer)
+    namespace detail
     {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-
-        auto& mesh             = field.mesh();
-        const auto& corner_lca = mesh.corner(direction);
-
-        // From the cell being mirrored, the ghost it fills lies 2 * ghost_layer - 1 cells further out.
-        DirectionVector<Field::dim> to_ghost = (2 * ghost_layer - 1) * direction;
-
-        // Cells to read from: the inner diagonal cell at the offset 1 - ghost_layer from the corner
-        // cell. It has to be a cell of this level, and the ghost it mirrors on to has to exist in
-        // the mesh. Same two conditions as the extrapolation applies in Step 1.
-        auto corner_at_level = self(corner_lca).on(level);
-        auto mirrored_cells  = intersection(translate(corner_at_level, (1 - ghost_layer) * direction),
-                                           mesh[mesh_id_t::cells][level],
-                                           translate(mesh[mesh_id_t::reference][level], -to_ghost))
-                                  .on(level);
-
-        Stencil<2, Field::dim> stencil_copy;
-        xt::view(stencil_copy, 0) = 0;
-        xt::view(stencil_copy, 1) = to_ghost;
-        auto analyzer_copy        = make_stencil_analyzer(stencil_copy);
-
-        for_each_stencil(mesh,
-                         mirrored_cells,
-                         analyzer_copy,
-                         [&](const auto& cells)
-                         {
-                             field[cells[1]] = field[cells[0]];
-                         });
-    }
-
-    template <class Field>
-    void update_outer_corners_by_polynomial_extrapolation(std::size_t level, const DirectionVector<Field::dim>& direction, Field& field)
-    {
-        if constexpr (Field::dim == 1)
+        /**
+         * For each ghost layer from @a first_layer to @a last_layer, calls f(stencil_size, layer), where stencil_size is a
+         * std::integral_constant: the size of the line stencil that ends on the ghost of that layer.
+         */
+        template <class Func>
+        void for_each_extrapolated_ghost_layer(int first_layer, int last_layer, Func&& f)
         {
-            return; // No outer corners in 1D
-        }
-
-        static constexpr std::size_t dim = Field::dim;
-
-        // PolynomialExtrapolation is only implemented for even stencil_size, so we dispatch directly on the
-        // ghost layer (stencil_size = 2 * ghost_layer) instead of on the stencil size, to avoid instantiating
-        // the unused odd-stencil_size candidates.
-        static constexpr std::size_t max_stencil_size_PE = PolynomialExtrapolation<Field, 2>::max_stencil_size_implemented_PE;
-        static constexpr std::size_t max_ghost_layers_PE = max_stencil_size_PE / 2;
-
-        int ghost_width        = field.mesh().ghost_width();
-        const auto& domain     = detail::get_mesh(field.mesh());
-        const auto& corner_lca = field.mesh().corner(direction);
-
-        // Step 1: Fill the diagonal ghost cells layer by layer.
-        //
-        // Along the diagonal, the stencil of the layer k reads the k inner cells and the k - 1
-        // diagonal ghosts that the shallower layers have already filled, and the extrapolation
-        // collapses: it writes the value of the inner cell at the offset 1 - k. The corner block
-        // is therefore the mirror image of the inner diagonal about the corner. The growing line
-        // stencil spells that out as long as its size is implemented; past that size the mirror
-        // is applied directly, which is the very same value and needs no new coefficients.
-        for (int ghost_layer = 1; ghost_layer <= ghost_width; ++ghost_layer)
-        {
-            auto corner = self(corner_lca).on(level);
-
-            if (static_cast<std::size_t>(2 * ghost_layer) <= max_stencil_size_PE)
+            // PolynomialExtrapolation is only implemented for even stencil_size, so we dispatch directly on the
+            // ghost layer instead of on the stencil size, to avoid instantiating the unused odd-stencil_size
+            // candidates.
+            for (int ghost_layer = first_layer; ghost_layer <= last_layer; ++ghost_layer)
             {
-                dispatch_static<1, max_ghost_layers_PE>(
+                dispatch_static<1, max_ghost_layers_implemented_PE>(
                     static_cast<std::size_t>(ghost_layer),
                     [&](auto ghost_layer_)
                     {
-                        static constexpr std::size_t layer        = decltype(ghost_layer_)::value;
-                        static constexpr std::size_t stencil_size = 2 * layer;
+                        static constexpr std::size_t layer = decltype(ghost_layer_)::value;
+                        // The stencil ends on the ghost of that layer. It grows with the layer until it
+                        // reaches the largest implemented size, then slides outward at constant size.
+                        static constexpr std::size_t stencil_size = std::min(2 * layer, max_stencil_size_implemented_PE);
 
-                        PolynomialExtrapolation<Field, stencil_size> bc(domain, ConstantBc<Field>(), true);
-                        apply_extrapolation_bc_cells(bc, level, field, direction, corner, line_stencil<dim, 0, stencil_size>(), ghost_layer);
+                        f(std::integral_constant<std::size_t, stencil_size>{}, layer);
                     });
-            }
-            else
-            {
-                mirror_corner_ghost_layer(level, direction, field, ghost_layer);
             }
         }
 
-        // Step 2: Fill off-diagonal ghost cells by copying the diagonal ghost value.
+        // The line stencil of `stencil_size` cells along `direction` that ends on the ghost of the layer `layer`.
+        template <std::size_t stencil_size, std::size_t dim>
+        auto extrapolation_stencil(std::size_t layer, const DirectionVector<dim>& direction)
+        {
+            const int stencil_start = static_cast<int>(layer) - static_cast<int>(stencil_size) + 1;
+            return convert_for_direction(line_stencil_from<dim, 0, stencil_size>(stencil_start), direction);
+        }
+
+        // The boundary cells of `level` in `direction` on which the extrapolation stencil of the ghost layer
+        // `layer` is laid: past the first layer, the ghost a stencil ends on has to exist, which is not always
+        // the case for large stencils.
+        template <std::size_t dim, std::size_t stencil_size>
+        auto extrapolated_ghosts_at_cells_table()
+        {
+            return stencil_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    using mesh_id_t             = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    auto translated_outer_nghbr = translate(mesh[mesh_id_t::reference][level], -static_cast<int>(ghost_layer) * dir);
+                    return intersection(translated_outer_nghbr, mesh[mesh_id_t::cells][level], domain_boundary(mesh, level, dir)).on(level);
+                },
+                [](std::size_t, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    return extrapolation_stencil<stencil_size>(ghost_layer, dir);
+                });
+        }
+
+        // The ghosts of the boundary of `level` in `direction` whose outer neighbours are extrapolated:
+        // the inner ghosts of the union that are not cells, with their whole stencil in the reference mesh.
+        template <std::size_t dim, std::size_t stencil_size>
+        auto extrapolated_ghosts_at_inner_ghosts_table()
+        {
+            return stencil_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    using mesh_id_t             = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    const auto stencil          = extrapolation_stencil<stencil_size>(ghost_layer, dir);
+                    const auto& domain          = mesh.domain(level);
+                    auto boundary_ghosts        = difference(domain, translate(domain, -dir));
+                    auto stencil_origins        = stencil_origins_in_reference(mesh, level, stencil);
+                    auto potential_inner        = intersection(stencil_origins, boundary_ghosts).on(level);
+                    auto inner_cells_and_ghosts = intersection(potential_inner, mesh.get_union()[level]).on(level);
+                    // the translations keep their offsets by value: nothing refers to the local stencil
+                    return difference(inner_cells_and_ghosts, mesh[mesh_id_t::cells][level]).on(level);
+                },
+                [](std::size_t, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    return extrapolation_stencil<stencil_size>(ghost_layer, dir);
+                });
+        }
+
+        // The corner cells of `level` in the diagonal `direction` on which the extrapolation stencil of the
+        // diagonal ghost of the layer `layer` is laid.
+        template <std::size_t dim, std::size_t stencil_size>
+        auto corner_diagonal_table()
+        {
+            return stencil_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    using mesh_id_t             = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    auto corner                 = self(mesh.corner(dir)).on(level);
+                    auto translated_outer_nghbr = translate(mesh[mesh_id_t::reference][level], -static_cast<int>(ghost_layer) * dir);
+                    return intersection(translated_outer_nghbr, mesh[mesh_id_t::cells][level], corner).on(level);
+                },
+                [](std::size_t, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    return extrapolation_stencil<stencil_size>(ghost_layer, dir);
+                });
+        }
+
+        // Past the largest implemented stencil size, the diagonal ghost of the layer `layer` is a copy of
+        // the inner cell mirrored across the corner: the cell, then the ghost.
+        template <std::size_t dim>
+        auto corner_mirror_table()
+        {
+            return stencil_table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    using mesh_id_t     = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    const auto to_ghost = (2 * static_cast<int>(ghost_layer) - 1) * dir;
+                    const auto to_inner = (1 - static_cast<int>(ghost_layer)) * dir;
+                    auto corner         = self(mesh.corner(dir)).on(level);
+                    return intersection(translate(corner, DirectionVector<dim>(to_inner)),
+                                        mesh[mesh_id_t::cells][level],
+                                        translate(mesh[mesh_id_t::reference][level], DirectionVector<dim>(-to_ghost)))
+                        .on(level);
+                },
+                [](std::size_t, const DirectionVector<dim>& dir, std::size_t ghost_layer)
+                {
+                    Stencil<2, dim> stencil;
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        stencil(0, d) = 0;
+                        stencil(1, d) = (2 * static_cast<int>(ghost_layer) - 1) * dir[d];
+                    }
+                    return stencil;
+                });
+        }
+
+        // Calls f(k, delta) for each off-diagonal ghost of a corner block: the ghost is at the offset delta
+        // from the diagonal ghost of the layer k, the one at k * direction from the corner cell.
         //
-        // For layer k (k=1..ghost_width), the source is the diagonal cell at
-        //   source_at_k = corner + k*direction   (already filled by Step 1).
-        // All other cells in the corner block with first-dim offset k are targets.
-        // A target's offset from source_at_k is:
-        //   delta = sum_{p=1}^{num_nonzero-1} (g_p - (k-1)) * e_dirs[p],
-        // where g_p in {0,...,ghost_width-1} and not all g_p == k-1.
+        // With n non-zero components in the direction, delta = sum_{p=1}^{n-1} (g_p - (k - 1)) * e_p, where
+        // g_p is in {0, ..., ghost_width - 1}, e_p is the direction restricted to its p-th non-zero
+        // component, and not all g_p equal k - 1 (that is the diagonal ghost itself).
         //
         // Example (direction=(-1,-1,-1), ghost_width=2):
         //   k=1: source=(-1,-1,-1). Fill: (-1,-2,-1), (-1,-1,-2), (-1,-2,-2).
         //   k=2: source=(-2,-2,-2). Fill: (-2,-1,-1), (-2,-1,-2), (-2,-2,-1).
-
-        // Collect the non-zero direction dimensions in order.
-        std::size_t num_nonzero = 0;
-        std::array<std::size_t, Field::dim> nonzero_dirs;
-        for (std::size_t d = 0; d < Field::dim; ++d)
+        template <std::size_t dim, class Func>
+        void for_each_off_diagonal_offset(const DirectionVector<dim>& direction, int ghost_width, Func&& f)
         {
-            if (direction[d] != 0)
+            std::size_t num_nonzero = 0;
+            std::array<DirectionVector<dim>, dim> e_dirs;
+            for (std::size_t d = 0; d < dim; ++d)
             {
-                nonzero_dirs[num_nonzero] = d;
-                ++num_nonzero;
-            }
-        }
-
-        if (num_nonzero < 2)
-        {
-            return; // No off-diagonal ghosts for Cartesian directions
-        }
-
-        auto corner_at_level = self(corner_lca).on(level);
-
-        // Build unit direction vectors for each non-zero dimension.
-        std::array<DirectionVector<Field::dim>, Field::dim> e_dirs;
-        for (std::size_t idx = 0; idx < num_nonzero; ++idx)
-        {
-            e_dirs[idx].fill(0);
-            e_dirs[idx][nonzero_dirs[idx]] = direction[nonzero_dirs[idx]];
-        }
-
-        // Total number of offset combos for the non-first dimensions: ghost_width^(num_nonzero-1).
-        // For each layer k, enumerate all (g_1,...,g_{n-1}) in {0,...,ghost_width-1}^{n-1}.
-        // The target cell offset from source_at_k is:
-        //   delta = sum_{p=1}^{n-1} (g_p - (k-1)) * e_dirs[p].
-        // Skip when all g_p == k-1 (that is the source diagonal cell itself).
-        std::size_t num_combos = 1;
-        for (std::size_t p = 1; p < num_nonzero; ++p)
-        {
-            num_combos *= static_cast<std::size_t>(ghost_width);
-        }
-
-        // Restrict the corner to the cells that actually exist at this level. This is the same
-        // condition as in Step 1, where apply_extrapolation_bc_cells() intersects the corner
-        // with mesh[cells][level] before applying the extrapolation.
-        //
-        // Why this restriction is necessary: on an adapted mesh, the domain corner is not
-        // necessarily covered by cells at every level. For instance, in the lid-driven cavity
-        // with min_level=3 and max_level=6, the velocity singularities refine the corners down
-        // to level 6, so at levels 3 to 5 the corner region holds no cells. At such a level:
-        //   - Step 1 did nothing (its subsets are empty after intersection with the cells), so
-        //     the diagonal ghosts hold no valid source value to copy from;
-        //   - worse, the corner ghost cells may not even exist in the mesh at this level (ghost
-        //     cells are only allocated around existing cells). Iterating over them would then
-        //     query intervals that are not in the cell array, which is an out-of-bounds access
-        //     (get_interval() returns m_cells[0][size_t(-1)]) and a crash in practice.
-        //
-        // The corner ghosts at the levels where the corner has no cells are not filled here:
-        // they are filled by projecting the value from the finer levels, level by level from
-        // fine to coarse (see project_corner_below() in algorithm/update.hpp, called right
-        // after this function in update_outer_ghosts()).
-        using mesh_id_t   = typename Field::mesh_t::mesh_id_t;
-        auto corner_cells = intersection(corner_at_level, field.mesh()[mesh_id_t::cells][level]).on(level);
-
-        for (int k = 1; k <= ghost_width; ++k)
-        {
-            auto source_at_k = translate(corner_cells, k * direction);
-
-            for (std::size_t combo = 0; combo < num_combos; ++combo)
-            {
-                DirectionVector<Field::dim> delta;
-                delta.fill(0);
-                bool is_source  = true;
-                std::size_t tmp = combo;
-                for (std::size_t p = 1; p < num_nonzero; ++p)
+                if (direction[d] != 0)
                 {
-                    int g_p = static_cast<int>(tmp % static_cast<std::size_t>(ghost_width));
-                    tmp /= static_cast<std::size_t>(ghost_width);
-                    int d_p = g_p - (k - 1);
-                    delta += d_p * e_dirs[p];
-                    if (d_p != 0)
+                    e_dirs[num_nonzero].fill(0);
+                    e_dirs[num_nonzero][d] = direction[d];
+                    ++num_nonzero;
+                }
+            }
+            if (num_nonzero < 2)
+            {
+                return; // No off-diagonal ghosts for Cartesian directions
+            }
+            std::size_t num_combos = 1;
+            for (std::size_t p = 1; p < num_nonzero; ++p)
+            {
+                num_combos *= static_cast<std::size_t>(ghost_width);
+            }
+            for (int k = 1; k <= ghost_width; ++k)
+            {
+                for (std::size_t combo = 0; combo < num_combos; ++combo)
+                {
+                    DirectionVector<dim> delta;
+                    delta.fill(0);
+                    bool is_source  = true;
+                    std::size_t tmp = combo;
+                    for (std::size_t p = 1; p < num_nonzero; ++p)
                     {
-                        is_source = false;
+                        const int d_p = static_cast<int>(tmp % static_cast<std::size_t>(ghost_width)) - (k - 1);
+                        tmp /= static_cast<std::size_t>(ghost_width);
+                        delta += d_p * e_dirs[p];
+                        is_source = is_source && d_p == 0;
+                    }
+                    if (!is_source)
+                    {
+                        f(k, delta);
                     }
                 }
-
-                if (is_source)
-                {
-                    continue;
-                }
-
-                Stencil<2, Field::dim> stencil_copy;
-                xt::view(stencil_copy, 0) = 0;
-                xt::view(stencil_copy, 1) = delta;
-                auto analyzer_copy        = make_stencil_analyzer(stencil_copy);
-
-                for_each_stencil(field.mesh(),
-                                 source_at_k,
-                                 analyzer_copy,
-                                 [&](const auto& cells)
-                                 {
-                                     field[cells[1]] = field[cells[0]];
-                                 });
             }
+        }
+
+        // The off-diagonal ghosts of the corner of the diagonal `direction`, at `level`: each is a copy of the
+        // diagonal ghost of its layer, once corner_diagonal_ghosts are filled.
+        //
+        // Only where the corner holds cells at this level: on an adapted mesh, the corner is not necessarily
+        // covered by cells at every level, and then neither the diagonal ghosts nor the ghosts to fill need
+        // exist. The corner ghosts of such a level are filled from the finer levels (see project_corner_below).
+        // One layer of the off-diagonal ghosts of a corner cell: the diagonal ghost
+        // of the layer, and the off-diagonal ghosts of that layer, its copies.
+        struct CornerCopy
+        {
+            std::size_t source;
+            PoolRange targets;
+        };
+
+        // A family of tables written for the corners: for each corner cell of the
+        // set, one CornerCopy per ghost layer k, in the order of
+        // for_each_off_diagonal_offset. The number of copies depends on the ghost
+        // width and on the direction, hence a pool instead of a stencil.
+        template <std::size_t dim>
+        struct CornerCopiesFamily
+        {
+            template <class...>
+            using row_type = CornerCopy;
+
+            std::size_t ghost_width;
+
+            template <class Mesh, class Set, class Emit>
+            void record(const Mesh& mesh, Set& set, Emit& emit, std::size_t level, const DirectionVector<dim>& dir) const
+            {
+                using value_t = typename Mesh::interval_t::value_t;
+                for_each_table_interval(mesh,
+                                        set,
+                                        [&](const auto& mesh_interval)
+                                        {
+                                            const auto& index = mesh_interval.index;
+                                            for (auto x = mesh_interval.i.start; x < mesh_interval.i.end; ++x)
+                                            {
+                                                // the storage index of the cell at `offset` from the corner cell x
+                                                auto at = [&](const auto& offset)
+                                                {
+                                                    xt::xtensor_fixed<value_t, xt::xshape<dim - 1>> above;
+                                                    for (std::size_t d = 1; d < dim; ++d)
+                                                    {
+                                                        above[d - 1] = static_cast<value_t>(index[d - 1] + offset[d]);
+                                                    }
+                                                    return memory_offset(mesh, {level, static_cast<value_t>(x + offset[0]), above});
+                                                };
+                                                int layer = 0;
+                                                CornerCopy copy{
+                                                    0,
+                                                    {0, 0}
+                                                };
+                                                for_each_off_diagonal_offset<dim>(
+                                                    dir,
+                                                    static_cast<int>(ghost_width),
+                                                    [&](int k, const auto& delta)
+                                                    {
+                                                        if (k != layer)
+                                                        {
+                                                            if (layer != 0)
+                                                            {
+                                                                emit(copy);
+                                                            }
+                                                            copy  = CornerCopy{at(DirectionVector<dim>(k * dir)), emit.new_range()};
+                                                            layer = k;
+                                                        }
+                                                        emit.add(copy.targets, at(DirectionVector<dim>(k * dir + delta)));
+                                                    });
+                                                if (layer != 0)
+                                                {
+                                                    emit(copy);
+                                                }
+                                            }
+                                        });
+            }
+
+            template <class... Params>
+            auto visitor(const Params&...) const
+            {
+                return [](const CornerCopy& copy, std::span<const std::size_t> pool, auto&& kernel)
+                {
+                    kernel(CellRef{copy.source}, CellRange(cells_of(pool, copy.targets)));
+                };
+            }
+        };
+
+        // The corner cells of `level` in the diagonal `direction`, with their off-diagonal copies.
+        template <std::size_t dim>
+        auto corner_copies_table(int ghost_width)
+        {
+            return table(
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir)
+                {
+                    using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    return intersection(self(mesh.corner(dir)).on(level), mesh[mesh_id_t::cells][level]).on(level);
+                },
+                CornerCopiesFamily<dim>{static_cast<std::size_t>(ghost_width)});
+        }
+
+        // The level and the coordinates of the cell stored at `storage_index`, for an error message.
+        template <class Mesh>
+        std::string describe_cell(const Mesh& mesh, std::size_t storage_index)
+        {
+            using mesh_id_t = typename Mesh::mesh_id_t;
+            std::ostringstream where;
+            where << "storage index " << storage_index;
+            for_each_interval(mesh[mesh_id_t::reference],
+                              [&](std::size_t level, const auto& i, const auto& index)
+                              {
+                                  const auto first = static_cast<std::size_t>(i.index + i.start);
+                                  if (storage_index >= first && storage_index < first + i.size())
+                                  {
+                                      where << " (level " << level
+                                            << ", i = " << i.start + static_cast<decltype(i.start)>(storage_index - first)
+                                            << ", index = " << index << ")";
+                                  }
+                              });
+            return where.str();
+        }
+
+        // Stops on a NaN read in `source` to fill `ghost`, under SAMURAI_CHECK_NAN.
+        // `what` names the step, for the message: "projection of the B.C.", ...
+        template <class Field>
+        void stop_on_nan([[maybe_unused]] const Field& field,
+                         [[maybe_unused]] CellRef source,
+                         [[maybe_unused]] CellRef ghost,
+                         [[maybe_unused]] const char* what)
+        {
+#ifdef SAMURAI_CHECK_NAN
+            bool nan = false;
+            if constexpr (Field::is_scalar)
+            {
+                nan = std::isnan(field[source]);
+            }
+            else
+            {
+                for (std::size_t c = 0; c < Field::n_comp; ++c)
+                {
+                    nan = nan || std::isnan(field[source][c]);
+                }
+            }
+            if (nan)
+            {
+#ifdef SAMURAI_WITH_MPI
+                boost::mpi::communicator world;
+                std::cerr << "[" << world.rank() << "] ";
+#endif
+                std::cerr << "NaN found in the cell of " << describe_cell(field.mesh(), source.index) << " during the " << what
+                          << " into the ghost of " << describe_cell(field.mesh(), ghost.index) << std::endl;
+#ifndef NDEBUG
+                save(fs::current_path(), "update_ghosts", {true, true}, field.mesh(), field);
+#endif
+                std::exit(1);
+            }
+#endif
+        }
+
+        // Same arithmetic as PolynomialExtrapolation, component by component: the last cell of the stencil
+        // from the others. With two cells, a copy.
+        template <class Field, std::size_t stencil_size>
+        SAMURAI_INLINE void extrapolate_cells(Field& field, const StencilEntry<stencil_size, Field::dim>& s)
+        {
+            if constexpr (Field::is_scalar)
+            {
+                field[s[stencil_size - 1]] = extrapolated_value<stencil_size>(
+                    [&](std::size_t k)
+                    {
+                        return field[s[k]];
+                    });
+            }
+            else
+            {
+                // one component at a time, as the scalar expression: the compiler contracts it into
+                // fused multiply-adds the same way, so a vector field rounds as the scalar code does
+                for (std::size_t c = 0; c < Field::n_comp; ++c)
+                {
+                    field[s[stencil_size - 1]][c] = extrapolated_value<stencil_size>(
+                        [&](std::size_t k)
+                        {
+                            return field[s[k]][c];
+                        });
+                }
+            }
+        }
+
+        // The kernel that extrapolates the entries of a table into `field`, and
+        // stops on a NaN in the cells it reads, under SAMURAI_CHECK_NAN.
+        template <class Field>
+        auto extrapolation_of(Field& field)
+        {
+            return [&field](const auto& s)
+            {
+                constexpr std::size_t stencil_size = std::tuple_size_v<decltype(s.indices)>;
+                for (std::size_t k = 0; k + 1 < stencil_size; ++k)
+                {
+                    stop_on_nan(field, s[k], s[stencil_size - 1], "polynomial extrapolation");
+                }
+                extrapolate_cells(field, s);
+            };
+        }
+    }
+
+    // Fills the corner ghosts of `level` in the diagonal `direction`: the diagonal ones layer by layer, by
+    // polynomial extrapolation, then the others, copies of the diagonal ghost of their layer.
+    template <class Field>
+    void update_outer_corners_by_polynomial_extrapolation(std::size_t level, const DirectionVector<Field::dim>& direction, Field& field)
+    {
+        static constexpr std::size_t dim = Field::dim;
+
+        if constexpr (dim > 1)
+        {
+            const auto& mesh = field.mesh();
+            const DirectionVector<dim> dir(direction);
+            const int ghost_width = mesh.ghost_width();
+
+            const auto extrapolate = detail::extrapolation_of(field);
+
+            for (int ghost_layer = 1; ghost_layer <= ghost_width; ++ghost_layer)
+            {
+                const auto layer = static_cast<std::size_t>(ghost_layer);
+                if (2 * layer <= detail::max_stencil_size_implemented_PE)
+                {
+                    // PolynomialExtrapolation is only implemented for even stencil_size, so we dispatch directly
+                    // on the ghost layer (stencil_size = 2 * ghost_layer).
+                    dispatch_static<1, detail::max_stencil_size_implemented_PE / 2>(
+                        layer,
+                        [&](auto ghost_layer_)
+                        {
+                            static constexpr std::size_t stencil_size = 2 * decltype(ghost_layer_)::value;
+                            for_each_entry(mesh, detail::corner_diagonal_table<dim, stencil_size>()(level, dir, layer), extrapolate);
+                        });
+                }
+                else
+                {
+                    for_each_entry(mesh, detail::corner_mirror_table<dim>()(level, dir, layer), extrapolate);
+                }
+            }
+            // the off-diagonal ghosts, copies of the diagonal ghost of their layer: a plain copy, left
+            // unchecked for NaN, as past the fourth layer the diagonal ghost is only filled where the
+            // inner diagonal cell is a cell of this level
+            for_each_entry(mesh,
+                           detail::corner_copies_table<dim>(ghost_width)(level, dir),
+                           [&](CellRef source, const CellRange& targets)
+                           {
+                               for (auto target : targets)
+                               {
+                                   field[target] = field[source];
+                               }
+                           });
         }
     }
 
@@ -702,53 +868,18 @@ namespace samurai
             });
     }
 
-    namespace detail
-    {
-        /**
-         * Fills the ghost layers [first_layer, ghost_width] by polynomial extrapolation, from the closest layer to the farthest.
-         * For each layer, calls fill_layer(bc, stencil, layer), where layer is a std::integral_constant and stencil is the
-         * line stencil along the direction that ends on the ghost of that layer.
-         */
-        template <class Field, class Func>
-        void for_each_extrapolated_ghost_layer(Field& field, int first_layer, int ghost_width, Func&& fill_layer)
-        {
-            static constexpr std::size_t dim = Field::dim;
-
-            // PolynomialExtrapolation is only implemented for even stencil_size, so we dispatch directly on the
-            // ghost layer instead of on the stencil size, to avoid instantiating the unused odd-stencil_size
-            // candidates.
-            static constexpr std::size_t max_stencil_size_implemented_PE = PolynomialExtrapolation<Field, 2>::max_stencil_size_implemented_PE;
-            static constexpr std::size_t max_ghost_layers_implemented_PE = PolynomialExtrapolation<Field, 2>::max_ghost_layers_implemented_PE;
-
-            for (int ghost_layer = first_layer; ghost_layer <= ghost_width; ++ghost_layer)
-            {
-                dispatch_static<1, max_ghost_layers_implemented_PE>(
-                    static_cast<std::size_t>(ghost_layer),
-                    [&](auto ghost_layer_)
-                    {
-                        static constexpr std::size_t layer = decltype(ghost_layer_)::value;
-                        // The stencil ends on the ghost of that layer. It grows with the layer until it
-                        // reaches the largest implemented size, then slides outward at constant size.
-                        static constexpr std::size_t stencil_size = std::min(2 * layer, max_stencil_size_implemented_PE);
-                        static constexpr int stencil_start        = static_cast<int>(layer) - static_cast<int>(stencil_size) + 1;
-
-                        auto& domain = get_mesh(field.mesh());
-                        PolynomialExtrapolation<Field, stencil_size> bc(domain, ConstantBc<Field>(), true);
-
-                        fill_layer(bc, line_stencil_from<dim, 0, stencil_size>(stencil_start), ghost_layer_);
-                    });
-            }
-        }
-    }
-
     template <class Field>
     void update_further_ghosts_by_polynomial_extrapolation(std::size_t level, const DirectionVector<Field::dim>& direction, Field& field)
     {
-        static constexpr std::size_t max_ghost_layers_implemented_PE = PolynomialExtrapolation<Field, 2>::max_ghost_layers_implemented_PE;
+        static constexpr std::size_t dim = Field::dim;
 
-        int ghost_width = field.mesh().ghost_width();
+        const auto& mesh      = field.mesh();
+        const int ghost_width = mesh.ghost_width();
+        const DirectionVector<dim> dir(direction);
 
-        detail::check_ghost_width_for_polynomial_extrapolation(ghost_width, max_ghost_layers_implemented_PE);
+        detail::check_ghost_width_for_polynomial_extrapolation(ghost_width, detail::max_ghost_layers_implemented_PE);
+
+        const auto extrapolate = detail::extrapolation_of(field);
 
         // 1. We fill the ghosts that are further than those filled by the B.C. (where there are boundary cells)
 
@@ -759,15 +890,12 @@ namespace samurai
         }
 
         detail::for_each_extrapolated_ghost_layer(
-            field,
             ghost_layers_filled_by_bc + 1,
             ghost_width,
-            [&](auto& bc, const auto& stencil, auto ghost_layer_)
+            [&](auto stencil_size_, std::size_t layer)
             {
-                static constexpr std::size_t layer = decltype(ghost_layer_)::value;
-
-                auto boundary_cells = domain_boundary(field.mesh(), level, direction);
-                apply_extrapolation_bc_cells(bc, level, field, direction, boundary_cells, stencil, static_cast<int>(layer));
+                static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
+                for_each_entry(mesh, detail::extrapolated_ghosts_at_cells_table<dim, stencil_size>()(level, dir, layer), extrapolate);
             });
 
         // 2. We fill the ghosts that are further than those filled by the projection of the B.C. (where there are ghost cells below
@@ -776,16 +904,12 @@ namespace samurai
         const int ghost_layers_filled_by_projection_bc = 1;
 
         detail::for_each_extrapolated_ghost_layer(
-            field,
             ghost_layers_filled_by_projection_bc + 1,
             ghost_width,
-            [&](auto& bc, const auto& stencil, auto ghost_layer_)
+            [&](auto stencil_size_, std::size_t layer)
             {
-                static constexpr std::size_t layer = decltype(ghost_layer_)::value;
-
-                const auto& domain2  = field.mesh().domain(level);
-                auto boundary_ghosts = difference(domain2, translate(domain2, -direction));
-                apply_extrapolation_bc_ghosts<layer>(bc, level, field, direction, boundary_ghosts, stencil);
+                static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
+                for_each_entry(mesh, detail::extrapolated_ghosts_at_inner_ghosts_table<dim, stencil_size>()(level, dir, layer), extrapolate);
             });
     }
 

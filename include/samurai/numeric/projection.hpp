@@ -3,14 +3,57 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <numeric>
+
 #include "../operators_base.hpp"
 #include "../static_algorithm.hpp"
+#include "../tables/cell_ref.hpp"
 
 namespace samurai
 {
     /////////////////////////
     // projection operator //
     /////////////////////////
+
+    namespace detail
+    {
+        // Field projection of one cell: `cell` of `dest` gets the mean of its
+        // 2^dim children in `src`, the cells c and c + 1 for each c of
+        // `first_children`, one per row of children. The sum is kept in double
+        // whatever the value type of the fields.
+        template <std::size_t dim, class Dest, class Src, std::size_t n_rows>
+        SAMURAI_INLINE void project_cell(Dest& dest, CellRef cell, const Src& src, const std::array<std::size_t, n_rows>& first_children)
+        {
+            constexpr double inv = 1.0 / static_cast<double>(std::size_t{1} << dim);
+            if constexpr (Src::is_scalar)
+            {
+                const double sum = std::accumulate(first_children.begin(),
+                                                   first_children.end(),
+                                                   0.,
+                                                   [&](double partial, std::size_t c)
+                                                   {
+                                                       return partial + (src[CellRef{c}] + src[CellRef{c + 1}]);
+                                                   });
+                dest[cell]       = static_cast<typename Dest::value_type>(sum * inv);
+            }
+            else
+            {
+                CellValue<double, Src::n_comp> zero;
+                zero.values.fill(0);
+                const auto sum = std::accumulate(first_children.begin(),
+                                                 first_children.end(),
+                                                 zero,
+                                                 [&](CellValue<double, Src::n_comp> partial, std::size_t c)
+                                                 {
+                                                     partial += src[CellRef{c}] + src[CellRef{c + 1}];
+                                                     return partial;
+                                                 });
+                dest[cell]     = sum * inv;
+            }
+        }
+    }
 
     template <std::size_t dim, class TInterval>
     class projection_op_ : public field_operator_base<dim, TInterval>
@@ -41,25 +84,14 @@ namespace samurai
                     });
             }
 
-            const auto* src_data = src.data();
-            auto* dest_data      = dest.data();
-            constexpr double inv = 1.0 / static_cast<double>(1ULL << dim);
-
-            for (std::size_t ii = 0, i_f = 0; ii < i.size(); ++ii, i_f += 2)
+            for (std::size_t ii = 0; ii < i.size(); ++ii)
             {
-                std::array<double, SRC::n_comp> sum;
-                sum.fill(0);
-                for (std::size_t s = 0; s < src_offsets.size(); ++s)
+                std::array<std::size_t, std::size_t{1} << (dim - 1)> first_children;
+                for (std::size_t r = 0; r < first_children.size(); ++r)
                 {
-                    for (std::size_t n = 0; n < SRC::n_comp; ++n)
-                    {
-                        sum[n] += src_data[(src_offsets[s] + i_f) * SRC::n_comp + n] + src_data[(src_offsets[s] + i_f + 1) * SRC::n_comp + n];
-                    }
+                    first_children[r] = src_offsets[r] + 2 * ii;
                 }
-                for (std::size_t n = 0; n < SRC::n_comp; ++n)
-                {
-                    dest_data[(dst_offsets + ii) * SRC::n_comp + n] = sum[n] * inv;
-                }
+                detail::project_cell<dim>(dest, CellRef{dst_offsets + ii}, src, first_children);
             }
         }
     };
