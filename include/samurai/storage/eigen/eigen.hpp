@@ -33,7 +33,7 @@ namespace samurai
         template <class value_t, std::size_t size>
         struct eigen_type<value_t, size, std::enable_if_t<(size > 1)>>
         {
-            using type = Eigen::Array<value_t, Eigen::Dynamic, size, Eigen::ColMajor>;
+            using type = Eigen::Array<value_t, Eigen::Dynamic, size, Eigen::RowMajor>; // AoS: the n_comp values of a cell are contiguous
         };
 
         template <class value_t, std::size_t size>
