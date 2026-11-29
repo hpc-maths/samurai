@@ -3,6 +3,7 @@
 This guide shows how to run a computation again and again on the cells a set expression selects, without traversing the set expression each time.
 You describe the cells once, in a table, and write a kernel that is called once per cell.
 The mesh keeps what the traversal gives and hands it back at each call.
+The ghost update of {{ project }} fills its ghosts this way.
 
 ## Before you start
 
