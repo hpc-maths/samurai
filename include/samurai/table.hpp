@@ -4,11 +4,9 @@
 #pragma once
 
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <span>
 #include <stdexcept>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -23,7 +21,10 @@
 //
 // A table is a set function and a family:
 // - the set function is a lambda without captures that builds a set from the
-//   mesh and a few parameters, integers or vectors (DirectionVector). It
+//   mesh and a few parameters: integers, enumerations or vectors
+//   (DirectionVector). A parameter reaches the set function with the type it
+//   was given to the table, and the type is part of the name of the table:
+//   give a level always as std::size_t, for instance. It
 //   returns a set expression on the members of the mesh, or a level cell array
 //   when it needs a temporary one: an expression must not refer to a level
 //   cell array that dies with the function;
@@ -43,9 +44,10 @@
 //         template <class... Params>
 //         using row_type = ...; // what the table keeps, trivially copyable
 //
-//         // Emits the rows of the cells of `set` (see detail::for_each_table_interval):
-//         // emit(row), and emit.new_range() / emit.add(range, index) for a variable
-//         // number of storage indices kept in the pool of the table.
+//         // Emits the rows of the cells of `set`, visited with
+//         // for_each_table_interval(mesh, set, f): emit(row), and, for a variable
+//         // number of cells, emit.new_range() / emit.add(range, index), the row
+//         // keeping the PoolRange that the visitor reads with cells_of(pool, range).
 //         template <class Mesh, class Set, class Emit, class... Params>
 //         void record(const Mesh& mesh, Set& set, Emit& emit, const Params&... params) const;
 //
@@ -60,7 +62,7 @@ namespace samurai
         // The parameters of a table become 8-byte integers in its key, and
         // come back with their type when the set function is called.
         template <class P>
-            requires std::is_integral_v<P>
+            requires std::is_integral_v<P> || std::is_enum_v<P>
         std::size_t encode_parameter(const P& p)
         {
             return static_cast<std::size_t>(p);
@@ -105,28 +107,6 @@ namespace samurai
                 return vector;
             }
         };
-
-        template <class SetFn, class... Params, class Mesh, std::size_t... I>
-        auto make_table_set(const Mesh& mesh, const std::array<std::size_t, sizeof...(Params)>& params, std::index_sequence<I...>)
-        {
-            return SetFn{}(mesh, parameter_decoder<Params>::decode(params[I])...);
-        }
-
-        // Calls f(mesh_interval) on the intervals of `set`, a set expression or
-        // a level cell array.
-        template <class MeshInterval, class Set, class Func>
-        void for_each_table_interval(Set& set, Func&& f)
-        {
-            if constexpr (IsLCA<std::remove_cvref_t<Set>>)
-            {
-                auto expression = self(set);
-                for_each_meshinterval<MeshInterval>(expression, std::forward<Func>(f));
-            }
-            else
-            {
-                for_each_meshinterval<MeshInterval>(set, std::forward<Func>(f));
-            }
-        }
 
         // The family of a key, kept only when it holds something: an empty
         // member would add padding, and keys compare by their bytes.
@@ -197,14 +177,22 @@ namespace samurai
 
         template <class SetFn, class Family, class... Params>
         inline constexpr bool is_table_key<table_key<SetFn, Family, Params...>> = true;
+    }
 
-        // Calls kernel(row) on the rows of a table, as the family keeps them:
-        // for the kernels of the library that work on whole rows.
-        template <class Mesh, class Key, class Kernel>
-            requires is_table_key<Key>
-        void for_each_table_row(const Mesh& mesh, const Key& key, Kernel&& kernel)
+    // Calls f(mesh_interval) on the intervals of `set`, a set expression or a
+    // level cell array: what the record() of a family traverses.
+    template <class Mesh, class Set, class Func>
+    void for_each_table_interval(const Mesh&, Set& set, Func&& f)
+    {
+        using mesh_interval_t = typename Mesh::mesh_interval_t;
+        if constexpr (IsLCA<std::remove_cvref_t<Set>>)
         {
-            for_each_table_entry(mesh, key, std::forward<Kernel>(kernel));
+            auto expression = self(set);
+            for_each_meshinterval<mesh_interval_t>(expression, std::forward<Func>(f));
+        }
+        else
+        {
+            for_each_meshinterval<mesh_interval_t>(set, std::forward<Func>(f));
         }
     }
 

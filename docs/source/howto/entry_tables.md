@@ -9,10 +9,10 @@ The mesh keeps what the traversal gives and hands it back at each call.
 - You have a mesh and a field. See the {doc}`mesh how-to <mesh>` and the {doc}`field how-to <field>`.
 - You know how to build a set expression. See the {doc}`set algebra reference <../reference/subset>`.
 - Your computation runs many times between two changes of the mesh. A table is recorded the first time it is asked for, and dropped when the mesh rebuilds its cells: it pays off when it is read more than once.
-- Your set expression depends on the mesh and on a few parameters only: integers (a level, a number of layers) or directions.
+- Your set expression depends on the mesh and on a few parameters only: integers (a level, a number of layers), enumerations or directions.
 
 The examples come from one program, `docs/source/howto/snippet/entry_tables/entry_table.cpp`, built with `-DBUILD_SNIPPETS=ON`.
-Include `samurai/stencil_table.hpp` to use entry tables.
+Include `samurai/tables.hpp` to use entry tables.
 
 ## Describe a stencil table
 
@@ -35,6 +35,7 @@ The following table selects, at one level, the cells whose next cell along $x$ i
 
 Call `samurai::for_each_entry(mesh, table(parameters...), kernel)`.
 The parameters are given to the set function after the mesh, here the level.
+A parameter keeps the type you give it, and the type is part of the name of the table: give a level always with the same type, such as `std::size_t`, or the same table is recorded once per type.
 The kernel is called once per cell of the set, with the cells of its stencil: `s[0]`, `s[1]`, ... in the order of the stencil.
 Read and write any field of the mesh with `field[s[k]]`.
 The fields need not share the mesh of the table: a field is read through the storage indices of the table, so give the kernel only fields whose mesh has the same cells as the mesh of the table, such as fields built on that mesh or on a copy of it.
@@ -53,10 +54,14 @@ The next calls read the table: the set expression is not traversed again.
 The cells come in the order of the set traversal.
 
 For a vector field, `field[s[k]]` gives the `n_comp` values of the cell.
-They take part in sums, differences and products by a number component by component, in the common type of their operands, and an assignment copies them, so the same kernel works on scalar and vector fields.
-`field[s[k]]` refers to the values in the field: `auto v = field[s[k]];` does not compile for a vector field.
+They take part in `+`, `-`, `*` and `/`, with another cell or with a number, component by component and in the type the same expression has on numbers.
+An assignment, or a compound assignment such as `+=`, writes each component, and a number assigned to a cell goes to each of its components.
+So a kernel written with these operations works on scalar and vector fields alike.
+
+`field[s[k]]` refers to the values in the field, and is only usable in the expression where it appears: with `auto v = field[s[k]];`, no operation accepts `v` for a vector field.
 To keep a copy, give its type, `samurai::CellValue<double, n_comp> v = field[s[k]];`.
 To start a sum, use `samurai::zero_value(field)`: a number for a scalar field, `n_comp` numbers for a vector field.
+Comparisons and functions such as `std::abs` take one component at a time: `field[s[k]][c]`.
 
 A vector can be a parameter of a table too, such as a direction: declare it as `samurai::DirectionVector<dim>` in the set function, and pass it to the table.
 Its components must lie between -32767 and 32767: the table throws `std::out_of_range` otherwise.
@@ -76,7 +81,8 @@ cell_and_parent.offsets.fill(0);
 
 `s.coords` gives the coordinates of the cell of the set, to tell the children of a parent apart.
 
-When a cell of the stencil may be missing from the reference mesh, pass `samurai::MissingCells::skip` as last argument of `stencil_table`: the cells whose stencil is not complete get no entry.
+The set function must select cells whose stencil cells are all in the reference mesh: the table throws `std::out_of_range`, naming the cell, otherwise.
+When a cell of the stencil may be missing, pass `samurai::MissingCells::skip` as last argument of `stencil_table`: the cells whose stencil is not complete get no entry.
 
 ## Compute the stencil from the parameters
 
@@ -98,6 +104,7 @@ The function runs when the table is recorded; a function that returns a `LevelSt
 ## Give each cell with its children
 
 `samurai::children_table(set_function, max_depth)` gives each cell of the set with its children in the reference mesh, one level down.
+The cells of the set must be cells of the reference mesh: the table throws `std::out_of_range` otherwise.
 When a cell has no children there and `max_depth` is 2 or more, it gets its children up to `max_depth` levels down instead.
 The kernel receives `e.cell` and `e.children`, a range of cells:
 
@@ -115,6 +122,7 @@ Like a stencil entry, `e` and its range of children are valid only during the ca
 
 `stencil_table` and `children_table` are shorthands for `samurai::table(set_function, family)`, with the stencil and children families of `samurai/tables/stencil.hpp` and `samurai/tables/children.hpp`.
 A family says what a table keeps and how the kernel sees it: a trivially copyable struct whose members are 8-byte integers, with a `row_type`, a `record` member that emits the rows of the cells of the set, and a `visitor` member that calls the kernel on them.
+`record` visits the set with `samurai::for_each_table_interval(mesh, set, f)`; a row with a variable number of cells keeps a `samurai::PoolRange`, read back with `samurai::cells_of(pool, range)`.
 `samurai/table.hpp` describes this contract, and the two families of the library are examples of it.
 
 ## Run without tables

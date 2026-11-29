@@ -3,17 +3,22 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <iterator>
 #include <span>
+#include <stdexcept>
+#include <vector>
 
-#include "../algorithm.hpp"
 #include "../cell_ref.hpp"
+#include "../static_algorithm.hpp"
 #include "../table.hpp"
+#include "row_lookup.hpp"
 
 // The children family of entry tables: each cell of a set with its children
 // in the reference mesh, one level down or, when it has none there, up to
-// max_depth levels down.
+// max_depth levels down. The cells of the set are cells of the reference
+// mesh: the table throws std::out_of_range otherwise.
 //
 //     auto covered = samurai::children_table([](const auto& mesh, std::size_t level) { return /* set */; });
 //     samurai::for_each_entry(mesh, covered(level), [&](const auto& e)
@@ -135,50 +140,70 @@ namespace samurai
         {
             constexpr std::size_t dim = Mesh::dim;
             using mesh_id_t           = typename Mesh::mesh_id_t;
-            using mesh_interval_t     = typename Mesh::mesh_interval_t;
-            using coord_t             = typename Mesh::interval_t::value_t;
+            using lca_t               = typename Mesh::lca_type;
+            using value_t             = typename lca_t::value_t;
+            using row_t               = detail::RowLookup<lca_t>;
             const auto& ref           = mesh[mesh_id_t::reference];
 
-            detail::for_each_table_interval<mesh_interval_t>(
+            for_each_table_interval(
+                mesh,
                 set,
                 [&](const auto& mesh_interval)
                 {
                     const std::size_t level = mesh_interval.level;
                     const auto& i           = mesh_interval.i;
-                    const auto& index       = mesh_interval.index;
-                    const auto first        = memory_offset(mesh, {level, i.start, index});
+                    std::array<value_t, dim> coords{};
+                    for (std::size_t d = 1; d < dim; ++d)
+                    {
+                        coords[d] = mesh_interval.index[d - 1];
+                    }
+                    row_t own(ref[level], coords);
+
+                    // The rows of the children `depth` levels down, the last
+                    // direction changing slowest: rows[depth - 1], built when first needed.
+                    std::vector<std::vector<row_t>> rows;
+                    auto rows_at = [&](std::size_t depth) -> std::vector<row_t>&
+                    {
+                        while (rows.size() < depth)
+                        {
+                            const auto n            = static_cast<value_t>(value_t{1} << (rows.size() + 1));
+                            const std::size_t count = ce_pow(static_cast<std::size_t>(n), static_cast<unsigned int>(dim - 1));
+                            auto& at_depth          = rows.emplace_back();
+                            for (std::size_t r = 0; r < count; ++r)
+                            {
+                                std::array<value_t, dim> child{};
+                                auto rest = r;
+                                for (std::size_t d = 1; d < dim; ++d)
+                                {
+                                    child[d] = static_cast<value_t>(coords[d] * n + static_cast<value_t>(rest % static_cast<std::size_t>(n)));
+                                    rest /= static_cast<std::size_t>(n);
+                                }
+                                at_depth.emplace_back(ref[level + rows.size()], child);
+                            }
+                        }
+                        return rows[depth - 1];
+                    };
+
                     for (auto x = i.start; x < i.end; ++x)
                     {
-                        detail::ChildrenTableEntry entry{first + static_cast<std::size_t>(x - i.start), emit.new_range()};
+                        const auto* interval = own.interval_of(x);
+                        if (interval == nullptr)
+                        {
+                            throw std::out_of_range("children_table: a cell of the set is not in the reference mesh");
+                        }
+                        detail::ChildrenTableEntry entry{static_cast<std::size_t>(interval->index + x), emit.new_range()};
                         for (std::size_t depth = 1; depth <= max_depth && entry.children.count == 0 && level + depth <= ref.max_level();
                              ++depth)
                         {
-                            const std::size_t n_per_direction = std::size_t{1} << depth;
-                            std::size_t n_children            = 1;
-                            for (std::size_t d = 0; d < dim; ++d)
+                            const auto n = static_cast<value_t>(value_t{1} << depth);
+                            for (auto& row : rows_at(depth))
                             {
-                                n_children *= n_per_direction;
-                            }
-                            xt::xtensor_fixed<coord_t, xt::xshape<dim>> child;
-                            xt::xtensor_fixed<coord_t, xt::xshape<dim - 1>> child_index;
-                            for (std::size_t c = 0; c < n_children; ++c)
-                            {
-                                auto rest = c;
-                                for (std::size_t d = 0; d < dim; ++d)
+                                for (auto child_x = x * n; child_x < (x + 1) * n; ++child_x)
                                 {
-                                    const auto offset = static_cast<coord_t>(rest % n_per_direction);
-                                    rest /= n_per_direction;
-                                    const coord_t parent = d == 0 ? x : index[d - 1];
-                                    child[d]             = static_cast<coord_t>(parent * (coord_t{1} << depth) + offset);
-                                }
-                                // find gives the position of the interval, not the storage index
-                                if (find(ref[level + depth], child) >= 0)
-                                {
-                                    for (std::size_t d = 1; d < dim; ++d)
+                                    if (const auto* found = row.interval_of(child_x))
                                     {
-                                        child_index[d - 1] = child[d];
+                                        emit.add(entry.children, static_cast<std::size_t>(found->index + child_x));
                                     }
-                                    emit.add(entry.children, memory_offset(mesh, {level + depth, child[0], child_index}));
                                 }
                             }
                         }
@@ -192,7 +217,7 @@ namespace samurai
         {
             return [](const detail::ChildrenTableEntry& entry, std::span<const std::size_t> pool, auto&& kernel)
             {
-                kernel(ChildrenEntry{.cell = CellRef{entry.cell}, .children = CellRange(detail::cells_of(pool, entry.children))});
+                kernel(ChildrenEntry{.cell = CellRef{entry.cell}, .children = CellRange(cells_of(pool, entry.children))});
             };
         }
     };
@@ -202,6 +227,6 @@ namespace samurai
     template <class SetFn>
     auto children_table(SetFn set_fn, std::size_t max_depth = 1)
     {
-        return table(set_fn, ChildrenFamily{max_depth});
+        return samurai::table(set_fn, ChildrenFamily{max_depth});
     }
 }

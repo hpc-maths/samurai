@@ -4,17 +4,19 @@
 #pragma once
 
 #include <array>
-#include <concepts>
 #include <cstddef>
+#include <functional>
 #include <type_traits>
+#include <utility>
 
 // The cells an entry table gives to a kernel, and the values a kernel reads
 // and writes through them:
 //     u[c] = v[a] - v[b];
 // where a, b and c are CellRef. For a scalar field, u[c] is a reference to the
 // value of the cell. For a vector field, it is a CellProxy to its n_comp
-// values: read, it behaves as a CellValue; assigned, it writes component by
-// component.
+// values, usable only as a temporary: read, it gives a CellValue; assigned, it
+// writes component by component. A copy of the values is a CellValue:
+//     CellValue<double, n_comp> w = v[a];
 namespace samurai
 {
     // A cell of an entry table: u[cell] reads or writes its value in any
@@ -24,7 +26,107 @@ namespace samurai
         std::size_t index;
     };
 
-    // The value of one cell of a vector field, as a copy: N numbers.
+    template <class T, std::size_t N>
+    struct CellValue;
+
+    template <class T, std::size_t N>
+    class CellProxy;
+
+    namespace detail
+    {
+        template <class X>
+        struct cell_traits
+        {
+            static constexpr bool is_value = false;
+            static constexpr bool is_proxy = false;
+        };
+
+        template <class T, std::size_t N>
+        struct cell_traits<CellValue<T, N>>
+        {
+            static constexpr bool is_value    = true;
+            static constexpr bool is_proxy    = false;
+            static constexpr std::size_t size = N;
+        };
+
+        template <class T, std::size_t N>
+        struct cell_traits<CellProxy<T, N>>
+        {
+            static constexpr bool is_value    = false;
+            static constexpr bool is_proxy    = true;
+            static constexpr std::size_t size = N;
+        };
+
+        // A CellValue, or a CellProxy as a temporary: a named proxy (an
+        // lvalue) is refused, so that `auto v = u[c]` cannot alias a cell of
+        // a vector field where it copies the value of a scalar field.
+        template <class X>
+        concept cell = cell_traits<std::remove_cvref_t<X>>::is_value
+                    || (cell_traits<std::remove_cvref_t<X>>::is_proxy && !std::is_lvalue_reference_v<X>);
+
+        template <class X>
+        concept number = std::is_arithmetic_v<std::remove_cvref_t<X>>;
+
+        // A cell, or a number, which stands for the same number in each component.
+        template <class X, std::size_t N>
+        concept operand_of_size = number<X> || (cell<X> && cell_traits<std::remove_cvref_t<X>>::size == N);
+
+        struct CellAccess
+        {
+            // The component c of a cell, a reference into it; a number as it is.
+            template <class X>
+            static decltype(auto) component(X& x, std::size_t c)
+            {
+                if constexpr (number<X>)
+                {
+                    return x;
+                }
+                else if constexpr (cell_traits<std::remove_const_t<X>>::is_proxy)
+                {
+                    return x.at(c);
+                }
+                else
+                {
+                    return x[c];
+                }
+            }
+        };
+
+        // op applied component by component; each component has the type the
+        // same expression has on numbers, integral promotion included.
+        template <std::size_t N, class A, class B, class Op>
+        auto componentwise(const A& a, const B& b, Op op)
+        {
+            using R = std::remove_cvref_t<decltype(op(CellAccess::component(a, 0), CellAccess::component(b, 0)))>;
+            CellValue<R, N> result;
+            for (std::size_t c = 0; c < N; ++c)
+            {
+                result[c] = op(CellAccess::component(a, c), CellAccess::component(b, c));
+            }
+            return result;
+        }
+
+        template <std::size_t N, class Dest, class Src, class Op>
+        void assign_componentwise(Dest& dest, const Src& src, Op op)
+        {
+            for (std::size_t c = 0; c < N; ++c)
+            {
+                auto& d = CellAccess::component(dest, c);
+                d       = static_cast<std::remove_reference_t<decltype(d)>>(op(d, CellAccess::component(src, c)));
+            }
+        }
+
+        struct assign_op
+        {
+            template <class D, class S>
+            auto operator()(const D&, const S& s) const
+            {
+                return s;
+            }
+        };
+    }
+
+    // The values of one cell of a vector field, as a copy: N numbers.
     template <class T, std::size_t N>
     struct CellValue
     {
@@ -32,6 +134,21 @@ namespace samurai
         using value_type                  = T;
 
         std::array<T, N> values;
+
+        CellValue() = default;
+
+        CellValue(const std::array<T, N>& v) // NOLINT(google-explicit-constructor)
+            : values(v)
+        {
+        }
+
+        // From any cell of the same size, a proxy or a value of another type.
+        template <detail::cell Other>
+            requires(detail::cell_traits<std::remove_cvref_t<Other>>::size == N)
+        CellValue(Other&& other) // NOLINT(google-explicit-constructor, bugprone-forwarding-reference-overload)
+        {
+            detail::assign_componentwise<N>(*this, other, detail::assign_op{});
+        }
 
         T& operator[](std::size_t c)
         {
@@ -43,54 +160,19 @@ namespace samurai
             return values[c];
         }
 
-        template <class Other>
-            requires(Other::size == N)
-        CellValue& operator+=(const Other& other)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                values[c] = static_cast<T>(values[c] + other[c]);
-            }
-            return *this;
-        }
+        // Assigned or combined with a cell or a number, component by component.
+        // clang-format off
+        template <detail::operand_of_size<N> S> CellValue& operator+=(S&& s) { detail::assign_componentwise<N>(*this, s, std::plus<>{}); return *this; }
+        template <detail::operand_of_size<N> S> CellValue& operator-=(S&& s) { detail::assign_componentwise<N>(*this, s, std::minus<>{}); return *this; }
+        template <detail::operand_of_size<N> S> CellValue& operator*=(S&& s) { detail::assign_componentwise<N>(*this, s, std::multiplies<>{}); return *this; }
+        template <detail::operand_of_size<N> S> CellValue& operator/=(S&& s) { detail::assign_componentwise<N>(*this, s, std::divides<>{}); return *this; }
 
-        template <class Other>
-            requires(Other::size == N)
-        CellValue& operator-=(const Other& other)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                values[c] = static_cast<T>(values[c] - other[c]);
-            }
-            return *this;
-        }
-
-        template <class S>
-            requires std::is_arithmetic_v<S>
-        CellValue& operator*=(S scalar)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                values[c] = static_cast<T>(values[c] * scalar);
-            }
-            return *this;
-        }
-
-        template <class S>
-            requires std::is_arithmetic_v<S>
-        CellValue& operator/=(S scalar)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                values[c] = static_cast<T>(values[c] / scalar);
-            }
-            return *this;
-        }
+        // clang-format on
     };
 
     // One cell of a vector field, in place: its N values, next to each other
-    // in the storage. It cannot be copied, and assigning a proxy to another
-    // copies the values.
+    // in the storage. Only usable as a temporary, `u[c]`: every member is
+    // &&-qualified and a named proxy is not a detail::cell.
     template <class T, std::size_t N>
     class CellProxy
     {
@@ -104,178 +186,83 @@ namespace samurai
         {
         }
 
-        // Not copyable: `auto v = u[c]` would alias the cell of a vector field
-        // where it copies the value of a scalar field. Write CellValue v = u[c].
-        CellProxy(const CellProxy&) = delete;
+        CellProxy(const CellProxy&)            = delete;
+        CellProxy& operator=(const CellProxy&) = delete;
 
-        T& operator[](std::size_t c) const
+        T& operator[](std::size_t c) const&&
         {
             return m_values[c];
         }
 
-        operator CellValue<value_type, N>() const // NOLINT(google-explicit-constructor)
+        // u[c] = v[a]: copies the values of the other cell.
+        CellProxy&& operator=(CellProxy&& other) &&
         {
-            CellValue<value_type, N> value;
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                value[c] = m_values[c];
-            }
-            return value;
+            detail::assign_componentwise<N>(*this, other, detail::assign_op{});
+            return std::move(*this);
         }
 
-        CellProxy& operator=(const CellProxy& other)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                m_values[c] = static_cast<value_type>(other[c]);
-            }
-            return *this;
-        }
+        // Assigned or combined with a cell or a number, component by component.
+        // clang-format off
+        template <detail::operand_of_size<N> S> CellProxy&& operator=(S&& s) && { detail::assign_componentwise<N>(*this, s, detail::assign_op{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator+=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::plus<>{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator-=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::minus<>{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator*=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::multiplies<>{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator/=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::divides<>{}); return std::move(*this); }
 
-        template <class Other>
-            requires(Other::size == N)
-        CellProxy& operator=(const Other& other)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                m_values[c] = static_cast<value_type>(other[c]);
-            }
-            return *this;
-        }
-
-        template <class Other>
-            requires(Other::size == N)
-        CellProxy& operator+=(const Other& other)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                m_values[c] = static_cast<value_type>(m_values[c] + other[c]);
-            }
-            return *this;
-        }
-
-        template <class Other>
-            requires(Other::size == N)
-        CellProxy& operator-=(const Other& other)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                m_values[c] = static_cast<value_type>(m_values[c] - other[c]);
-            }
-            return *this;
-        }
-
-        template <class S>
-            requires std::is_arithmetic_v<S>
-        CellProxy& operator*=(S scalar)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                m_values[c] = static_cast<value_type>(m_values[c] * scalar);
-            }
-            return *this;
-        }
-
-        template <class S>
-            requires std::is_arithmetic_v<S>
-        CellProxy& operator/=(S scalar)
-        {
-            for (std::size_t c = 0; c < N; ++c)
-            {
-                m_values[c] = static_cast<value_type>(m_values[c] / scalar);
-            }
-            return *this;
-        }
+        // clang-format on
 
       private:
+
+        friend struct detail::CellAccess;
+
+        T& at(std::size_t c) const
+        {
+            return m_values[c];
+        }
 
         T* m_values;
     };
 
-    // A CellValue or a CellProxy.
-    template <class T>
-    concept cell_value = requires {
-        T::size;
-        typename T::value_type;
-    } && (std::same_as<T, CellValue<typename T::value_type, T::size>> || std::same_as<T, CellProxy<typename T::value_type, T::size>> || std::same_as<T, CellProxy<const typename T::value_type, T::size>>);
-
-    // Component by component, in the common type of the operands: each
-    // component goes through the operations the same code would apply to a
-    // scalar field, in the same order and the same type.
-    template <cell_value A, cell_value B>
-        requires(A::size == B::size)
-    auto operator+(const A& a, const B& b)
+    namespace detail
     {
-        using T = std::common_type_t<typename A::value_type, typename B::value_type>;
-        CellValue<T, A::size> result;
-        for (std::size_t c = 0; c < A::size; ++c)
+        // The size of the cells among A and B, which a binary operator needs:
+        // at least one cell, all of the same size.
+        template <class A, class B>
+        constexpr std::size_t operator_size()
         {
-            result[c] = static_cast<T>(a[c]) + static_cast<T>(b[c]);
+            if constexpr (cell<A>)
+            {
+                return cell_traits<std::remove_cvref_t<A>>::size;
+            }
+            else
+            {
+                return cell_traits<std::remove_cvref_t<B>>::size;
+            }
         }
-        return result;
+
+        template <class A, class B>
+        concept cell_operands = (cell<A> || cell<B>)
+                             && operand_of_size<A, operator_size<A, B>()> && operand_of_size<B, operator_size<A, B>()>;
     }
 
-    template <cell_value A, cell_value B>
-        requires(A::size == B::size)
-    auto operator-(const A& a, const B& b)
-    {
-        using T = std::common_type_t<typename A::value_type, typename B::value_type>;
-        CellValue<T, A::size> result;
-        for (std::size_t c = 0; c < A::size; ++c)
-        {
-            result[c] = static_cast<T>(a[c]) - static_cast<T>(b[c]);
-        }
-        return result;
-    }
+    // Component by component: cell and cell, cell and number, number and cell.
+    // clang-format off
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator+(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::plus<>{}); }
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator-(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::minus<>{}); }
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator*(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::multiplies<>{}); }
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator/(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::divides<>{}); }
 
-    template <cell_value A>
-    auto operator-(const A& a)
-    {
-        CellValue<typename A::value_type, A::size> result;
-        for (std::size_t c = 0; c < A::size; ++c)
-        {
-            result[c] = -a[c];
-        }
-        return result;
-    }
+    // clang-format on
 
-    template <cell_value A, class S>
-        requires std::is_arithmetic_v<S>
-    auto operator*(const A& a, S scalar)
+    template <detail::cell A>
+    auto operator-(A&& a)
     {
-        using T = std::common_type_t<typename A::value_type, S>;
-        CellValue<T, A::size> result;
-        for (std::size_t c = 0; c < A::size; ++c)
-        {
-            result[c] = static_cast<T>(a[c]) * static_cast<T>(scalar);
-        }
-        return result;
-    }
-
-    template <cell_value A, class S>
-        requires std::is_arithmetic_v<S>
-    auto operator*(S scalar, const A& a)
-    {
-        using T = std::common_type_t<typename A::value_type, S>;
-        CellValue<T, A::size> result;
-        for (std::size_t c = 0; c < A::size; ++c)
-        {
-            result[c] = static_cast<T>(scalar) * static_cast<T>(a[c]);
-        }
-        return result;
-    }
-
-    template <cell_value A, class S>
-        requires std::is_arithmetic_v<S>
-    auto operator/(const A& a, S scalar)
-    {
-        using T = std::common_type_t<typename A::value_type, S>;
-        CellValue<T, A::size> result;
-        for (std::size_t c = 0; c < A::size; ++c)
-        {
-            result[c] = static_cast<T>(a[c]) / static_cast<T>(scalar);
-        }
-        return result;
+        return detail::componentwise<detail::cell_traits<std::remove_cvref_t<A>>::size>(0,
+                                                                                        a,
+                                                                                        [](const auto&, const auto& x)
+                                                                                        {
+                                                                                            return -x;
+                                                                                        });
     }
 
     // Zero, as the value of one cell of `field`: a number for a scalar field,

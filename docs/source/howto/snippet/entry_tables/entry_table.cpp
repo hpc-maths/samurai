@@ -8,7 +8,7 @@
 #include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
 #include <samurai/samurai.hpp>
-#include <samurai/stencil_table.hpp>
+#include <samurai/tables.hpp>
 
 static constexpr std::size_t dim = 2;
 

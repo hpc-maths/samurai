@@ -24,60 +24,16 @@
 #include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
 
+#include "entry_table_test_utils.hpp"
+
 namespace samurai
 {
     namespace
     {
-        // Sets entry_tables_enabled() for the time of a scope.
-        class WithEntryTables
-        {
-          public:
+        using test::make_rows;
+        using test::WithEntryTables;
 
-            explicit WithEntryTables(bool enabled)
-                : m_previous(entry_tables_enabled())
-            {
-                entry_tables_enabled() = enabled;
-            }
-
-            ~WithEntryTables()
-            {
-                entry_tables_enabled() = m_previous;
-            }
-
-            WithEntryTables(const WithEntryTables&)            = delete;
-            WithEntryTables& operator=(const WithEntryTables&) = delete;
-
-          private:
-
-            bool m_previous;
-        };
-
-        // A field adapted around a blob, so that every level has ghosts.
-        template <std::size_t dim, class Func>
-        void with_adapted_field(bool periodic, Func&& f)
-        {
-            const std::size_t max_level = dim == 3 ? 5 : 7;
-            auto config = mesh_config<dim>().min_level(2).max_level(max_level).max_stencil_radius(1).periodic(periodic).disable_minimal_ghost_width();
-            auto mesh = mra::make_mesh(Box<double, dim>(xt::zeros<double>({dim}), xt::ones<double>({dim})), config);
-
-            auto u = make_scalar_field<double>("u", mesh);
-            for_each_cell(mesh,
-                          [&](const auto& cell)
-                          {
-                              double r2 = 0;
-                              for (std::size_t d = 0; d < dim; ++d)
-                              {
-                                  r2 += (cell.center(d) - 0.4) * (cell.center(d) - 0.4);
-                              }
-                              u[cell] = std::tanh(50 * (std::sqrt(r2) - 0.2));
-                          });
-            if (!periodic)
-            {
-                make_bc<Dirichlet<1>>(u, 0.);
-            }
-            make_MRAdapt(u)(mra_config().epsilon(1e-3));
-            f(u);
-        }
+        using test::with_adapted_field;
 
         //////////////////////////////////////////////////////////////////
         // Keys a user could write
@@ -107,11 +63,11 @@ namespace samurai
                                             level,
                                             [&](const auto& i, const auto& index)
                                             {
-                                                emit(detail::make_rows(mesh,
-                                                                       i.size(),
-                                                                       {
-                                                                           {level, i.start,     index},
-                                                                           {level, i.start + 1, index}
+                                                emit(make_rows(mesh,
+                                                               i.size(),
+                                                               {
+                                                                   {level, i.start,     index},
+                                                                   {level, i.start + 1, index}
                                                 }));
                                             });
             }
@@ -150,7 +106,7 @@ namespace samurai
         struct CellGroup
         {
             std::size_t first_cell;
-            detail::PoolRange others;
+            PoolRange others;
         };
 
         struct grouped_cells
@@ -266,7 +222,7 @@ namespace samurai
                                              [&](const CellGroup& group, std::span<const std::size_t> pool)
                                              {
                                                  push(group.first_cell);
-                                                 for (const auto cell : detail::cells_of(pool, group.others))
+                                                 for (const auto cell : cells_of(pool, group.others))
                                                  {
                                                      push(cell);
                                                  }
