@@ -14,6 +14,10 @@
 
 #include "../algorithm.hpp"
 #include "../bc/apply_field_bc.hpp"
+
+#ifndef NDEBUG
+#include "../io/hdf5.hpp"
+#endif
 #include "../entry_table.hpp"
 #include "../stencil_table.hpp"
 
@@ -123,9 +127,15 @@ namespace samurai
 
         auto project = [&](const ChildrenEntry& e)
         {
-#ifndef SAMURAI_WITH_MPI
+#if !defined(NDEBUG) && !defined(SAMURAI_WITH_MPI)
             // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
-            assert(!e.children.empty() || !mesh.domain().is_box());
+            if (e.children.empty() && mesh.domain().is_box())
+            {
+                std::cerr << "No children found for the ghost of " << detail::describe_cell(mesh, e.cell.index)
+                          << " during the projection of the B.C. into level " << proj_level << std::endl;
+                save(fs::current_path(), "update_ghosts", {true, true}, mesh, field);
+                assert(false);
+            }
 #endif
             detail::project_children(field, e);
         };

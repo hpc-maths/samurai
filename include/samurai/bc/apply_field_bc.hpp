@@ -19,6 +19,9 @@
 #include <type_traits>
 
 #include <fmt/format.h>
+#if defined(SAMURAI_CHECK_NAN) && !defined(NDEBUG)
+#include "../io/hdf5.hpp"
+#endif
 #ifdef SAMURAI_WITH_MPI
 #include <boost/mpi.hpp>
 #endif
@@ -730,6 +733,9 @@ namespace samurai
 #endif
                 std::cerr << "NaN found in the cell of " << describe_cell(field.mesh(), source.index) << " during the " << what
                           << " into the ghost of " << describe_cell(field.mesh(), ghost.index) << std::endl;
+#ifndef NDEBUG
+                save(fs::current_path(), "update_ghosts", {true, true}, field.mesh(), field);
+#endif
                 std::exit(1);
             }
 #endif
@@ -740,11 +746,27 @@ namespace samurai
         template <class Field, std::size_t stencil_size>
         SAMURAI_INLINE void extrapolate_cells(Field& field, const StencilEntry<stencil_size, Field::dim>& s)
         {
-            field[s[stencil_size - 1]] = extrapolated_value<stencil_size>(
-                [&](std::size_t k)
+            if constexpr (Field::is_scalar)
+            {
+                field[s[stencil_size - 1]] = extrapolated_value<stencil_size>(
+                    [&](std::size_t k)
+                    {
+                        return field[s[k]];
+                    });
+            }
+            else
+            {
+                // one component at a time, as the scalar expression: the compiler contracts it into
+                // fused multiply-adds the same way, so a vector field rounds as the scalar code does
+                for (std::size_t c = 0; c < Field::n_comp; ++c)
                 {
-                    return field[s[k]];
-                });
+                    field[s[stencil_size - 1]][c] = extrapolated_value<stencil_size>(
+                        [&](std::size_t k)
+                        {
+                            return field[s[k]][c];
+                        });
+                }
+            }
         }
 
         // The kernel that extrapolates the entries of a table into `field`, and

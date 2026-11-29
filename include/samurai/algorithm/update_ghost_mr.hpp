@@ -194,41 +194,34 @@ namespace samurai::detail
     // field-merged and non-blocking. The periodic exchange keeps its
     // per-dimension ordering (see header note) by delegating to
     // update_ghost_periodic.
-    // Whether two meshes have the same cells, hence the same storage indices.
-    template <class Mesh, class OtherMesh>
-    bool same_cells(const Mesh& mesh, const OtherMesh& other)
-    {
-        if constexpr (std::is_same_v<Mesh, OtherMesh>)
-        {
-            return &mesh == &other || mesh == other;
-        }
-        else
-        {
-            return false;
-        }
-    }
-
     template <class Field, class... Fields>
     void update_ghost_mr_aggregated(Field& field, Fields&... other_fields)
     {
-        // The entries are recorded on the mesh of `field` and applied to every field.
-        assert((same_cells(field.mesh(), other_fields.mesh()) && ...) && "the fields of update_ghost_mr must have the same cells");
-
         constexpr std::size_t dim        = Field::dim;
         constexpr std::size_t pred_order = Field::mesh_t::config_t::prediction_stencil_radius;
-        // the kernels, on every field
-        auto project = [&](const auto& s)
+        const auto field_projection      = field_projection_table<dim>();
+        const auto prediction            = prediction_table<dim, pred_order>();
+
+        // Field by field, each on the tables of its own mesh: the fields need
+        // not share a mesh.
+        auto project = [&](auto& f, std::size_t level)
         {
-            project_entry(field, s);
-            (project_entry(other_fields, s), ...);
+            for_each_entry(f.mesh(),
+                           field_projection(level),
+                           [&](const auto& s)
+                           {
+                               project_entry(f, s);
+                           });
         };
-        auto predict = [&](const auto& row)
+        auto predict = [&](auto& f, std::size_t level)
         {
-            predict_row<pred_order>(field, row);
-            (predict_row<pred_order>(other_fields, row), ...);
+            for_each_table_row(f.mesh(),
+                               prediction(level),
+                               [&](const auto& row)
+                               {
+                                   predict_row<pred_order>(f, level, row);
+                               });
         };
-        const auto projection_entries = projection_table<dim>();
-        const auto prediction_entries = prediction_table<dim, pred_order>();
 
         const auto& mesh      = field.mesh();
         auto max_level        = mesh.max_level();
@@ -255,13 +248,15 @@ namespace samurai::detail
 
             if (level > min_level)
             {
-                for_each_entry(mesh, projection_entries(level - 1), project);
+                project(field, level - 1);
+                (project(other_fields, level - 1), ...);
             }
         }
 
         for (std::size_t level = min_level + 1; level <= max_level; ++level)
         {
-            for_each_table_row(mesh, prediction_entries(level), predict);
+            predict(field, level);
+            (predict(other_fields, level), ...);
             exchange_subdomains_merged(level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
         }

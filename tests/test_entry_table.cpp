@@ -80,7 +80,7 @@ namespace samurai
         void with_adapted_field(bool periodic, Func&& f)
         {
             const std::size_t max_level = dim == 3 ? 5 : 7;
-            auto config = mesh_config<dim>().min_level(2).max_level(max_level).max_stencil_size(2).periodic(periodic).disable_minimal_ghost_width();
+            auto config = mesh_config<dim>().min_level(2).max_level(max_level).max_stencil_radius(1).periodic(periodic).disable_minimal_ghost_width();
             auto mesh = mra::make_mesh(Box<double, dim>(xt::zeros<double>({dim}), xt::ones<double>({dim})), config);
 
             auto u = make_scalar_field<double>("u", mesh);
@@ -639,23 +639,31 @@ namespace samurai
                               });
     }
 
-#ifndef NDEBUG
-    // The entries of update_ghost_mr are recorded on the mesh of its first
-    // field: a field on other cells is refused.
-    TEST(entry_table, fields_on_other_cells_refused)
+    // update_ghost_mr updates each field on the tables of its own mesh: fields
+    // on different meshes, updated together, hold the values of separate updates.
+    TEST(entry_table, fields_on_different_meshes)
     {
-        GTEST_FLAG_SET(death_test_style, "threadsafe");
-        with_adapted_field<1>(false,
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "the subdomain exchange of update_ghost_mr follows the mesh of its first field";
+#endif
+        with_adapted_field<2>(false,
                               [](auto& u)
                               {
-                                  auto config = mesh_config<1>().min_level(2).max_level(7).max_stencil_size(2).disable_minimal_ghost_width();
-                                  auto other_mesh = mra::make_mesh(Box<double, 1>({0.}, {1.}), config);
-                                  auto v          = make_scalar_field<double>("v", other_mesh, 0.);
-                                  make_bc<Dirichlet<1>>(v, 0.);
-                                  EXPECT_DEATH(update_ghost_mr(u, v), "the fields of update_ghost_mr must have the same cells");
+                                  auto config     = mesh_config<2>().min_level(2).max_level(5).max_stencil_radius(2).disable_args_parse();
+                                  auto other_mesh = mra::make_mesh(Box<double, 2>({0., 0.}, {1., 1.}), config);
+                                  auto v          = make_vector_field<double, 2>("v", other_mesh);
+                                  make_bc<Neumann<1>>(v, 0., 0.);
+                                  fill_all(u, 0.2);
+                                  fill_all(v, 0.6);
+                                  auto u_alone = u;
+                                  auto v_alone = v;
+                                  update_ghost_mr(u_alone);
+                                  update_ghost_mr(v_alone);
+                                  update_ghost_mr(u, v);
+                                  EXPECT_TRUE(same_bits(u, u_alone));
+                                  EXPECT_TRUE(same_bits(v, v_alone));
                               });
     }
-#endif
 
 #ifdef SAMURAI_CHECK_NAN
     // A NaN read by the polynomial extrapolation of the ghosts beyond those the

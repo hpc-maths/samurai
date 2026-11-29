@@ -31,7 +31,9 @@
 // The stencil is a Stencil, on the level of the cell, or a LevelStencil, whose
 // cells may sit at other levels. It is given as a value, or as a function of
 // the parameters of the table, a lambda without captures: then the parameters
-// alone name the table and the stencil is only computed when it is recorded.
+// alone name the table. The function runs when the table is recorded and, when
+// it returns a LevelStencil, at each call too, for the level shifts the kernel
+// sees.
 namespace samurai
 {
     // A stencil whose cells may sit at other levels than the cell it is laid
@@ -139,78 +141,6 @@ namespace samurai
         template <class T>
         concept stencil_value = requires(const T& stencil) { as_level_stencil(stencil); };
 
-        // A complete stencil on the level of the cell: the stencil iterator of
-        // for_each_stencil walks the set row by row, cheaper than one lookup per
-        // stencil cell on the short intervals of a boundary. It needs the cell
-        // itself in the stencil: it is added last, and gives the coordinates.
-        template <std::size_t N, std::size_t dim, class Mesh, class Set, class Emit>
-        void produce_on_one_level(const Mesh& mesh, Set& set, const std::array<std::ptrdiff_t, N * dim>& offsets, Emit& emit)
-        {
-            Stencil<N + 1, dim> stencil;
-            for (std::size_t k = 0; k < N; ++k)
-            {
-                for (std::size_t d = 0; d < dim; ++d)
-                {
-                    stencil(k, d) = static_cast<int>(offsets[k * dim + d]);
-                }
-            }
-            for (std::size_t d = 0; d < dim; ++d)
-            {
-                stencil(N, d) = 0;
-            }
-            StencilRow<N, dim> current{0, {}, {}};
-            auto flush = [&]
-            {
-                if (current.len > 0)
-                {
-                    emit(current);
-                }
-                current.len = 0;
-            };
-            auto on_stencil = [&](const auto& cells)
-            {
-                // the next cell of the row, x included: storage indices also follow across a gap of the reference
-                bool follows = current.len > 0
-                            && static_cast<std::ptrdiff_t>(cells[N].indices[0])
-                                   == current.first[0] + static_cast<std::ptrdiff_t>(current.len);
-                for (std::size_t k = 0; k < N && follows; ++k)
-                {
-                    follows = static_cast<std::size_t>(cells[k].index) == current.at[k] + current.len;
-                }
-                if (follows)
-                {
-                    // the next cell of the current: same coordinates above x
-                    for (std::size_t d = 1; d < dim && follows; ++d)
-                    {
-                        follows = static_cast<std::ptrdiff_t>(cells[N].indices[d]) == current.first[d];
-                    }
-                }
-                if (!follows)
-                {
-                    flush();
-                    for (std::size_t k = 0; k < N; ++k)
-                    {
-                        current.at[k] = static_cast<std::size_t>(cells[k].index);
-                    }
-                    for (std::size_t d = 0; d < dim; ++d)
-                    {
-                        current.first[d] = static_cast<std::ptrdiff_t>(cells[N].indices[d]);
-                    }
-                }
-                ++current.len;
-            };
-            if constexpr (IsLCA<std::remove_cvref_t<Set>>)
-            {
-                auto expression = self(set);
-                for_each_stencil(mesh, expression, make_stencil_analyzer(stencil), on_stencil);
-            }
-            else
-            {
-                for_each_stencil(mesh, set, make_stencil_analyzer(stencil), on_stencil);
-            }
-            flush();
-        }
-
         template <std::size_t N, std::size_t dim, bool skip, class Mesh, class Set, class Emit>
         void produce_by_lookups(const Mesh& mesh,
                                 Set& set,
@@ -218,24 +148,15 @@ namespace samurai
                                 const std::array<std::ptrdiff_t, N * dim>& offsets,
                                 Emit& emit);
 
-        // Records the rows of the stencil (shifts, offsets) laid on the cells of
-        // `set`: through the stencil iterator for a complete stencil on one
-        // level, through one lookup per stencil cell otherwise.
-        template <std::size_t N, std::size_t dim, bool one_level, bool skip, class Mesh, class Set, class Emit>
+        // Records the rows of the stencil (shifts, offsets) laid on the cells of `set`.
+        template <std::size_t N, std::size_t dim, bool skip, class Mesh, class Set, class Emit>
         void produce_stencil_rows(const Mesh& mesh,
                                   Set& set,
-                                  [[maybe_unused]] const std::array<std::ptrdiff_t, N>& shifts,
+                                  const std::array<std::ptrdiff_t, N>& shifts,
                                   const std::array<std::ptrdiff_t, N * dim>& offsets,
                                   Emit& emit)
         {
-            if constexpr (one_level && !skip)
-            {
-                produce_on_one_level<N, dim>(mesh, set, offsets, emit);
-            }
-            else
-            {
-                produce_by_lookups<N, dim, skip>(mesh, set, shifts, offsets, emit);
-            }
+            produce_by_lookups<N, dim, skip>(mesh, set, shifts, offsets, emit);
         }
 
         template <std::size_t N, std::size_t dim, bool skip, class Mesh, class Set, class Emit>
@@ -259,15 +180,26 @@ namespace samurai
                     const auto& i     = mesh_interval.i;
                     const auto& index = mesh_interval.index;
 
-                    // the current of each stencil cell, at its level
+                    // the row of each stencil cell, at its level
                     std::array<std::ptrdiff_t, dim> coords{};
                     for (std::size_t d = 1; d < dim; ++d)
                     {
                         coords[d] = index[d - 1];
                     }
-                    // the stencil cells that only differ along x share the lookup of their current
+                    // the stencil cells that only differ along x share the lookup of their row
                     std::array<std::optional<RowLookup<lca_t>>, N> lookups;
                     std::array<RowLookup<lca_t>*, N> rows;
+                    // a stencil cell below level 0 or above the finest level of the
+                    // reference mesh is missing: the cells of the interval get no entry
+                    for (std::size_t k = 0; k < N; ++k)
+                    {
+                        const auto target_level = level + shifts[k];
+                        if (target_level < 0 || target_level > static_cast<std::ptrdiff_t>(ref.max_level()))
+                        {
+                            assert(skip && "a stencil table reaches a level out of the reference mesh");
+                            return;
+                        }
+                    }
                     for (std::size_t k = 0; k < N; ++k)
                     {
                         std::size_t same = k;
@@ -286,7 +218,6 @@ namespace samurai
                             continue;
                         }
                         const auto target_level = level + shifts[k];
-                        assert(target_level >= 0);
                         std::array<std::ptrdiff_t, dim> target{};
                         for (std::size_t d = 1; d < dim; ++d)
                         {
@@ -299,8 +230,8 @@ namespace samurai
                     StencilRow<N, dim> current{0, coords, {}};
 
                     // When the stencil cells of the first and of the last cell of
-                    // the interval sit in one interval of their current, so do those of
-                    // all its cells: one current, without looking them up one by one.
+                    // the interval sit in one interval of their row, so do those of
+                    // all its cells: one row, without looking them up one by one.
                     bool whole = true;
                     for (std::size_t k = 0; k < N && whole; ++k)
                     {
@@ -428,9 +359,9 @@ namespace samurai
     }
 
     // The stencil family, the stencil given as a value: it names the table
-    // with the parameters. A Stencil is on one level; a cell whose stencil is
-    // not complete gets no entry when skip is true.
-    template <std::size_t N, std::size_t dim, bool one_level, bool skip>
+    // with the parameters. A cell whose stencil is not complete gets no entry
+    // when skip is true.
+    template <std::size_t N, std::size_t dim, bool skip>
     struct StencilFamily
     {
         template <class...>
@@ -442,7 +373,7 @@ namespace samurai
         template <class Mesh, class Set, class Emit, class... Params>
         void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
         {
-            detail::produce_stencil_rows<N, dim, one_level, skip>(mesh, set, shifts, offsets, emit);
+            detail::produce_stencil_rows<N, dim, skip>(mesh, set, shifts, offsets, emit);
         }
 
         template <class... Params>
@@ -481,7 +412,7 @@ namespace samurai
             std::array<std::ptrdiff_t, N> shifts{};
             std::array<std::ptrdiff_t, N * dim> offsets{};
             detail::split_stencil(detail::as_level_stencil(StencilFn{}(params...)), shifts, offsets);
-            detail::produce_stencil_rows<N, dim, one_level<Params...>, skip>(mesh, set, shifts, offsets, emit);
+            detail::produce_stencil_rows<N, dim, skip>(mesh, set, shifts, offsets, emit);
         }
 
         template <class... Params>
@@ -504,7 +435,7 @@ namespace samurai
         template <bool skip, class SetFn, std::size_t N, std::size_t dim>
         auto make_stencil_table(SetFn set_fn, const LevelStencil<N, dim>& stencil)
         {
-            StencilFamily<N, dim, false, skip> family{};
+            StencilFamily<N, dim, skip> family{};
             split_stencil(stencil, family.shifts, family.offsets);
             return table(set_fn, family);
         }
@@ -512,7 +443,7 @@ namespace samurai
         template <bool skip, class SetFn, std::size_t N, std::size_t dim>
         auto make_stencil_table(SetFn set_fn, const Stencil<N, dim>& stencil)
         {
-            StencilFamily<N, dim, true, skip> family{};
+            StencilFamily<N, dim, skip> family{};
             split_stencil(as_level_stencil(stencil), family.shifts, family.offsets);
             return table(set_fn, family);
         }

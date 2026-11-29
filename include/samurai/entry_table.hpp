@@ -5,7 +5,6 @@
 
 #include <any>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <concepts>
 #include <cstddef>
@@ -16,6 +15,8 @@
 #include <span>
 #include <string_view>
 #include <type_traits>
+#include <typeindex>
+#include <typeinfo>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -135,7 +136,7 @@ namespace samurai
 
             PoolRange new_range() const
             {
-                return {m_pool.size(), 0};
+                return {.first = m_pool.size(), .count = 0};
             }
 
             // Appends to the range opened last.
@@ -312,13 +313,13 @@ namespace samurai
             template <class Key, class Mesh>
             const EntryTable<typename Key::entry_type>& get(const Key& key, const Mesh& mesh) const
             {
-                using tables_t         = std::unordered_map<Key, EntryTable<typename Key::entry_type>, KeyBytesHash, KeyBytesEqual>;
-                const std::size_t type = type_id<Key>();
+                using tables_t = std::unordered_map<Key, EntryTable<typename Key::entry_type>, KeyBytesHash, KeyBytesEqual>;
+                const std::type_index type(typeid(Key));
                 {
                     const std::shared_lock lock(m_mutex);
-                    if (type < m_tables.size() && m_tables[type].has_value())
+                    if (const auto slot = m_tables.find(type); slot != m_tables.end())
                     {
-                        const auto& tables = std::any_cast<const tables_t&>(m_tables[type]);
+                        const auto& tables = std::any_cast<const tables_t&>(slot->second);
                         if (const auto found = tables.find(key); found != tables.end())
                         {
                             return found->second;
@@ -329,10 +330,6 @@ namespace samurai
                 // two threads record the same table, the first one kept wins.
                 auto recorded = record_entries(mesh, key);
                 const std::unique_lock lock(m_mutex);
-                if (type >= m_tables.size())
-                {
-                    m_tables.resize(type + 1);
-                }
                 auto& slot = m_tables[type];
                 if (!slot.has_value())
                 {
@@ -343,24 +340,12 @@ namespace samurai
 
           private:
 
-            // One number per key type, in the order the types are first asked for.
-            template <class Key>
-            static std::size_t type_id()
-            {
-                static const std::size_t id = next_type_id()++;
-                return id;
-            }
-
-            static std::atomic<std::size_t>& next_type_id()
-            {
-                static std::atomic<std::size_t> next{0};
-                return next;
-            }
-
             mutable std::shared_mutex m_mutex;
 
-            // m_tables[type_id<Key>()] holds the tables of the keys of type Key.
-            mutable std::vector<std::any> m_tables;
+            // The tables of the keys of each type, by type: std::type_index rather
+            // than a counter of the types, which shared libraries built with
+            // hidden visibility would each number their own way.
+            mutable std::unordered_map<std::type_index, std::any> m_tables;
         };
 
         template <class Mesh>

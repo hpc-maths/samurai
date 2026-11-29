@@ -65,28 +65,32 @@ namespace samurai
             return *this;
         }
 
-        CellValue& operator*=(T scalar)
+        template <class S>
+            requires std::is_arithmetic_v<S>
+        CellValue& operator*=(S scalar)
         {
             for (std::size_t c = 0; c < N; ++c)
             {
-                values[c] *= scalar;
+                values[c] = static_cast<T>(values[c] * scalar);
             }
             return *this;
         }
 
-        CellValue& operator/=(T scalar)
+        template <class S>
+            requires std::is_arithmetic_v<S>
+        CellValue& operator/=(S scalar)
         {
             for (std::size_t c = 0; c < N; ++c)
             {
-                values[c] /= scalar;
+                values[c] = static_cast<T>(values[c] / scalar);
             }
             return *this;
         }
     };
 
     // One cell of a vector field, in place: its N values, next to each other
-    // in the storage. A copy of a proxy refers to the same cell; assigning a
-    // proxy to another copies the values.
+    // in the storage. It cannot be copied, and assigning a proxy to another
+    // copies the values.
     template <class T, std::size_t N>
     class CellProxy
     {
@@ -100,7 +104,9 @@ namespace samurai
         {
         }
 
-        CellProxy(const CellProxy&) = default;
+        // Not copyable: `auto v = u[c]` would alias the cell of a vector field
+        // where it copies the value of a scalar field. Write CellValue v = u[c].
+        CellProxy(const CellProxy&) = delete;
 
         T& operator[](std::size_t c) const
         {
@@ -159,20 +165,24 @@ namespace samurai
             return *this;
         }
 
-        CellProxy& operator*=(value_type scalar)
+        template <class S>
+            requires std::is_arithmetic_v<S>
+        CellProxy& operator*=(S scalar)
         {
             for (std::size_t c = 0; c < N; ++c)
             {
-                m_values[c] *= scalar;
+                m_values[c] = static_cast<value_type>(m_values[c] * scalar);
             }
             return *this;
         }
 
-        CellProxy& operator/=(value_type scalar)
+        template <class S>
+            requires std::is_arithmetic_v<S>
+        CellProxy& operator/=(S scalar)
         {
             for (std::size_t c = 0; c < N; ++c)
             {
-                m_values[c] /= scalar;
+                m_values[c] = static_cast<value_type>(m_values[c] / scalar);
             }
             return *this;
         }
@@ -189,16 +199,18 @@ namespace samurai
         typename T::value_type;
     } && (std::same_as<T, CellValue<typename T::value_type, T::size>> || std::same_as<T, CellProxy<typename T::value_type, T::size>> || std::same_as<T, CellProxy<const typename T::value_type, T::size>>);
 
-    // Component by component: each component goes through the operations the
-    // same code would apply to a scalar field, in the same order.
+    // Component by component, in the common type of the operands: each
+    // component goes through the operations the same code would apply to a
+    // scalar field, in the same order and the same type.
     template <cell_value A, cell_value B>
         requires(A::size == B::size)
     auto operator+(const A& a, const B& b)
     {
-        CellValue<typename A::value_type, A::size> result;
+        using T = std::common_type_t<typename A::value_type, typename B::value_type>;
+        CellValue<T, A::size> result;
         for (std::size_t c = 0; c < A::size; ++c)
         {
-            result[c] = a[c] + b[c];
+            result[c] = static_cast<T>(a[c]) + static_cast<T>(b[c]);
         }
         return result;
     }
@@ -207,10 +219,11 @@ namespace samurai
         requires(A::size == B::size)
     auto operator-(const A& a, const B& b)
     {
-        CellValue<typename A::value_type, A::size> result;
+        using T = std::common_type_t<typename A::value_type, typename B::value_type>;
+        CellValue<T, A::size> result;
         for (std::size_t c = 0; c < A::size; ++c)
         {
-            result[c] = a[c] - b[c];
+            result[c] = static_cast<T>(a[c]) - static_cast<T>(b[c]);
         }
         return result;
     }
@@ -226,35 +239,41 @@ namespace samurai
         return result;
     }
 
-    template <cell_value A>
-    auto operator*(const A& a, typename A::value_type scalar)
+    template <cell_value A, class S>
+        requires std::is_arithmetic_v<S>
+    auto operator*(const A& a, S scalar)
     {
-        CellValue<typename A::value_type, A::size> result;
+        using T = std::common_type_t<typename A::value_type, S>;
+        CellValue<T, A::size> result;
         for (std::size_t c = 0; c < A::size; ++c)
         {
-            result[c] = a[c] * scalar;
+            result[c] = static_cast<T>(a[c]) * static_cast<T>(scalar);
         }
         return result;
     }
 
-    template <cell_value A>
-    auto operator*(typename A::value_type scalar, const A& a)
+    template <cell_value A, class S>
+        requires std::is_arithmetic_v<S>
+    auto operator*(S scalar, const A& a)
     {
-        CellValue<typename A::value_type, A::size> result;
+        using T = std::common_type_t<typename A::value_type, S>;
+        CellValue<T, A::size> result;
         for (std::size_t c = 0; c < A::size; ++c)
         {
-            result[c] = scalar * a[c];
+            result[c] = static_cast<T>(scalar) * static_cast<T>(a[c]);
         }
         return result;
     }
 
-    template <cell_value A>
-    auto operator/(const A& a, typename A::value_type scalar)
+    template <cell_value A, class S>
+        requires std::is_arithmetic_v<S>
+    auto operator/(const A& a, S scalar)
     {
-        CellValue<typename A::value_type, A::size> result;
+        using T = std::common_type_t<typename A::value_type, S>;
+        CellValue<T, A::size> result;
         for (std::size_t c = 0; c < A::size; ++c)
         {
-            result[c] = a[c] / scalar;
+            result[c] = static_cast<T>(a[c]) / static_cast<T>(scalar);
         }
         return result;
     }

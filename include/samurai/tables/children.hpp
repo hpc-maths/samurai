@@ -192,7 +192,7 @@ namespace samurai
         {
             return [](const detail::ChildrenTableEntry& entry, std::span<const std::size_t> pool, auto&& kernel)
             {
-                kernel(ChildrenEntry{CellRef{entry.cell}, CellRange(detail::cells_of(pool, entry.children))});
+                kernel(ChildrenEntry{.cell = CellRef{entry.cell}, .children = CellRange(detail::cells_of(pool, entry.children))});
             };
         }
     };

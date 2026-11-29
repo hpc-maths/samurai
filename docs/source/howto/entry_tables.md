@@ -38,6 +38,8 @@ Call `samurai::for_each_entry(mesh, table(parameters...), kernel)`.
 The parameters are given to the set function after the mesh, here the level.
 The kernel is called once per cell of the set, with the cells of its stencil: `s[0]`, `s[1]`, ... in the order of the stencil.
 Read and write any field of the mesh with `field[s[k]]`.
+The fields need not share the mesh of the table: a field is read through the storage indices of the table, so give the kernel only fields whose mesh has the same cells as the mesh of the table, such as fields built on that mesh or on a copy of it.
+An entry `s` is valid only during the call of the kernel that receives it: copy what you need, never a reference to `s` or to its cells.
 Here the kernel computes, for each cell, the difference with its next cell, three times in a row:
 
 ```{literalinclude} snippet/entry_tables/entry_table.cpp
@@ -52,10 +54,13 @@ The next calls read the table: the set expression is not traversed again.
 The cells come in the order of the set traversal.
 
 For a vector field, `field[s[k]]` gives the `n_comp` values of the cell.
-They take part in sums, differences and products by a number component by component, and an assignment copies them, so the same kernel works on scalar and vector fields.
+They take part in sums, differences and products by a number component by component, in the common type of their operands, and an assignment copies them, so the same kernel works on scalar and vector fields.
+`field[s[k]]` refers to the values in the field: `auto v = field[s[k]];` does not compile for a vector field.
+To keep a copy, give its type, `samurai::CellValue<double, n_comp> v = field[s[k]];`.
 To start a sum, use `samurai::zero_value(field)`: a number for a scalar field, `n_comp` numbers for a vector field.
 
 A vector can be a parameter of a table too, such as a direction: declare it as `samurai::DirectionVector<dim>` in the set function, and pass it to the table.
+Its components must lie between -32767 and 32767: the table throws `std::out_of_range` otherwise.
 
 If the set function needs a temporary level cell array, return the level cell array built from the set expression, `lca_type(expression)`: an expression must not refer to a level cell array that dies with the function.
 
@@ -88,7 +93,8 @@ auto layered = samurai::stencil_table(set_function,
                                       });
 ```
 
-The parameters alone then name the table, and the stencil is only computed when the table is recorded.
+The parameters alone then name the table.
+The function runs when the table is recorded; a function that returns a `LevelStencil` also runs at each call, for the level shifts of the kernel, so keep it cheap.
 
 ## Give each cell with its children
 
@@ -104,6 +110,7 @@ The kernel receives `e.cell` and `e.children`, a range of cells:
 ```
 
 The children come in the order of a set traversal: $x$ fastest.
+Like a stencil entry, `e` and its range of children are valid only during the call of the kernel.
 
 ## Write another family
 

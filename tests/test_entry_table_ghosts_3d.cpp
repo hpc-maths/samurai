@@ -80,7 +80,7 @@ namespace samurai
         void with_adapted_field(bool periodic, Func&& f)
         {
             const std::size_t max_level = dim == 3 ? 5 : 7;
-            auto config = mesh_config<dim>().min_level(2).max_level(max_level).max_stencil_size(2).periodic(periodic).disable_minimal_ghost_width();
+            auto config = mesh_config<dim>().min_level(2).max_level(max_level).max_stencil_radius(1).periodic(periodic).disable_minimal_ghost_width();
             auto mesh = mra::make_mesh(Box<double, dim>(xt::zeros<double>({dim}), xt::ones<double>({dim})), config);
 
             auto u = make_scalar_field<double>("u", mesh);
@@ -143,7 +143,7 @@ namespace samurai
                                 .on(level - 1)
                                 .apply_op(variadic_projection(s_ref, v_ref));
                             for_each_entry(mesh,
-                                           detail::projection_table<dim>()(level - 1),
+                                           detail::field_projection_table<dim>()(level - 1),
                                            [&](const auto& cell_and_children)
                                            {
                                                detail::project_entry(s_new, cell_and_children);
@@ -166,8 +166,8 @@ namespace samurai
                                                        detail::prediction_table<dim, radius>()(level),
                                                        [&](const auto& row)
                                                        {
-                                                           detail::predict_row<radius>(s_new, row);
-                                                           detail::predict_row<radius>(v_new, row);
+                                                           detail::predict_row<radius>(s_new, level, row);
+                                                           detail::predict_row<radius>(v_new, level, row);
                                                            ++n_predicted;
                                                        });
                             EXPECT_TRUE(same_bits(s_ref, s_new) && same_bits(v_ref, v_new))

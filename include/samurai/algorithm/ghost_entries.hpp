@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <type_traits>
 
@@ -27,7 +28,7 @@ namespace samurai::detail
     // 2x and 2x + 1 of each row of children, the rows in the order of
     // static_nested_loop as projection_op_ reads them.
     template <std::size_t dim>
-    auto projection_table()
+    auto field_projection_table()
     {
         constexpr std::size_t n_children = std::size_t{1} << dim;
         LevelStencil<1 + n_children, dim> stencil{};
@@ -107,9 +108,9 @@ namespace samurai::detail
             stencil);
     }
 
-    // The arithmetic of predict_rows on one row of the prediction table.
+    // The arithmetic of predict_rows on one row of the prediction table, at `level`.
     template <std::size_t radius, class Field, class Row>
-    SAMURAI_INLINE void predict_row(Field& field, const Row& row)
+    SAMURAI_INLINE void predict_row(Field& field, [[maybe_unused]] std::size_t level, const Row& row)
     {
         constexpr std::size_t dim = Field::dim;
         auto* data                = field.data();
@@ -120,6 +121,33 @@ namespace samurai::detail
         {
             parity[d] = row.first[d + 1] & 1;
         }
+#ifndef NDEBUG
+        // every coarse cell the prediction reads is in the reference mesh, each source row in one interval
+        {
+            using mesh_id_t = typename Field::mesh_t::mesh_id_t;
+            using value_t   = typename Field::mesh_t::interval_t::value_t;
+            const auto& lca = field.mesh()[mesh_id_t::reference][level - 1];
+            const auto r    = static_cast<std::ptrdiff_t>(radius);
+            std::size_t j   = 1;
+            static_nested_loop<dim - 1, -static_cast<int>(radius), static_cast<int>(radius) + 1>(
+                [&](const auto& shift)
+                {
+                    xt::xtensor_fixed<value_t, xt::xshape<dim>> coarse;
+                    coarse[0] = static_cast<value_t>((lo >> 1) - r);
+                    for (std::size_t d = 1; d < dim; ++d)
+                    {
+                        coarse[d] = static_cast<value_t>((row.first[d] >> 1) + shift[d - 1]);
+                    }
+                    const auto position = find(lca, coarse);
+                    assert(position >= 0 && "prediction: a cell of the stencil is missing");
+                    const auto& interval = lca[0][static_cast<std::size_t>(position)];
+                    assert(interval.contains(static_cast<value_t>(((hi - 1) >> 1) + r))
+                           && "prediction: a row of the stencil is not contiguous");
+                    assert(static_cast<std::size_t>(interval.index + coarse[0]) == row.at[j] && "prediction: wrong first coarse cell");
+                    ++j;
+                });
+        }
+#endif
         const listed_stencil_rows<2 * radius + 1, std::remove_reference_t<decltype(*data)>> stencil_rows{
             row.at.data() + 1,
             data,

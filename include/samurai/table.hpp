@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstddef>
 #include <span>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -73,7 +74,10 @@ namespace samurai
             std::size_t code = 0;
             for (std::size_t k = 0; k < d; ++k)
             {
-                assert(vector[k] > -(1 << 15) && vector[k] < (1 << 15) && "a vector parameter has components of 16 bits");
+                if (vector[k] <= -(1 << 15) || vector[k] >= (1 << 15))
+                {
+                    throw std::out_of_range("a vector parameter of an entry table has components of 16 bits, in (-32768, 32768)");
+                }
                 code |= static_cast<std::size_t>(vector[k] + (1 << 15)) << (16 * k);
             }
             return code;
@@ -247,6 +251,9 @@ namespace samurai
     // Calls the kernel on the entries of a table, in the order of the set
     // traversal, as its family presents them. The entries come from the table
     // of the mesh when it keeps tables, from a traversal of the set otherwise.
+    // An entry, and any range it holds, is valid only during the call of the
+    // kernel that receives it: it may point into a buffer that the next row
+    // overwrites.
     template <class Mesh, class Key, class Kernel>
         requires detail::is_table_key<Key>
     void for_each_entry(const Mesh& mesh, const Key& key, Kernel&& kernel)

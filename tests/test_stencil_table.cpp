@@ -9,7 +9,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <span>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -312,11 +315,14 @@ namespace samurai
                     EXPECT_EQ(v[c][n], va[n] - vb[n] * 2.0);
                 }
 
-                auto proxy = v[a]; // refers to a
-                proxy      = v[b]; // copies the values of b into a, does not move to b
+                // a cell is not copied into a proxy (CellProxy is not copyable): a CellValue is a copy
+                static_assert(!std::is_copy_constructible_v<decltype(v[a])>);
+                const CellValue<double, 3> copy = v[a];
+                v[a]                            = v[b]; // copies the values of b into a
                 for (std::size_t n = 0; n < 3; ++n)
                 {
                     EXPECT_EQ(v[a][n], vb[n]);
+                    EXPECT_EQ(copy[n], va[n]);
                 }
                 v[b][0] = 42.;
                 EXPECT_EQ(v[a][0], vb[0]);
@@ -330,6 +336,23 @@ namespace samurai
                 {
                     EXPECT_EQ(v[a][n], (vb[n] + (va[n] - vb[n] * 2.0)) / 2.);
                 }
+
+                // mixed types compute in their common type, as on a scalar field
+                auto vi = make_vector_field<int, 2>("vi", u.mesh(), 0);
+                auto si = make_scalar_field<int>("si", u.mesh(), 0);
+                vi[a]   = CellValue<int, 2>{
+                    {4, 4}
+                };
+                vi[b] = CellValue<int, 2>{
+                    {6, 6}
+                };
+                si[a] = 4;
+                si[b] = 6;
+                si[c] = static_cast<int>(0.5 * (si[a] + si[b]));
+                vi[c] = 0.5 * (vi[a] + vi[b]);
+                EXPECT_EQ(si[c], 5);
+                EXPECT_EQ(vi[c][0], 5);
+                EXPECT_EQ(vi[c][1], 5);
 
                 // a scalar field cell is a reference to its value
                 auto& value = u[a];
@@ -591,5 +614,99 @@ namespace samurai
                                });
                 EXPECT_EQ(n_seen, mesh[mesh_id_t::cells][mesh.max_level()].nb_cells());
             });
+    }
+
+    // A stencil cell across a gap of the reference row gets its own storage
+    // index, and s.coords follows the cells across the gap.
+    TEST(stencil_table, stencil_across_a_gap_of_the_reference)
+    {
+        CellList<1> cl;
+        cl[6][{}].add_interval({0, 8});
+        cl[3][{}].add_interval({1, 7});
+        cl[6][{}].add_interval({56, 64});
+        auto mesh       = mra::make_mesh(cl, mesh_config<1>().min_level(3).max_level(6).disable_args_parse());
+        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+        std::map<std::ptrdiff_t, std::size_t> storage;
+        for_each_interval(mesh[mesh_id_t::reference],
+                          [&](std::size_t level, const auto& i, const auto&)
+                          {
+                              for (auto x = i.start; level == 6 && x < i.end; ++x)
+                              {
+                                  storage[x] = static_cast<std::size_t>(i.index + x);
+                              }
+                          });
+        auto across = stencil_table(
+            [](const auto& m, std::size_t level)
+            {
+                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                return intersection(m[m_id_t::reference][level], translate(m[m_id_t::reference][level], DirectionVector<1>{-45}));
+            },
+            Stencil<2, 1>{{0}, {45}});
+        auto all = stencil_table(
+            [](const auto& m, std::size_t level)
+            {
+                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                return self(m[m_id_t::reference][level]);
+            },
+            Stencil<1, 1>{{0}});
+        std::size_t n_across = 0;
+        for_each_entry(mesh,
+                       across(std::size_t{6}),
+                       [&](const auto& s)
+                       {
+                           EXPECT_EQ(s[0].index, storage.at(s.coords[0]));
+                           EXPECT_EQ(s[1].index, storage.at(s.coords[0] + 45));
+                           ++n_across;
+                       });
+        EXPECT_GT(n_across, 0u);
+        std::size_t n_all = 0;
+        for_each_entry(mesh,
+                       all(std::size_t{6}),
+                       [&](const auto& s)
+                       {
+                           EXPECT_EQ(s[0].index, storage.at(s.coords[0])) << "x = " << s.coords[0];
+                           ++n_all;
+                       });
+        EXPECT_EQ(n_all, storage.size());
+    }
+
+    // A level stencil below level 0 skips its cells; a vector parameter out of
+    // 16 bits is refused.
+    TEST(stencil_table, out_of_range_levels_and_parameters)
+    {
+        auto mesh       = mra::make_mesh(Box<double, 1>({0.}, {1.}), mesh_config<1>().min_level(0).max_level(3).disable_args_parse());
+        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+        LevelStencil<2, 1> cell_and_parent{
+            {0, -1},
+            {}
+        };
+        cell_and_parent.offsets.fill(0);
+        auto parents = stencil_table(
+            [](const auto& m, std::size_t level)
+            {
+                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                return self(m[m_id_t::reference][level]);
+            },
+            cell_and_parent,
+            MissingCells::skip);
+        std::size_t n_level_0 = 0;
+        for_each_entry(mesh,
+                       parents(std::size_t{0}),
+                       [&](const auto&)
+                       {
+                           ++n_level_0;
+                       });
+        EXPECT_EQ(n_level_0, 0u);
+        static_cast<void>(mesh_id_t::cells);
+
+        auto shifted = stencil_table(
+            [](const auto& m, std::size_t level, const DirectionVector<1>& by)
+            {
+                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                return translate(m[m_id_t::cells][level], by);
+            },
+            Stencil<1, 1>{{0}});
+        EXPECT_THROW(shifted(std::size_t{3}, DirectionVector<1>{40000}), std::out_of_range);
+        EXPECT_NO_THROW(shifted(std::size_t{3}, DirectionVector<1>{-32767}));
     }
 }
