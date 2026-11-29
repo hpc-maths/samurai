@@ -38,8 +38,8 @@ namespace samurai
     template <class value_type, std::size_t size, bool can_collapse>
     using eigen_collapsable_static_array = CollapsableArray<eigen_static_array<value_type, size>, value_type, size, can_collapse>;
 
-    template <class value_type, std::size_t rows, std::size_t cols>
-    using eigen_collapsable_static_matrix = CollapsableMatrix<eigen_static_matrix<value_type, rows, cols>, value_type, rows, cols>;
+    template <class value_type, std::size_t rows, std::size_t cols, bool can_collapse = true>
+    using eigen_collapsable_static_matrix = CollapsableMatrix<eigen_static_matrix<value_type, rows, cols>, value_type, rows, cols, can_collapse>;
 
     // is_eigen_matrix //
     template <typename>
