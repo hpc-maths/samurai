@@ -200,7 +200,7 @@ namespace samurai
                 }
                 ++current.len;
             };
-            if constexpr (requires { set.offsets(1); })
+            if constexpr (IsLCA<std::remove_cvref_t<Set>>)
             {
                 auto expression = self(set);
                 for_each_stencil(mesh, expression, make_stencil_analyzer(stencil), on_stencil);
@@ -227,8 +227,19 @@ namespace samurai
             const auto& ref       = mesh[mesh_id_t::reference];
             const bool skip       = missing == static_cast<std::size_t>(MissingCells::skip);
 
-            // the fast path of for_each_stencil expects complete stencils
-            if (!skip
+            // the fast path of for_each_stencil expects complete stencils on one
+            // level, the cell itself among them
+            bool has_origin = false;
+            for (std::size_t k = 0; k < N && !has_origin; ++k)
+            {
+                has_origin = std::all_of(offsets.begin() + static_cast<std::ptrdiff_t>(k * dim),
+                                         offsets.begin() + static_cast<std::ptrdiff_t>((k + 1) * dim),
+                                         [](auto offset)
+                                         {
+                                             return offset == 0;
+                                         });
+            }
+            if (!skip && has_origin
                 && std::all_of(shifts.begin(),
                                shifts.end(),
                                [](auto shift)

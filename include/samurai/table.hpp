@@ -113,7 +113,7 @@ namespace samurai
         template <class MeshInterval, class Set, class Func>
         void for_each_table_interval(Set& set, Func&& f)
         {
-            if constexpr (requires { set.offsets(1); })
+            if constexpr (IsLCA<std::remove_cvref_t<Set>>)
             {
                 auto expression = self(set);
                 for_each_meshinterval<MeshInterval>(expression, std::forward<Func>(f));
