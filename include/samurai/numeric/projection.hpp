@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <numeric>
 
 #include "../cell_ref.hpp"
 #include "../operators_base.hpp"
@@ -28,22 +29,28 @@ namespace samurai
             constexpr double inv = 1.0 / static_cast<double>(std::size_t{1} << dim);
             if constexpr (Src::is_scalar)
             {
-                double sum = 0;
-                for (const auto c : first_children)
-                {
-                    sum += src[CellRef{c}] + src[CellRef{c + 1}];
-                }
-                dest[cell] = static_cast<typename Dest::value_type>(sum * inv);
+                const double sum = std::accumulate(first_children.begin(),
+                                                   first_children.end(),
+                                                   0.,
+                                                   [&](double partial, std::size_t c)
+                                                   {
+                                                       return partial + (src[CellRef{c}] + src[CellRef{c + 1}]);
+                                                   });
+                dest[cell]       = static_cast<typename Dest::value_type>(sum * inv);
             }
             else
             {
-                CellValue<double, Src::n_comp> sum;
-                sum.values.fill(0);
-                for (const auto c : first_children)
-                {
-                    sum += src[CellRef{c}] + src[CellRef{c + 1}];
-                }
-                dest[cell] = sum * inv;
+                CellValue<double, Src::n_comp> zero;
+                zero.values.fill(0);
+                const auto sum = std::accumulate(first_children.begin(),
+                                                 first_children.end(),
+                                                 zero,
+                                                 [&](CellValue<double, Src::n_comp> partial, std::size_t c)
+                                                 {
+                                                     partial += src[CellRef{c}] + src[CellRef{c + 1}];
+                                                     return partial;
+                                                 });
+                dest[cell]     = sum * inv;
             }
         }
     }

@@ -458,7 +458,7 @@ namespace samurai
             return stencil_table(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    using mesh_id_t             = typename std::decay_t<decltype(mesh)>::mesh_id_t;
                     auto translated_outer_nghbr = translate(mesh[mesh_id_t::reference][level], -static_cast<int>(ghost_layer) * dir);
                     return intersection(translated_outer_nghbr, mesh[mesh_id_t::cells][level], domain_boundary(mesh, level, dir)).on(level);
                 },
@@ -476,12 +476,12 @@ namespace samurai
             return stencil_table(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    using mesh_id_t       = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                    const auto stencil    = extrapolation_stencil<stencil_size>(ghost_layer, dir);
-                    const auto& domain    = mesh.domain(level);
-                    auto boundary_ghosts  = difference(domain, translate(domain, -dir));
-                    auto stencil_origins  = stencil_origins_in_reference(mesh, level, stencil);
-                    auto potential_inner  = intersection(stencil_origins, boundary_ghosts).on(level);
+                    using mesh_id_t             = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    const auto stencil          = extrapolation_stencil<stencil_size>(ghost_layer, dir);
+                    const auto& domain          = mesh.domain(level);
+                    auto boundary_ghosts        = difference(domain, translate(domain, -dir));
+                    auto stencil_origins        = stencil_origins_in_reference(mesh, level, stencil);
+                    auto potential_inner        = intersection(stencil_origins, boundary_ghosts).on(level);
                     auto inner_cells_and_ghosts = intersection(potential_inner, mesh.get_union()[level]).on(level);
                     // the translations keep their offsets by value: nothing refers to the local stencil
                     return difference(inner_cells_and_ghosts, mesh[mesh_id_t::cells][level]).on(level);
@@ -515,8 +515,8 @@ namespace samurai
             return stencil_table(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                    auto corner     = self(mesh.corner(dir)).on(level);
+                    using mesh_id_t             = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    auto corner                 = self(mesh.corner(dir)).on(level);
                     auto translated_outer_nghbr = translate(mesh[mesh_id_t::reference][level], -static_cast<int>(ghost_layer) * dir);
                     return intersection(translated_outer_nghbr, mesh[mesh_id_t::cells][level], corner).on(level);
                 },
@@ -752,7 +752,7 @@ namespace samurai
 
         if constexpr (dim > 1)
         {
-            const auto& mesh      = field.mesh();
+            const auto& mesh = field.mesh();
             const DirectionVector<dim> dir(direction);
             const int ghost_width = mesh.ghost_width();
 
@@ -900,15 +900,14 @@ namespace samurai
 
         const int ghost_layers_filled_by_projection_bc = 1;
 
-        detail::for_each_extrapolated_ghost_layer(ghost_layers_filled_by_projection_bc + 1,
-                                                  ghost_width,
-                                                  [&](auto stencil_size_, std::size_t layer)
-                                                  {
-                                                      static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
-                                                      for_each_entry(mesh,
-                                                                     detail::extrapolated_ghosts_at_inner_ghosts_table<dim, stencil_size>()(level, dir, layer),
-                                                                     extrapolate);
-                                                  });
+        detail::for_each_extrapolated_ghost_layer(
+            ghost_layers_filled_by_projection_bc + 1,
+            ghost_width,
+            [&](auto stencil_size_, std::size_t layer)
+            {
+                static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
+                for_each_entry(mesh, detail::extrapolated_ghosts_at_inner_ghosts_table<dim, stencil_size>()(level, dir, layer), extrapolate);
+            });
     }
 
     template <class Field>

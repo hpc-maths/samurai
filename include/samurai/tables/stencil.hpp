@@ -162,28 +162,28 @@ namespace samurai
                     stencil(k, d) = static_cast<int>(offsets[k * dim + d]);
                 }
             }
-            StencilRow<N, dim> row{0, {}, {}};
+            StencilRow<N, dim> current{0, {}, {}};
             auto flush = [&]
             {
-                if (row.len > 0)
+                if (current.len > 0)
                 {
-                    emit(row);
+                    emit(current);
                 }
-                row.len = 0;
+                current.len = 0;
             };
             auto on_stencil = [&](const auto& cells)
             {
-                bool follows = row.len > 0;
+                bool follows = current.len > 0;
                 for (std::size_t k = 0; k < N && follows; ++k)
                 {
-                    follows = static_cast<std::size_t>(cells[k].index) == row.at[k] + row.len;
+                    follows = static_cast<std::size_t>(cells[k].index) == current.at[k] + current.len;
                 }
                 if (follows)
                 {
-                    // the next cell of the row: same coordinates above x
+                    // the next cell of the current: same coordinates above x
                     for (std::size_t d = 1; d < dim && follows; ++d)
                     {
-                        follows = static_cast<std::ptrdiff_t>(cells[0].indices[d]) - offsets[d] == row.first[d];
+                        follows = static_cast<std::ptrdiff_t>(cells[0].indices[d]) - offsets[d] == current.first[d];
                     }
                 }
                 if (!follows)
@@ -191,14 +191,14 @@ namespace samurai
                     flush();
                     for (std::size_t k = 0; k < N; ++k)
                     {
-                        row.at[k] = static_cast<std::size_t>(cells[k].index);
+                        current.at[k] = static_cast<std::size_t>(cells[k].index);
                     }
                     for (std::size_t d = 0; d < dim; ++d)
                     {
-                        row.first[d] = static_cast<std::ptrdiff_t>(cells[0].indices[d]) - offsets[d];
+                        current.first[d] = static_cast<std::ptrdiff_t>(cells[0].indices[d]) - offsets[d];
                     }
                 }
-                ++row.len;
+                ++current.len;
             };
             if constexpr (requires { set.offsets(1); })
             {
@@ -248,13 +248,13 @@ namespace samurai
                     const auto& i     = mesh_interval.i;
                     const auto& index = mesh_interval.index;
 
-                    // the row of each stencil cell, at its level
+                    // the current of each stencil cell, at its level
                     std::array<std::ptrdiff_t, dim> coords{};
                     for (std::size_t d = 1; d < dim; ++d)
                     {
                         coords[d] = index[d - 1];
                     }
-                    // the stencil cells that only differ along x share the lookup of their row
+                    // the stencil cells that only differ along x share the lookup of their current
                     std::array<std::optional<RowLookup<lca_t>>, N> lookups;
                     std::array<RowLookup<lca_t>*, N> rows;
                     for (std::size_t k = 0; k < N; ++k)
@@ -285,11 +285,11 @@ namespace samurai
                         rows[k] = &*lookups[k];
                     }
 
-                    StencilRow<N, dim> row{0, coords, {}};
+                    StencilRow<N, dim> current{0, coords, {}};
 
                     // When the stencil cells of the first and of the last cell of
-                    // the interval sit in one interval of their row, so do those of
-                    // all its cells: one row, without looking them up one by one.
+                    // the interval sit in one interval of their current, so do those of
+                    // all its cells: one current, without looking them up one by one.
                     bool whole = true;
                     for (std::size_t k = 0; k < N && whole; ++k)
                     {
@@ -299,24 +299,24 @@ namespace samurai
                         whole              = found != nullptr && found->contains(static_cast<value_t>(last_x));
                         if (whole)
                         {
-                            row.at[k] = static_cast<std::size_t>(found->index + first_x);
+                            current.at[k] = static_cast<std::size_t>(found->index + first_x);
                         }
                     }
                     if (whole)
                     {
-                        row.first[0] = i.start;
-                        row.len      = static_cast<std::size_t>(i.end - i.start);
-                        emit(row);
+                        current.first[0] = i.start;
+                        current.len      = static_cast<std::size_t>(i.end - i.start);
+                        emit(current);
                         return;
                     }
 
                     auto flush = [&]
                     {
-                        if (row.len > 0)
+                        if (current.len > 0)
                         {
-                            emit(row);
+                            emit(current);
                         }
-                        row.len = 0;
+                        current.len = 0;
                     };
                     for (std::ptrdiff_t x = i.start; x < i.end; ++x)
                     {
@@ -338,18 +338,18 @@ namespace samurai
                             flush();
                             continue;
                         }
-                        bool follows = row.len > 0 && x == row.first[0] + static_cast<std::ptrdiff_t>(row.len);
+                        bool follows = current.len > 0 && x == current.first[0] + static_cast<std::ptrdiff_t>(current.len);
                         for (std::size_t k = 0; k < N && follows; ++k)
                         {
-                            follows = at[k] == stencil_index(row, k, x, shifts[k]);
+                            follows = at[k] == stencil_index(current, k, x, shifts[k]);
                         }
                         if (!follows)
                         {
                             flush();
-                            row.first[0] = x;
-                            row.at       = at;
+                            current.first[0] = x;
+                            current.at       = at;
                         }
-                        ++row.len;
+                        ++current.len;
                     }
                     flush();
                 });
@@ -383,10 +383,13 @@ namespace samurai
                     {
                         kernel(s);
                         ++s.coords[0];
-                        for (auto& index : s.indices)
-                        {
-                            ++index;
-                        }
+                        std::transform(s.indices.begin(),
+                                       s.indices.end(),
+                                       s.indices.begin(),
+                                       [](std::size_t index)
+                                       {
+                                           return index + 1;
+                                       });
                     }
                     return;
                 }

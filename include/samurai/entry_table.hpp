@@ -237,10 +237,10 @@ namespace samurai
         template <class Mesh, class Key>
         auto record_entries(const Mesh& mesh, const Key& key)
         {
-            EntryTable<typename Key::entry_type> table;
-            EntryRecorder<typename Key::entry_type> recorder(table);
+            EntryTable<typename Key::entry_type> recorded;
+            EntryRecorder<typename Key::entry_type> recorder(recorded);
             key.produce(mesh, recorder);
-            return table;
+            return recorded;
         }
 
         // The tables of one mesh, each recorded the first time it is asked for.
@@ -327,7 +327,7 @@ namespace samurai
                 }
                 // Recorded outside the lock: a producer may read other tables. When
                 // two threads record the same table, the first one kept wins.
-                auto table = record_entries(mesh, key);
+                auto recorded = record_entries(mesh, key);
                 const std::unique_lock lock(m_mutex);
                 if (type >= m_tables.size())
                 {
@@ -338,7 +338,7 @@ namespace samurai
                 {
                     slot.emplace<tables_t>();
                 }
-                return std::any_cast<tables_t&>(slot).try_emplace(key, std::move(table)).first->second;
+                return std::any_cast<tables_t&>(slot).try_emplace(key, std::move(recorded)).first->second;
             }
 
           private:
@@ -382,9 +382,9 @@ namespace samurai
             {
                 if (entry_tables_enabled())
                 {
-                    const auto& table = mesh.entry_tables().get(key, mesh);
-                    const std::span<const std::size_t> pool(table.pool);
-                    for (const auto& entry : table.entries)
+                    const auto& kept = mesh.entry_tables().get(key, mesh);
+                    const std::span<const std::size_t> pool(kept.pool);
+                    for (const auto& entry : kept.entries)
                     {
                         call_kernel(kernel, entry, pool);
                     }

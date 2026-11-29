@@ -227,8 +227,8 @@ namespace samurai::detail
             predict_row<pred_order>(field, row);
             (predict_row<pred_order>(other_fields, row), ...);
         };
-        const auto projection = projection_table<dim>();
-        const auto prediction = prediction_table<dim, pred_order>();
+        const auto projection_entries = projection_table<dim>();
+        const auto prediction_entries = prediction_table<dim, pred_order>();
 
         const auto& mesh      = field.mesh();
         auto max_level        = mesh.max_level();
@@ -255,13 +255,13 @@ namespace samurai::detail
 
             if (level > min_level)
             {
-                for_each_entry(mesh, projection(level - 1), project);
+                for_each_entry(mesh, projection_entries(level - 1), project);
             }
         }
 
         for (std::size_t level = min_level + 1; level <= max_level; ++level)
         {
-            for_each_table_row(mesh, prediction(level), predict);
+            for_each_table_row(mesh, prediction_entries(level), predict);
             exchange_subdomains_merged(level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
         }

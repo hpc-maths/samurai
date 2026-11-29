@@ -98,11 +98,14 @@ namespace samurai
             {
                 stop_on_nan(field, c, e.cell, "projection of the B.C.");
             }
-            auto sum = zero_value(field);
-            for (auto c : e.children)
-            {
-                sum += field[c];
-            }
+            auto sum = std::accumulate(e.children.begin(),
+                                       e.children.end(),
+                                       zero_value(field),
+                                       [&](auto partial, CellRef c)
+                                       {
+                                           partial += field[c];
+                                           return partial;
+                                       });
             if (!e.children.empty())
             {
                 sum /= static_cast<typename Field::value_type>(e.children.size());
@@ -251,9 +254,9 @@ namespace samurai
         const auto n_left_out = detail::bc_ghost_layers_left_out(field);
         const auto n_layers   = static_cast<std::size_t>(detail::bc_ghost_layers(field));
 
-        const auto table = detail::bc_prediction_table<Field::dim>();
+        const auto bc_ghosts = detail::bc_prediction_table<Field::dim>();
         for_each_entry(mesh,
-                       table(pred_level, DirectionVector<Field::dim>(direction), n_layers, n_left_out),
+                       bc_ghosts(pred_level, DirectionVector<Field::dim>(direction), n_layers, n_left_out),
                        [&](const auto& s)
                        {
                            detail::stop_on_nan(field, s[0], s[1], "prediction of the B.C.");

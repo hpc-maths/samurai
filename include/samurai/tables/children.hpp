@@ -177,7 +177,7 @@ namespace samurai
         template <class... Params>
         auto visitor(const Params&...) const
         {
-            return [](const detail::ChildrenTableEntry& entry, std::span<const std::size_t> pool, auto& kernel)
+            return [](const detail::ChildrenTableEntry& entry, std::span<const std::size_t> pool, auto&& kernel)
             {
                 kernel(ChildrenEntry{CellRef{entry.cell}, CellRange(detail::cells_of(pool, entry.children))});
             };
