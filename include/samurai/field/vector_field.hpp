@@ -9,6 +9,7 @@
 #include <fmt/format.h>
 
 #include "../algorithm.hpp"
+#include "../cell_ref.hpp"
 #include "../field_expression.hpp"
 #include "../mesh_holder.hpp"
 #include "../numeric/gauss_legendre.hpp"
@@ -70,6 +71,18 @@ namespace samurai
             SAMURAI_INLINE auto operator[](const cell_t& cell)
             {
                 return view(this->storage(), static_cast<size_type>(cell.index));
+            }
+
+            // A cell of an entry table (see cell_ref.hpp): its n_comp values,
+            // next to each other in the storage.
+            SAMURAI_INLINE auto operator[](CellRef cell) const
+            {
+                return CellProxy<const value_t, n_comp>(this->storage().data().data() + cell.index * n_comp);
+            }
+
+            SAMURAI_INLINE auto operator[](CellRef cell)
+            {
+                return CellProxy<value_t, n_comp>(this->storage().data().data() + cell.index * n_comp);
             }
 
             template <class... T>

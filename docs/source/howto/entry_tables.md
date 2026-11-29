@@ -1,0 +1,145 @@
+# How-to: run a kernel on the cells of a set expression with an entry table
+
+This guide shows how to run a computation again and again on the cells a set expression selects, without traversing the set expression each time.
+You describe the cells once, in a table, and write a kernel that is called once per cell.
+The mesh keeps what the traversal gives and hands it back at each call.
+
+## Before you start
+
+- You have a mesh and a field. See the {doc}`mesh how-to <mesh>` and the {doc}`field how-to <field>`.
+- You know how to build a set expression. See the {doc}`set algebra reference <../reference/subset>`.
+- Your computation runs many times between two changes of the mesh. A table is recorded the first time it is asked for, and dropped when the mesh rebuilds its cells: it pays off when it is read more than once.
+- Your set expression depends on the mesh and on a few parameters only: integers (a level, a number of layers) or directions.
+
+The examples come from one program, `docs/source/howto/snippet/entry_tables/entry_table.cpp`, built with `-DBUILD_SNIPPETS=ON`.
+Include `samurai/stencil_table.hpp` to use entry tables.
+
+## Describe a stencil table
+
+A stencil table lays a stencil on each cell of a set expression.
+Create it with `samurai::stencil_table(set_function, stencil)`:
+
+- `set_function` builds the set expression from the mesh and the parameters of the table. It must be a lambda without captures: pass what the set depends on as parameters, so that the table only depends on the mesh and on them.
+- `stencil` gives the cells of an entry, as offsets from the cell of the set. The order of the offsets is the role of each cell in the kernel.
+
+The following table selects, at one level, the cells whose next cell along $x$ is also a cell, and gives each of them with its next cell:
+
+```{literalinclude} snippet/entry_tables/entry_table.cpp
+  :language: c++
+  :start-at: // The cells of one level
+  :end-before: auto du
+  :dedent:
+```
+
+## Run a kernel on a table
+
+Call `samurai::for_each_entry(mesh, table(parameters...), kernel)`.
+The parameters are given to the set function after the mesh, here the level.
+The kernel is called once per cell of the set, with the cells of its stencil: `s[0]`, `s[1]`, ... in the order of the stencil.
+Read and write any field of the mesh with `field[s[k]]`.
+The fields need not share the mesh of the table: a field is read through the storage indices of the table, so give the kernel only fields whose mesh has the same cells as the mesh of the table, such as fields built on that mesh or on a copy of it.
+An entry `s` is valid only during the call of the kernel that receives it: copy what you need, never a reference to `s` or to its cells.
+Here the kernel computes, for each cell, the difference with its next cell, three times in a row:
+
+```{literalinclude} snippet/entry_tables/entry_table.cpp
+  :language: c++
+  :start-at: // the kernel: the difference
+  :end-at: differences per step
+  :dedent:
+```
+
+The first call for a level records its table.
+The next calls read the table: the set expression is not traversed again.
+The cells come in the order of the set traversal.
+
+For a vector field, `field[s[k]]` gives the `n_comp` values of the cell.
+They take part in sums, differences and products by a number component by component, in the common type of their operands, and an assignment copies them, so the same kernel works on scalar and vector fields.
+`field[s[k]]` refers to the values in the field: `auto v = field[s[k]];` does not compile for a vector field.
+To keep a copy, give its type, `samurai::CellValue<double, n_comp> v = field[s[k]];`.
+To start a sum, use `samurai::zero_value(field)`: a number for a scalar field, `n_comp` numbers for a vector field.
+
+A vector can be a parameter of a table too, such as a direction: declare it as `samurai::DirectionVector<dim>` in the set function, and pass it to the table.
+Its components must lie between -32767 and 32767: the table throws `std::out_of_range` otherwise.
+
+If the set function needs a temporary level cell array, return the level cell array built from the set expression, `lca_type(expression)`: an expression must not refer to a level cell array that dies with the function.
+
+## Reach cells at other levels
+
+A `samurai::LevelStencil<N, dim>` gives each cell of the stencil a level shift: `level_shift[k]` levels finer (positive) or coarser (negative).
+Its offsets start from the position of the cell at that level: $2^{shift} x$ for a finer level, $x / 2^{-shift}$ rounded down for a coarser one.
+For instance, the cell and its parent:
+
+```c++
+samurai::LevelStencil<2, dim> cell_and_parent{{0, -1}, {}};
+cell_and_parent.offsets.fill(0);
+```
+
+`s.coords` gives the coordinates of the cell of the set, to tell the children of a parent apart.
+
+When a cell of the stencil may be missing from the reference mesh, pass `samurai::MissingCells::skip` as last argument of `stencil_table`: the cells whose stencil is not complete get no entry.
+
+## Compute the stencil from the parameters
+
+When the stencil depends on the parameters of the table, give a function in place of the stencil: a lambda without captures that takes the parameters, without the mesh, and returns a `Stencil` or a `LevelStencil`.
+
+```c++
+auto layered = samurai::stencil_table(set_function,
+                                      [](std::size_t level, std::size_t layer)
+                                      {
+                                          samurai::Stencil<2, dim> stencil{};
+                                          stencil(1, 0) = static_cast<int>(layer);
+                                          return stencil;
+                                      });
+```
+
+The parameters alone then name the table.
+The function runs when the table is recorded; a function that returns a `LevelStencil` also runs at each call, for the level shifts of the kernel, so keep it cheap.
+
+## Give each cell with its children
+
+`samurai::children_table(set_function, max_depth)` gives each cell of the set with its children in the reference mesh, one level down.
+When a cell has no children there and `max_depth` is 2 or more, it gets its children up to `max_depth` levels down instead.
+The kernel receives `e.cell` and `e.children`, a range of cells:
+
+```{literalinclude} snippet/entry_tables/entry_table.cpp
+  :language: c++
+  :start-at: // The cells of the reference mesh
+  :end-at: means of children
+  :dedent:
+```
+
+The children come in the order of a set traversal: $x$ fastest.
+Like a stencil entry, `e` and its range of children are valid only during the call of the kernel.
+
+## Write another family
+
+`stencil_table` and `children_table` are shorthands for `samurai::table(set_function, family)`, with the stencil and children families of `samurai/tables/stencil.hpp` and `samurai/tables/children.hpp`.
+A family says what a table keeps and how the kernel sees it: a trivially copyable struct whose members are 8-byte integers, with a `row_type`, a `record` member that emits the rows of the cells of the set, and a `visitor` member that calls the kernel on them.
+`samurai/table.hpp` describes this contract, and the two families of the library are examples of it.
+
+## Run without tables
+
+Set the environment variable `SAMURAI_ENTRY_TABLES` to `0` to make every `for_each_entry` traverse its set expression at each call:
+
+```bash
+SAMURAI_ENTRY_TABLES=0 ./my_program
+```
+
+The kernel and the results are the same; only the time changes.
+This is the way to compare both paths, or to save the memory of the tables.
+In a program, `samurai::entry_tables_enabled() = false;` does the same for the calls that follow: the tables already recorded stay in their mesh until it rebuilds its cells.
+Set it before any thread calls `for_each_entry`.
+
+## Know when a table is dropped
+
+A mesh empties its tables each time it rebuilds its cells or the meshes of its neighbours: after a mesh adaptation or a load balancing, the next call records the table again.
+A copy of a mesh starts without tables, and a swap of two meshes swaps their tables.
+
+A table does not follow a change made to the mesh through its non-const accessors, such as `mesh.cfg()`.
+Change the configuration of a mesh before the first call to `for_each_entry`.
+
+## Next steps
+
+- {doc}`Loop over cells <loop>`: the loops to use when the computation runs once.
+- {doc}`Set algebra reference <../reference/subset>`: the set expressions a table can select.
+- {doc}`Measure execution time <timers>`: find the computations worth a table.

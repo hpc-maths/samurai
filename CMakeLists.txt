@@ -110,6 +110,12 @@ project_options(
   ${ENABLE_CONAN}
   )
 
+if(${ENABLE_COVERAGE})
+  # Tests that run several threads update the same counters: without atomic
+  # updates, gcov reads negative hit counts that gcovr rejects.
+  target_compile_options(project_options INTERFACE -fprofile-update=atomic)
+endif()
+
 add_library(samurai INTERFACE)
 target_compile_features(samurai INTERFACE cxx_std_20)
 target_link_libraries(samurai INTERFACE project_options project_warnings)
