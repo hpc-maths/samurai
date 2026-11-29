@@ -46,12 +46,17 @@ namespace samurai
         Stencil<N, dim> offsets;
     };
 
-    // What a table does with a cell of the set where a cell of its stencil
-    // is not in the reference mesh.
-    enum class MissingCells : std::size_t
+    // What a table does with a cell of the set where a cell of its stencil is
+    // not in the reference mesh. By default, the set function only selects
+    // cells whose stencil is complete; with MissingCells::skip as last
+    // argument of stencil_table, such a cell gets no entry.
+    struct MissingCells
     {
-        not_expected, // the set function only selects cells whose stencil is complete
-        skip,         // the cell gets no entry
+        struct skip_t
+        {
+        };
+
+        static constexpr skip_t skip{};
     };
 
     // The cells of one stencil, by their role in the stencil: s[0], s[1], ...,
@@ -134,33 +139,24 @@ namespace samurai
         template <class T>
         concept stencil_value = requires(const T& stencil) { as_level_stencil(stencil); };
 
-        // Records the rows of the stencil (shifts, offsets) laid on the cells of `set`.
+        // A complete stencil on the level of the cell: the stencil iterator of
+        // for_each_stencil walks the set row by row, cheaper than one lookup per
+        // stencil cell on the short intervals of a boundary. It needs the cell
+        // itself in the stencil: it is added last, and gives the coordinates.
         template <std::size_t N, std::size_t dim, class Mesh, class Set, class Emit>
-        void produce_stencil_rows(const Mesh& mesh,
-                                  Set& set,
-                                  const std::array<std::ptrdiff_t, N>& shifts,
-                                  const std::array<std::ptrdiff_t, N * dim>& offsets,
-                                  std::size_t missing,
-                                  Emit& emit);
-
-        // A stencil on the level of the cell: the stencil iterator of for_each_stencil
-        // walks the set row by row, cheaper than one lookup per stencil cell on the
-        // short intervals of a boundary.
-        template <std::size_t N, std::size_t dim, class Mesh, class Set, class Emit>
-        void produce_on_one_level(const Mesh& mesh,
-                                  Set& set,
-                                  const std::array<std::ptrdiff_t, N * dim>& offsets,
-                                  [[maybe_unused]] std::size_t missing,
-                                  Emit& emit)
+        void produce_on_one_level(const Mesh& mesh, Set& set, const std::array<std::ptrdiff_t, N * dim>& offsets, Emit& emit)
         {
-            assert(missing == static_cast<std::size_t>(MissingCells::not_expected) && "a stencil on one level expects complete stencils");
-            Stencil<N, dim> stencil;
+            Stencil<N + 1, dim> stencil;
             for (std::size_t k = 0; k < N; ++k)
             {
                 for (std::size_t d = 0; d < dim; ++d)
                 {
                     stencil(k, d) = static_cast<int>(offsets[k * dim + d]);
                 }
+            }
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                stencil(N, d) = 0;
             }
             StencilRow<N, dim> current{0, {}, {}};
             auto flush = [&]
@@ -173,7 +169,10 @@ namespace samurai
             };
             auto on_stencil = [&](const auto& cells)
             {
-                bool follows = current.len > 0;
+                // the next cell of the row, x included: storage indices also follow across a gap of the reference
+                bool follows = current.len > 0
+                            && static_cast<std::ptrdiff_t>(cells[N].indices[0])
+                                   == current.first[0] + static_cast<std::ptrdiff_t>(current.len);
                 for (std::size_t k = 0; k < N && follows; ++k)
                 {
                     follows = static_cast<std::size_t>(cells[k].index) == current.at[k] + current.len;
@@ -183,7 +182,7 @@ namespace samurai
                     // the next cell of the current: same coordinates above x
                     for (std::size_t d = 1; d < dim && follows; ++d)
                     {
-                        follows = static_cast<std::ptrdiff_t>(cells[0].indices[d]) - offsets[d] == current.first[d];
+                        follows = static_cast<std::ptrdiff_t>(cells[N].indices[d]) == current.first[d];
                     }
                 }
                 if (!follows)
@@ -195,7 +194,7 @@ namespace samurai
                     }
                     for (std::size_t d = 0; d < dim; ++d)
                     {
-                        current.first[d] = static_cast<std::ptrdiff_t>(cells[0].indices[d]) - offsets[d];
+                        current.first[d] = static_cast<std::ptrdiff_t>(cells[N].indices[d]);
                     }
                 }
                 ++current.len;
@@ -212,44 +211,45 @@ namespace samurai
             flush();
         }
 
-        template <std::size_t N, std::size_t dim, class Mesh, class Set, class Emit>
+        template <std::size_t N, std::size_t dim, bool skip, class Mesh, class Set, class Emit>
+        void produce_by_lookups(const Mesh& mesh,
+                                Set& set,
+                                const std::array<std::ptrdiff_t, N>& shifts,
+                                const std::array<std::ptrdiff_t, N * dim>& offsets,
+                                Emit& emit);
+
+        // Records the rows of the stencil (shifts, offsets) laid on the cells of
+        // `set`: through the stencil iterator for a complete stencil on one
+        // level, through one lookup per stencil cell otherwise.
+        template <std::size_t N, std::size_t dim, bool one_level, bool skip, class Mesh, class Set, class Emit>
         void produce_stencil_rows(const Mesh& mesh,
                                   Set& set,
-                                  const std::array<std::ptrdiff_t, N>& shifts,
+                                  [[maybe_unused]] const std::array<std::ptrdiff_t, N>& shifts,
                                   const std::array<std::ptrdiff_t, N * dim>& offsets,
-                                  std::size_t missing,
                                   Emit& emit)
+        {
+            if constexpr (one_level && !skip)
+            {
+                produce_on_one_level<N, dim>(mesh, set, offsets, emit);
+            }
+            else
+            {
+                produce_by_lookups<N, dim, skip>(mesh, set, shifts, offsets, emit);
+            }
+        }
+
+        template <std::size_t N, std::size_t dim, bool skip, class Mesh, class Set, class Emit>
+        void produce_by_lookups(const Mesh& mesh,
+                                Set& set,
+                                const std::array<std::ptrdiff_t, N>& shifts,
+                                const std::array<std::ptrdiff_t, N * dim>& offsets,
+                                Emit& emit)
         {
             using mesh_id_t       = typename Mesh::mesh_id_t;
             using mesh_interval_t = typename Mesh::mesh_interval_t;
             using lca_t           = typename Mesh::lca_type;
             using value_t         = typename lca_t::value_t;
             const auto& ref       = mesh[mesh_id_t::reference];
-            const bool skip       = missing == static_cast<std::size_t>(MissingCells::skip);
-
-            // the fast path of for_each_stencil expects complete stencils on one
-            // level, the cell itself among them
-            bool has_origin = false;
-            for (std::size_t k = 0; k < N && !has_origin; ++k)
-            {
-                has_origin = std::all_of(offsets.begin() + static_cast<std::ptrdiff_t>(k * dim),
-                                         offsets.begin() + static_cast<std::ptrdiff_t>((k + 1) * dim),
-                                         [](auto offset)
-                                         {
-                                             return offset == 0;
-                                         });
-            }
-            if (!skip && has_origin
-                && std::all_of(shifts.begin(),
-                               shifts.end(),
-                               [](auto shift)
-                               {
-                                   return shift == 0;
-                               }))
-            {
-                produce_on_one_level<N, dim>(mesh, set, offsets, missing, emit);
-                return;
-            }
 
             for_each_table_interval<mesh_interval_t>(
                 set,
@@ -428,8 +428,9 @@ namespace samurai
     }
 
     // The stencil family, the stencil given as a value: it names the table
-    // with the parameters.
-    template <std::size_t N, std::size_t dim>
+    // with the parameters. A Stencil is on one level; a cell whose stencil is
+    // not complete gets no entry when skip is true.
+    template <std::size_t N, std::size_t dim, bool one_level, bool skip>
     struct StencilFamily
     {
         template <class...>
@@ -437,12 +438,11 @@ namespace samurai
 
         std::array<std::ptrdiff_t, N> shifts;
         std::array<std::ptrdiff_t, N * dim> offsets;
-        std::size_t missing;
 
         template <class Mesh, class Set, class Emit, class... Params>
         void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
         {
-            detail::produce_stencil_rows<N, dim>(mesh, set, shifts, offsets, missing, emit);
+            detail::produce_stencil_rows<N, dim, one_level, skip>(mesh, set, shifts, offsets, emit);
         }
 
         template <class... Params>
@@ -453,7 +453,7 @@ namespace samurai
     };
 
     // The stencil family, the stencil computed from the parameters by StencilFn.
-    template <class StencilFn>
+    template <class StencilFn, bool skip>
     struct StencilFnFamily
     {
         static_assert(std::is_empty_v<StencilFn>,
@@ -468,7 +468,10 @@ namespace samurai
         template <class... Params>
         using row_type = detail::StencilRow<shape<Params...>::size, shape<Params...>::dimension>;
 
-        std::size_t missing;
+        // A Stencil is on one level: the shifts are known without computing it.
+        template <class... Params>
+        static constexpr bool
+            one_level = !std::is_same_v<stencil_type<Params...>, LevelStencil<shape<Params...>::size, shape<Params...>::dimension>>;
 
         template <class Mesh, class Set, class Emit, class... Params>
         void record(const Mesh& mesh, Set& set, Emit& emit, const Params&... params) const
@@ -478,18 +481,16 @@ namespace samurai
             std::array<std::ptrdiff_t, N> shifts{};
             std::array<std::ptrdiff_t, N * dim> offsets{};
             detail::split_stencil(detail::as_level_stencil(StencilFn{}(params...)), shifts, offsets);
-            detail::produce_stencil_rows<N, dim>(mesh, set, shifts, offsets, missing, emit);
+            detail::produce_stencil_rows<N, dim, one_level<Params...>, skip>(mesh, set, shifts, offsets, emit);
         }
 
-        // A Stencil is on the level of the cell: the shifts are known without
-        // computing the stencil.
         template <class... Params>
         auto visitor(const Params&... params) const
         {
             constexpr std::size_t N   = shape<Params...>::size;
             constexpr std::size_t dim = shape<Params...>::dimension;
             std::array<std::ptrdiff_t, N> shifts{};
-            if constexpr (std::is_same_v<stencil_type<Params...>, LevelStencil<N, dim>>)
+            if constexpr (!one_level<Params...>)
             {
                 std::array<std::ptrdiff_t, N * dim> offsets{};
                 detail::split_stencil(StencilFn{}(params...), shifts, offsets);
@@ -498,29 +499,46 @@ namespace samurai
         }
     };
 
-    // stencil_table(set_fn, stencil): the stencil, a Stencil or a LevelStencil,
-    // laid on each cell of the set that set_fn(mesh, parameters...) builds.
-    template <class SetFn, std::size_t N, std::size_t dim>
-    auto stencil_table(SetFn set_fn, const LevelStencil<N, dim>& stencil, MissingCells missing = MissingCells::not_expected)
+    namespace detail
     {
-        StencilFamily<N, dim> family{};
-        detail::split_stencil(stencil, family.shifts, family.offsets);
-        family.missing = static_cast<std::size_t>(missing);
-        return table(set_fn, family);
+        template <bool skip, class SetFn, std::size_t N, std::size_t dim>
+        auto make_stencil_table(SetFn set_fn, const LevelStencil<N, dim>& stencil)
+        {
+            StencilFamily<N, dim, false, skip> family{};
+            split_stencil(stencil, family.shifts, family.offsets);
+            return table(set_fn, family);
+        }
+
+        template <bool skip, class SetFn, std::size_t N, std::size_t dim>
+        auto make_stencil_table(SetFn set_fn, const Stencil<N, dim>& stencil)
+        {
+            StencilFamily<N, dim, true, skip> family{};
+            split_stencil(as_level_stencil(stencil), family.shifts, family.offsets);
+            return table(set_fn, family);
+        }
+
+        template <bool skip, class SetFn, class StencilFn>
+            requires(!stencil_value<StencilFn>)
+        auto make_stencil_table(SetFn set_fn, StencilFn)
+        {
+            return table(set_fn, StencilFnFamily<StencilFn, skip>{});
+        }
     }
 
-    template <class SetFn, std::size_t N, std::size_t dim>
-    auto stencil_table(SetFn set_fn, const Stencil<N, dim>& stencil, MissingCells missing = MissingCells::not_expected)
+    // stencil_table(set_fn, stencil): the stencil laid on each cell of the set
+    // that set_fn(mesh, parameters...) builds. The stencil is a Stencil, a
+    // LevelStencil, or a lambda without captures that computes one from the
+    // parameters of the table.
+    template <class SetFn, class StencilOrFn>
+    auto stencil_table(SetFn set_fn, const StencilOrFn& stencil)
     {
-        return stencil_table(set_fn, LevelStencil<N, dim>{{}, stencil}, missing);
+        return detail::make_stencil_table<false>(set_fn, stencil);
     }
 
-    // stencil_table(set_fn, stencil_fn): the stencil that stencil_fn(parameters...)
-    // computes, laid on each cell of the set that set_fn(mesh, parameters...) builds.
-    template <class SetFn, class StencilFn>
-        requires(!detail::stencil_value<StencilFn>)
-    auto stencil_table(SetFn set_fn, StencilFn, MissingCells missing = MissingCells::not_expected)
+    // The same, where a cell whose stencil is not complete gets no entry.
+    template <class SetFn, class StencilOrFn>
+    auto stencil_table(SetFn set_fn, const StencilOrFn& stencil, MissingCells::skip_t)
     {
-        return table(set_fn, StencilFnFamily<StencilFn>{static_cast<std::size_t>(missing)});
+        return detail::make_stencil_table<true>(set_fn, stencil);
     }
 }

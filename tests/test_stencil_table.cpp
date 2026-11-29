@@ -407,8 +407,6 @@ namespace samurai
             template <class...>
             using row_type = Rows1;
 
-            std::size_t unused;
-
             template <class Mesh, class Set, class Emit, class... Params>
             void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
             {
@@ -548,7 +546,7 @@ namespace samurai
                         using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
                         return self(m[m_id_t::cells][level]);
                     },
-                    CellFamily{0});
+                    CellFamily{});
                 for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
                 {
                     std::vector<std::size_t> expected;
@@ -566,6 +564,32 @@ namespace samurai
                                    });
                     EXPECT_EQ(seen, expected) << "level " << level;
                 }
+            });
+    }
+
+    // A table without parameters, of a family without state.
+    TEST(stencil_table, table_without_parameters)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const auto& mesh = u.mesh();
+                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                auto finest      = table(
+                    [](const auto& m)
+                    {
+                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                        return self(m[m_id_t::cells][m.max_level()]);
+                    },
+                    CellFamily{});
+                std::size_t n_seen = 0;
+                for_each_entry(mesh,
+                               finest(),
+                               [&](CellRef)
+                               {
+                                   ++n_seen;
+                               });
+                EXPECT_EQ(n_seen, mesh[mesh_id_t::cells][mesh.max_level()].nb_cells());
             });
     }
 }

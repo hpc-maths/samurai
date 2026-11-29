@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <iterator>
 #include <span>
 
 #include "../algorithm.hpp"
@@ -32,6 +33,14 @@ namespace samurai
         {
           public:
 
+            using iterator_category = std::forward_iterator_tag;
+            using value_type        = CellRef;
+            using difference_type   = std::ptrdiff_t;
+            using pointer           = void;
+            using reference         = CellRef;
+
+            iterator() = default;
+
             explicit iterator(const std::size_t* index)
                 : m_index(index)
             {
@@ -48,14 +57,18 @@ namespace samurai
                 return *this;
             }
 
-            bool operator!=(const iterator& other) const
+            iterator operator++(int)
             {
-                return m_index != other.m_index;
+                iterator previous = *this;
+                ++m_index;
+                return previous;
             }
+
+            bool operator==(const iterator& other) const = default;
 
           private:
 
-            const std::size_t* m_index;
+            const std::size_t* m_index = nullptr;
         };
 
         explicit CellRange(std::span<const std::size_t> indices)

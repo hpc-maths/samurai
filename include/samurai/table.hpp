@@ -124,14 +124,47 @@ namespace samurai
             }
         }
 
+        // The family of a key, kept only when it holds something: an empty
+        // member would add padding, and keys compare by their bytes.
+        template <class Family, bool = std::is_empty_v<Family>>
+        struct family_holder
+        {
+            Family family;
+
+            const Family& get_family() const
+            {
+                return family;
+            }
+        };
+
+        template <class Family>
+        struct family_holder<Family, true>
+        {
+            static Family get_family()
+            {
+                return {};
+            }
+        };
+
+        // The parameters of a key, kept only when there are some.
+        template <std::size_t n_params>
+        struct params_holder
+        {
+            std::array<std::size_t, n_params> params;
+        };
+
+        template <>
+        struct params_holder<0>
+        {
+            static constexpr std::array<std::size_t, 0> params{};
+        };
+
         // The key of a table: its parameters and its family, compared by their bytes.
         template <class SetFn, class Family, class... Params>
-        struct table_key
+        struct table_key : family_holder<Family>,
+                           params_holder<sizeof...(Params)>
         {
             using entry_type = typename Family::template row_type<Params...>;
-
-            std::array<std::size_t, sizeof...(Params)> params;
-            Family family;
 
             // Calls f(params...) with the parameters, with their types.
             template <class F>
@@ -139,7 +172,7 @@ namespace samurai
             {
                 return [&]<std::size_t... I>(std::index_sequence<I...>) -> decltype(auto)
                 {
-                    return f(parameter_decoder<Params>::decode(params[I])...);
+                    return f(parameter_decoder<Params>::decode(this->params[I])...);
                 }(std::index_sequence_for<Params...>{});
             }
 
@@ -150,7 +183,7 @@ namespace samurai
                     [&](const auto&... p)
                     {
                         auto set = SetFn{}(mesh, p...);
-                        family.record(mesh, set, emit, p...);
+                        this->get_family().record(mesh, set, emit, p...);
                     });
             }
         };
@@ -188,7 +221,16 @@ namespace samurai
         template <class... Params>
         auto operator()(const Params&... params) const
         {
-            return detail::table_key<SetFn, Family, Params...>{{detail::encode_parameter(params)...}, m_family};
+            detail::table_key<SetFn, Family, Params...> key{};
+            if constexpr (!std::is_empty_v<Family>)
+            {
+                key.family = m_family;
+            }
+            if constexpr (sizeof...(Params) > 0)
+            {
+                key.params = {detail::encode_parameter(params)...};
+            }
+            return key;
         }
 
       private:
@@ -212,7 +254,7 @@ namespace samurai
         key.with_parameters(
             [&](const auto&... params)
             {
-                const auto visit = key.family.visitor(params...);
+                const auto visit = key.get_family().visitor(params...);
                 detail::for_each_table_entry(mesh,
                                              key,
                                              [&](const auto& row, std::span<const std::size_t> pool)
