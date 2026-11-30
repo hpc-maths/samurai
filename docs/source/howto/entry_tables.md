@@ -76,16 +76,29 @@ This is why the set function and the stencil function of a table must not captur
 
 ```c++
 int layer = 1;
-auto t = samurai::stencil_table([&](const auto& mesh, std::size_t level) { /* uses layer */ }, stencil); // does not compile
+auto t    = samurai::stencil_table( // does not compile: the set function captures layer
+    [&](const auto& mesh, std::size_t level)
+    {
+        // ... uses layer
+    },
+    stencil);
 ```
 
 Pass the value as a parameter instead, and capture it, if you need to, in a lambda around the table: that lambda only builds the name of the table, so it can capture what it wants.
 
 ```c++
-auto t = samurai::stencil_table([](const auto& mesh, std::size_t level, int layer) { /* uses layer */ }, stencil);
+auto t = samurai::stencil_table(
+    [](const auto& mesh, std::size_t level, int layer)
+    {
+        // ... uses layer
+    },
+    stencil);
 
-int layer = 1;
-auto at_layer = [&](std::size_t level) { return t(level, layer); };
+int layer     = 1;
+auto at_layer = [&](std::size_t level)
+{
+    return t(level, layer);
+};
 samurai::for_each_entry(mesh, at_layer(level), kernel); // the table of layer 1
 layer = 2;
 samurai::for_each_entry(mesh, at_layer(level), kernel); // the table of layer 2

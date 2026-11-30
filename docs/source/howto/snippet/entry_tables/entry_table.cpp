@@ -78,20 +78,19 @@ int main(int argc, char* argv[])
     samurai::make_MRAdapt(u)(samurai::mra_config().epsilon(1e-3));
 
     // The cells of one level whose next cell along x is also a cell of that
-    // level
-    auto cell_and_next = samurai::stencil_table(
-        [](const auto& m, std::size_t level)
-        {
-            const auto& cells = m[mesh_id_t::cells][level];
-            const samurai::DirectionVector<dim> to_previous{-1, 0}
-              ;
-            return samurai::intersection(cells,
-                                         samurai::translate(cells, to_previous));
-    },
-        samurai::Stencil<2, dim>{
-            {0, 0}, // s[0]: the cell
-            {1, 0}  // s[1]: its next cell
-        });
+    // level, and the stencil laid on each of them
+    auto cells_with_next = [](const auto& m, std::size_t level)
+    {
+        const auto& cells = m[mesh_id_t::cells][level];
+        const samurai::DirectionVector<dim> to_previous{-1, 0};
+        return samurai::intersection(cells,
+                                     samurai::translate(cells, to_previous));
+    };
+    const samurai::Stencil<2, dim> cell_then_next{
+        {0, 0}, // s[0]: the cell
+        {1, 0}  // s[1]: its next cell
+    };
+    auto cell_and_next = samurai::stencil_table(cells_with_next, cell_then_next);
 
     auto du = samurai::make_scalar_field<double>("du", mesh, 0.);
 
