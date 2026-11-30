@@ -144,9 +144,32 @@ Like a stencil entry, `e` and its range of children are valid only during the ca
 ## Write another family
 
 `stencil_table` and `children_table` are shorthands for `samurai::table(set_function, family)`, with the stencil and children families of `samurai/tables/stencil.hpp` and `samurai/tables/children.hpp`.
-A family says what a table keeps and how the kernel sees it: a trivially copyable struct whose members are 8-byte integers, with a `row_type`, a `record` member that emits the rows of the cells of the set, and a `visitor` member that calls the kernel on them.
-`record` visits the set with `samurai::for_each_table_interval(mesh, set, f)`; a row with a variable number of cells keeps a `samurai::PoolRange`, read back with `samurai::cells_of(pool, range)`.
-`samurai/table.hpp` describes this contract, and the two families of the library are examples of it.
+When neither fits, write your own family: a trivially copyable struct whose members are 8-byte integers, with three members.
+
+- `row_type` is what the table keeps, a trivially copyable struct.
+- `record` traverses the set with `samurai::for_each_table_interval(mesh, set, f)` and emits the rows with `emit(row)`.
+- `visitor` returns what calls the kernel on a row, `visit(row, pool, kernel)`.
+
+The following family gives the kernel each cell of the set, one at a time.
+A row is an interval of the set, kept as the storage index of its first cell and its length:
+
+```{literalinclude} snippet/entry_tables/entry_table.cpp
+  :language: c++
+  :start-at: // A family
+  :end-before: int main
+```
+
+A table of this family selects its cells with a set function, as any other table, here without parameters:
+
+```{literalinclude} snippet/entry_tables/entry_table.cpp
+  :language: c++
+  :start-at: // A table of the family above
+  :end-at: cells at the finest level
+  :dedent:
+```
+
+A row with a variable number of cells keeps a `samurai::PoolRange`: `record` fills it with `emit.new_range()` and `emit.add(range, index)`, one range at a time, and the visitor reads it with `samurai::cells_of(pool, range)`.
+The {doc}`entry tables reference <../reference/entry_tables>` details this contract, and the two families of the library are examples of it.
 
 ## Run without tables
 
@@ -173,4 +196,5 @@ Change the configuration of a mesh before the first call to `for_each_entry`.
 
 - {doc}`Loop over cells <loop>`: the loops to use when the computation runs once.
 - {doc}`Set algebra reference <../reference/subset>`: the set expressions a table can select.
+- {doc}`Entry tables reference <../reference/entry_tables>`: how the tables are recorded, stored and read, for contributors.
 - {doc}`Measure execution time <timers>`: find the computations worth a table.

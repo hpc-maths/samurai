@@ -8,12 +8,14 @@ For the C++ classes and functions themselves, see the {doc}`API reference <../ap
 ## Mesh
 
 - {doc}`subset`: the operations that combine the levels of a mesh into set expressions, at compile time or at runtime.
+- {doc}`entry_tables`: how the tables that keep the traversal of a set expression are recorded, stored and read, and how to add a family.
 
 ```{toctree}
 :caption: Mesh
 :hidden:
 
 subset
+entry_tables
 ```
 
 ## Numerical schemes

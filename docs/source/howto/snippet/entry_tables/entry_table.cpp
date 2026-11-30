@@ -1,5 +1,7 @@
 #include <cmath>
+#include <cstddef>
 #include <iostream>
+#include <span>
 
 #include <samurai/algorithm.hpp>
 #include <samurai/bc.hpp>
@@ -11,6 +13,48 @@
 #include <samurai/tables.hpp>
 
 static constexpr std::size_t dim = 2;
+
+// A family: each cell of the set, one at a time. A row is an interval of the
+// set, kept as the storage index of its first cell and its length.
+struct CellRow
+{
+    std::size_t first;
+    std::size_t len;
+};
+
+struct EachCell
+{
+    template <class... Params>
+    using row_type = CellRow;
+
+    // the rows of the cells of the set
+    template <class Mesh, class Set, class Emit, class... Params>
+    void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
+    {
+        samurai::for_each_table_interval(
+            mesh,
+            set,
+            [&](const auto& mi)
+            {
+                emit(CellRow{
+                    samurai::memory_offset(mesh, {mi.level, mi.i.start, mi.index}),
+                    mi.i.size()});
+            });
+    }
+
+    // the kernel, once per cell of a row
+    template <class... Params>
+    auto visitor(const Params&...) const
+    {
+        return [](const CellRow& row, std::span<const std::size_t>, auto& kernel)
+        {
+            for (std::size_t k = 0; k < row.len; ++k)
+            {
+                kernel(samurai::CellRef{row.first + k});
+            }
+        };
+    }
+};
 
 int main(int argc, char* argv[])
 {
@@ -98,6 +142,24 @@ int main(int argc, char* argv[])
             });
     }
     std::cout << n_means << " means of children" << std::endl;
+
+    // A table of the family above: the cells of the finest level
+    auto finest_cells = samurai::table(
+        [](const auto& m)
+        {
+            return samurai::self(m[mesh_id_t::cells][m.max_level()]);
+        },
+        EachCell{});
+
+    std::size_t n_finest = 0;
+    samurai::for_each_entry(mesh,
+                            finest_cells(),
+                            [&](samurai::CellRef c)
+                            {
+                                u[c] *= 2;
+                                ++n_finest;
+                            });
+    std::cout << n_finest << " cells at the finest level" << std::endl;
 
     samurai::finalize();
     return 0;
