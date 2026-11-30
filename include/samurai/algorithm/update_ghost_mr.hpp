@@ -34,7 +34,9 @@
 //     accumulate at corners — hence the subdomain -> periodic -> dim ordering.
 
 #include <algorithm>
+#include <cassert>
 #include <iterator>
+#include <type_traits>
 #include <vector>
 
 #include "../algorithm.hpp"
@@ -43,6 +45,7 @@
 #include "../numeric/projection.hpp"
 #include "../timers.hpp"
 
+#include "ghost_entries.hpp"      // projection_ghosts, prediction_ghosts
 #include "update_outer_ghost.hpp" // update_outer_ghosts
 #include "update_periodic.hpp"    // update_ghost_periodic
 #include "update_subdomain.hpp"   // outer_subdomain_corner
@@ -191,13 +194,41 @@ namespace samurai::detail
     // field-merged and non-blocking. The periodic exchange keeps its
     // per-dimension ordering (see header note) by delegating to
     // update_ghost_periodic.
+    // Whether two meshes have the same cells, hence the same storage indices.
+    template <class Mesh, class OtherMesh>
+    bool same_cells(const Mesh& mesh, const OtherMesh& other)
+    {
+        if constexpr (std::is_same_v<Mesh, OtherMesh>)
+        {
+            return &mesh == &other || mesh == other;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
     template <class Field, class... Fields>
     void update_ghost_mr_aggregated(Field& field, Fields&... other_fields)
     {
-        using mesh_id_t                  = typename Field::mesh_t::mesh_id_t;
-        constexpr std::size_t pred_order = Field::mesh_t::config_t::prediction_stencil_radius;
+        // The entries are recorded on the mesh of `field` and applied to every field.
+        assert((same_cells(field.mesh(), other_fields.mesh()) && ...) && "the fields of update_ghost_mr must have the same cells");
 
-        auto& mesh            = field.mesh();
+        constexpr std::size_t dim        = Field::dim;
+        constexpr std::size_t pred_order = Field::mesh_t::config_t::prediction_stencil_radius;
+        // the kernels, on every field
+        auto project = [&](const auto& rows)
+        {
+            project_entry(field, rows);
+            (project_entry(other_fields, rows), ...);
+        };
+        auto predict = [&](const auto& entry)
+        {
+            predict_entry<pred_order>(field, entry);
+            (predict_entry<pred_order>(other_fields, entry), ...);
+        };
+
+        const auto& mesh      = field.mesh();
         auto max_level        = mesh.max_level();
         std::size_t min_level = 0;
 
@@ -222,18 +253,13 @@ namespace samurai::detail
 
             if (level > min_level)
             {
-                auto set_at_levelm1 = intersection(mesh[mesh_id_t::reference][level], mesh[mesh_id_t::proj_cells][level - 1]).on(level - 1);
-                set_at_levelm1.apply_op(variadic_projection(field, other_fields...));
+                for_each_entry(mesh, projection_ghosts<dim>{level - 1}, project);
             }
         }
 
         for (std::size_t level = min_level + 1; level <= max_level; ++level)
         {
-            auto pred_ghosts = difference(mesh[mesh_id_t::all_cells][level],
-                                          union_(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::proj_cells][level]));
-            auto expr        = intersection(pred_ghosts, mesh.subdomain(level), mesh[mesh_id_t::all_cells][level - 1]).on(level);
-
-            expr.apply_op(variadic_prediction<pred_order, false>(field, other_fields...));
+            for_each_entry(mesh, prediction_ghosts<dim, pred_order>{level}, predict);
             exchange_subdomains_merged(level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
         }
