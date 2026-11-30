@@ -395,7 +395,7 @@ namespace samurai
     }
 
     // A mesh records its tables again after each of the three updates that
-    // rebuild what the storage indices refer to.
+    // rebuild what the storage indices refer to, and after clear_entry_tables().
     TEST(entry_table, tables_dropped_by_the_mesh_updates)
     {
         with_adapted_field<2>(false,
@@ -419,6 +419,9 @@ namespace samurai
                                   mesh.update_meshid_neighbour(mesh_id_t::cells);
                                   seen(mesh, counted_cells{level});
                                   EXPECT_EQ(traversals, 4u);
+                                  mesh.clear_entry_tables(); // what a user calls after an in-place change
+                                  seen(mesh, counted_cells{level});
+                                  EXPECT_EQ(traversals, 5u);
                               });
     }
 

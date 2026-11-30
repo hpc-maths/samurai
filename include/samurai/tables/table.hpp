@@ -169,25 +169,38 @@ namespace samurai
             return offsets;
         }
 
-        // The family of a key, kept only when it holds something: an empty
-        // member would add padding, and keys compare by their bytes.
+        // The family of a key, copied from the table: a member, or a private
+        // base when it is empty, since an empty member would add padding and
+        // keys compare by their bytes. A family only needs to be copyable.
         template <class Family, bool = std::is_empty_v<Family>>
         struct family_holder
         {
-            Family family;
+            explicit family_holder(const Family& f)
+                : family(f)
+            {
+            }
 
             const Family& get_family() const
             {
                 return family;
             }
+
+            Family family;
         };
 
         template <class Family>
-        struct family_holder<Family, true>
+        struct family_holder<Family, true> : private Family
         {
-            static Family get_family()
+            static_assert(!std::is_final_v<Family>, "an empty family of an entry table must not be final");
+
+            explicit family_holder(const Family& f)
+                : Family(f)
             {
-                return {};
+            }
+
+            const Family& get_family() const
+            {
+                return *this;
             }
         };
 
@@ -210,13 +223,23 @@ namespace samurai
                            params_holder<parameter_offsets<Params...>().back()>
         {
             using entry_type = typename Family::template row_type<Params...>;
+            // Qualified below, so that no name of an empty family, a private
+            // base, can make a lookup ambiguous.
+            using family_t = family_holder<Family>;
+            using params_t = params_holder<parameter_offsets<Params...>().back()>;
 
             static constexpr auto offsets = parameter_offsets<Params...>();
 
-            void set_parameters(const Params&... p)
+            table_key(const Family& f, const Params&... p)
+                : family_t(f)
             {
                 std::size_t k = 0;
-                ((parameter<Params>::encode(p, this->params.data() + offsets[k]), ++k), ...);
+                ((parameter<Params>::encode(p, this->params_t::params.data() + offsets[k]), ++k), ...);
+            }
+
+            const Family& family() const
+            {
+                return this->family_t::get_family();
             }
 
             // Calls f(params...) with the parameters, with their types.
@@ -225,7 +248,7 @@ namespace samurai
             {
                 return [&]<std::size_t... I>(std::index_sequence<I...>) -> decltype(auto)
                 {
-                    return f(parameter<Params>::decode(this->params.data() + offsets[I])...);
+                    return f(parameter<Params>::decode(this->params_t::params.data() + offsets[I])...);
                 }(std::index_sequence_for<Params...>{});
             }
 
@@ -236,7 +259,7 @@ namespace samurai
                     [&](const auto&... p)
                     {
                         auto set = SetFn{}(mesh, p...);
-                        this->get_family().record(mesh, set, emit, p...);
+                        family().record(mesh, set, emit, p...);
                     });
             }
         };
@@ -284,16 +307,7 @@ namespace samurai
         template <class... Params>
         auto operator()(const Params&... params) const
         {
-            detail::table_key<SetFn, Family, detail::table_parameter_t<Params>...> key{};
-            if constexpr (!std::is_empty_v<Family>)
-            {
-                key.family = m_family;
-            }
-            if constexpr (sizeof...(Params) > 0)
-            {
-                key.set_parameters(detail::table_parameter(params)...);
-            }
-            return key;
+            return detail::table_key<SetFn, Family, detail::table_parameter_t<Params>...>(m_family, detail::table_parameter(params)...);
         }
 
       private:
@@ -320,7 +334,7 @@ namespace samurai
         key.with_parameters(
             [&](const auto&... params)
             {
-                const auto visit = key.get_family().visitor(params...);
+                const auto visit = key.family().visitor(params...);
                 detail::for_each_table_entry(mesh,
                                              key,
                                              [&](const auto& row, std::span<const std::size_t> pool)

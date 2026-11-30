@@ -157,7 +157,8 @@ Like a stencil entry, `e` and its range of children are valid only during the ca
 ## Write another family
 
 `stencil_table` and `children_table` are shorthands for `samurai::table(set_function, family)`, with the stencil and children families of `samurai/tables/stencil.hpp` and `samurai/tables/children.hpp`.
-When neither fits, write your own family: a trivially copyable struct whose members are 8-byte integers, with three members.
+When neither fits, write your own family: a trivially copyable struct whose data members are 8-byte integers, with three member functions or types.
+The table only copies the family into its keys: it needs no default constructor, and its members may be `const`.
 
 - `row_type` is what the table keeps, a trivially copyable struct.
 - `record` traverses the set with `samurai::for_each_table_interval(mesh, set, f)` and emits the rows with `emit(row)`.
@@ -195,16 +196,15 @@ SAMURAI_ENTRY_TABLES=0 ./my_program
 The kernel and the results are the same; only the time changes.
 The one exception is a table that throws, for an incomplete stencil or a cell outside the reference mesh: with tables, no kernel has run when the exception comes out, while without tables the kernel has already run on the cells before the one that throws.
 This is the way to compare both paths, or to save the memory of the tables.
-In a program, `samurai::entry_tables_enabled() = false;` does the same for the calls that follow: the tables already recorded stay in their mesh until it rebuilds its cells.
-Set it before any thread calls `for_each_entry`.
+In a program, `samurai::set_entry_tables_enabled(false);` does the same for the calls that follow, from any thread: the tables already recorded stay in their mesh until it rebuilds its cells.
 
 ## Know when a table is dropped
 
 A mesh empties its tables each time it rebuilds its cells or the meshes of its neighbours: after a mesh adaptation or a load balancing, the next call records the table again.
 A copy of a mesh starts without tables, and a swap of two meshes swaps their tables.
 
-A table does not follow a change made to the mesh through its non-const accessors, such as `mesh.cfg()`.
-Change the configuration of a mesh before the first call to `for_each_entry`.
+A table does not follow a change made to the mesh through its non-const accessors, such as `mesh.cfg()` or `mesh[mesh_id_t::cells]`.
+After such a change, call `mesh.clear_entry_tables()`: the next calls record the tables again from the new cells.
 
 ## Next steps
 

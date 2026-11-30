@@ -101,7 +101,7 @@ The engine also accepts keys written by hand, which the tests of the engine use.
 `detail::EntryTableStore` is a member of `Mesh_base` (`m_entry_tables`).
 It indexes the tables on two levels:
 
-1. the type of the key, by the address of `table_type_tag<Key>`, a `static constexpr char` member template: one address per key type, without RTTI;
+1. the type of the key, by the address of `table_type_tag<Key>`, a `static inline char` member template: one address per key type, without RTTI; it is writable so that no linker folds two tags, identical read-only bytes, into one address;
 2. the value of the key, in an `std::unordered_map<Key, EntryTable<entry_type>, KeyBytesHash, KeyBytesEqual>` held in an `std::any`.
 
 ```{diagram}
@@ -126,12 +126,13 @@ The store is emptied by `clear()`, called first in `Mesh_base::update_mesh_neigh
 | copy construction | the copy starts without tables |
 | copy assignment | the tables of the target are dropped, none are copied |
 | move, `swap` | the tables follow the cells |
-| change through a non-const accessor (`mesh.cfg()`, ...) | none: the tables become stale without notice |
+| change through a non-const accessor (`mesh.cfg()`, `mesh[mesh_id_t::cells]`, ...) | none: call `mesh.clear_entry_tables()` after it |
+| neighbour mesh received again by an MPI update | the tables of that copy are dropped |
 
 A copy never shares tables: they are a cache, and the copy records its own on first use.
 The store defines its copy operations for that reason, since `std::shared_mutex` is not copyable.
 
-`entry_tables_enabled()` returns a `bool&`, read once from the environment variable `SAMURAI_ENTRY_TABLES` (`0` disables the tables).
+`entry_tables_enabled()` reads an `std::atomic<bool>`, set once from the environment variable `SAMURAI_ENTRY_TABLES` (`0` disables the tables) and changed by `set_entry_tables_enabled(bool)`.
 When it is `false`, every call takes the path without tables; the tables already recorded stay in their mesh.
 
 ### Threads
@@ -141,7 +142,7 @@ Several threads can call `for_each_entry` on one mesh:
 - a lookup takes the store's `std::shared_mutex` in shared mode;
 - a missing table is recorded outside the lock, so that a set function may itself read other tables, then inserted under the exclusive lock with `try_emplace`: when two threads record the same table, the first one inserted is kept and the other one is dropped.
 
-`entry_tables_enabled()` is a plain `bool`: set it before any thread calls `for_each_entry`.
+`set_entry_tables_enabled` may be called from any thread: a call already running keeps the path it started on.
 `tests/test_entry_table.cpp` reads the tables of one mesh from eight threads.
 
 (reference-entry-tables-emit)=
@@ -226,7 +227,8 @@ Both families traverse their set with it, and so should any family.
 
 ## Family contract
 
-A family is a trivially copyable struct whose members are 8-byte integers: it is part of the key, compared by its bytes.
+A family is a trivially copyable struct whose data members are 8-byte integers: it is part of the key, compared by its bytes.
+`Table` copies it into each key: a family needs no default constructor and may have `const` members. An empty family is a private base of the key, which keeps the key without padding: it must not be `final`.
 
 ```c++
 struct my_family
@@ -422,7 +424,7 @@ These limits follow from the design described above; each is a starting point fo
 - **Tables depend on the mesh only.** A set that depends on the values of a field, such as the cells where `u > 0`, cannot be kept: nothing drops the table when the field changes.
 - **No captures.** A set function receives everything through its parameters. Allowing captures by value would need to tell them from captures by reference, and from captured pointers, which C++20 cannot do. A table owned by the user, recorded for one mesh and recorded again when a generation counter of the mesh changes, would accept any lambda.
 - **The type of a parameter names the table.** Normalizing every integer to one type would merge them, at the price of implicit conversions in the call to the set function.
-- **Stale tables after an in-place change.** A change to the mesh through a non-const accessor does not empty the store. The copies of the neighbour meshes that an MPI rank keeps have their own stores, emptied when a copy is replaced, not when it is changed in place.
+- **Stale tables after an in-place change.** A change to the mesh through a non-const accessor does not empty the store: the user calls `clear_entry_tables()`. Making the members a table depends on immutable, or giving the mesh a generation counter that the tables check, would remove this step.
 - **Recording cost.** A table is recorded once per key and per mesh, and twice when two threads ask for it at the same time. The path without tables keeps the whole pool during the traversal, as large as the pool of the table.
 - **Stencil functions returning a `LevelStencil`** run at each call, for the shifts of the visitor.
 - **Named cells.** A generic function cannot take a cell of a vector field as a parameter, since a named proxy is refused: it takes a copy, `cell_value_t<Field>`, and writes through the field and a `CellRef`.

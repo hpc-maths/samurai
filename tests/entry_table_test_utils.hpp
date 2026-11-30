@@ -26,12 +26,12 @@ namespace samurai::test
         explicit WithEntryTables(bool enabled)
             : m_previous(entry_tables_enabled())
         {
-            entry_tables_enabled() = enabled;
+            set_entry_tables_enabled(enabled);
         }
 
         ~WithEntryTables()
         {
-            entry_tables_enabled() = m_previous;
+            set_entry_tables_enabled(m_previous);
         }
 
         WithEntryTables(const WithEntryTables&)            = delete;

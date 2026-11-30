@@ -199,6 +199,11 @@ namespace samurai
         // every construction of the cells ends with (see finalize_mesh).
         const detail::EntryTableStore& entry_tables() const;
 
+        // Drops the entry tables of this mesh: call it after changing the mesh
+        // in place through a non-const accessor, so that the next calls record
+        // them again from the new cells.
+        void clear_entry_tables() noexcept;
+
         template <typename... T, typename = std::enable_if_t<std::conjunction_v<std::is_convertible<T, value_t>...>, void>>
         const interval_t& get_interval(std::size_t level, const interval_t& interval, T... index) const;
         template <class E>
@@ -984,6 +989,12 @@ namespace samurai
     }
 
     template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::clear_entry_tables() noexcept
+    {
+        m_entry_tables.clear();
+    }
+
+    template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::update_sub_mesh()
     {
         this->derived_cast().update_sub_mesh_impl();
@@ -1179,6 +1190,7 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh);
+            neighbour.mesh.clear_entry_tables(); // the cells were received in place
         }
 
         mpi::wait_all(req.begin(), req.end());
@@ -1225,6 +1237,7 @@ namespace samurai
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh.m_subdomain);
             neighbour.mesh.m_domain = m_domain;
+            neighbour.mesh.clear_entry_tables(); // the subdomain was received in place
 #ifdef SAMURAI_WITH_PETSC
             neighbour.mesh.compute_gravity_center();
 #endif
@@ -1265,6 +1278,7 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh[mesh_id]);
+            neighbour.mesh.clear_entry_tables(); // the cells were received in place
         }
 
         mpi::wait_all(req.begin(), req.end());

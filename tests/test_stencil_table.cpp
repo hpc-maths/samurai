@@ -247,6 +247,169 @@ namespace samurai
         }
     }
 
+    // After a real adaptation of the mesh, a table gives the cells of the new
+    // mesh: the same as a traversal of the set without tables.
+    TEST(stencil_table, cells_of_the_mesh_after_an_adaptation)
+    {
+        with_adapted_field<2>(false,
+                              [](auto& u)
+                              {
+                                  const WithEntryTables on(true);
+                                  const auto table = cells_and_neighbour<2>();
+                                  auto entries     = [&](std::size_t level)
+                                  {
+                                      std::vector<std::size_t> indices;
+                                      for_each_entry(u.mesh(),
+                                                     table(level, DirectionVector<2>{1, 0}),
+                                                     [&](const auto& s)
+                                                     {
+                                                         indices.push_back(s[0].index);
+                                                         indices.push_back(s[1].index);
+                                                     });
+                                      return indices;
+                                  };
+                                  const auto level  = u.mesh().max_level();
+                                  const auto before = entries(level); // records the table
+
+                                  // the ball moves: the mesh adapts around it
+                                  for_each_cell(u.mesh(),
+                                                [&](const auto& cell)
+                                                {
+                                                    const double x = cell.center(0) - 0.7;
+                                                    const double y = cell.center(1) - 0.6;
+                                                    u[cell]        = std::tanh(50 * (std::sqrt(x * x + y * y) - 0.2));
+                                                });
+                                  make_MRAdapt(u)(mra_config().epsilon(1e-3));
+
+                                  const auto after = entries(level);
+                                  std::vector<std::size_t> traversed;
+                                  {
+                                      const WithEntryTables off(false);
+                                      traversed = entries(level);
+                                  }
+                                  EXPECT_EQ(after, traversed);
+                                  EXPECT_NE(after, before);
+                              });
+    }
+
+    // A family may hold state, have no default constructor and const members:
+    // it is only copied into the keys of its table.
+    namespace
+    {
+        struct TaggedCellFamily
+        {
+            const std::size_t tag;
+
+            explicit TaggedCellFamily(std::size_t t)
+                : tag(t)
+            {
+            }
+
+            template <class...>
+            using row_type = Rows1;
+
+            template <class Mesh, class Set, class Emit, class... Params>
+            void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
+            {
+                for_each_table_interval(mesh,
+                                        set,
+                                        [&](const auto& mi)
+                                        {
+                                            emit(Rows1{memory_offset(mesh, {mi.level, mi.i.start, mi.index}), mi.i.size()});
+                                        });
+            }
+
+            template <class... Params>
+            auto visitor(const Params&...) const
+            {
+                return [tag = tag](const Rows1& row, std::span<const std::size_t>, auto& kernel)
+                {
+                    for (std::size_t k = 0; k < row.len; ++k)
+                    {
+                        kernel(CellRef{row.first + k}, tag);
+                    }
+                };
+            }
+        };
+
+        // An empty family without a default constructor.
+        struct EmptyCellFamily
+        {
+            explicit EmptyCellFamily(int)
+            {
+            }
+
+            template <class...>
+            using row_type = Rows1;
+
+            template <class Mesh, class Set, class Emit, class... Params>
+            void record(const Mesh& mesh, Set& set, Emit& emit, const Params&... params) const
+            {
+                TaggedCellFamily{0}.record(mesh, set, emit, params...);
+            }
+
+            template <class... Params>
+            auto visitor(const Params&...) const
+            {
+                return [](const Rows1& row, std::span<const std::size_t>, auto& kernel)
+                {
+                    for (std::size_t k = 0; k < row.len; ++k)
+                    {
+                        kernel(CellRef{row.first + k});
+                    }
+                };
+            }
+        };
+    }
+
+    TEST(stencil_table, families_with_state_and_without_default_constructor)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const auto& mesh = u.mesh();
+                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                auto set_fn      = [](const auto& m, std::size_t level)
+                {
+                    using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                    return self(m[m_id_t::cells][level]);
+                };
+                auto first   = table(set_fn, TaggedCellFamily{1});
+                auto second  = table(set_fn, TaggedCellFamily{2});
+                auto empty   = table(set_fn, EmptyCellFamily{0});
+                const auto l = mesh.max_level();
+                for (const bool tables : {true, false})
+                {
+                    const WithEntryTables with(tables);
+                    std::size_t sum_1   = 0;
+                    std::size_t sum_2   = 0;
+                    std::size_t n_empty = 0;
+                    for_each_entry(mesh,
+                                   first(l),
+                                   [&](CellRef, std::size_t tag)
+                                   {
+                                       sum_1 += tag;
+                                   });
+                    for_each_entry(mesh,
+                                   second(l),
+                                   [&](CellRef, std::size_t tag)
+                                   {
+                                       sum_2 += tag;
+                                   });
+                    for_each_entry(mesh,
+                                   empty(l),
+                                   [&](CellRef)
+                                   {
+                                       ++n_empty;
+                                   });
+                    const auto n_cells = mesh[mesh_id_t::cells][l].nb_cells();
+                    EXPECT_EQ(sum_1, n_cells) << "tables " << tables; // the tag of each table: two keys
+                    EXPECT_EQ(sum_2, 2 * n_cells) << "tables " << tables;
+                    EXPECT_EQ(n_empty, n_cells) << "tables " << tables;
+                }
+            });
+    }
+
     // A set function may return a level cell array: the table gives the same
     // cells as with the set expression it is built from.
     TEST(stencil_table, set_function_returning_a_level_cell_array)
@@ -487,6 +650,23 @@ namespace samurai
                 for (std::size_t n = 0; n < 3; ++n)
                 {
                     EXPECT_DOUBLE_EQ(v[c][n], 2. + v[a][n] * v[a][n]); // FMA may round the reference once
+                }
+
+                // a copy is assigned a number as a cell is, so the same accumulator
+                // code works on scalar and vector fields
+                auto accumulate = [&](auto& f)
+                {
+                    auto acc = zero_value(f);
+                    acc      = 1.;
+                    acc += f[a];
+                    f[c] = acc;
+                };
+                accumulate(u);
+                accumulate(v);
+                EXPECT_EQ(u[c], 1. + u[a]);
+                for (std::size_t n = 0; n < 3; ++n)
+                {
+                    EXPECT_EQ(v[c][n], 1. + v[a][n]);
                 }
 
                 // a number taken from the destination is read once: (2, 4, 6) / 2

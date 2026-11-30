@@ -5,6 +5,7 @@
 
 #include <any>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <concepts>
@@ -20,36 +21,15 @@
 #include <utility>
 #include <vector>
 
-// The engine of the entry tables (see table.hpp for the interface):
-// the traversal of a set expression kept as a flat list of entries, so that a
-// kernel applied again and again on the same mesh does not traverse the set
-// expression each time.
+// The engine of the entry tables: the store of a mesh, the keys, and the two
+// paths of for_each_table_entry, from the table of the mesh or from a traversal
+// of the set. The interface is in table.hpp; the protocol (keys, emit, pool,
+// lifetime, threads) is described in docs/source/reference/entry_tables.md.
 //
-// A table is named by a key, a small struct that
-// - gives the type of the entries: `using entry_type = ...;`, any trivially
-//   copyable struct;
-// - holds, as members, everything the traversal depends on besides the mesh
-//   (level, direction, layer...), or nothing when the traversal depends on the
-//   mesh only. Two keys are the same when their bytes are, so a key is
-//   trivially copyable and has no padding: members of one integer type,
-//   std::size_t for instance;
-// - knows how to produce the entries, by traversing the set expression:
-//       template <class Mesh, class Emit>
-//       void produce(const Mesh& mesh, Emit& emit) const; // calls emit(entry)
-//
-// for_each_table_entry(mesh, key, kernel) runs the kernel on the entries of the
-// table when the mesh keeps one, and on the entries produce() emits otherwise:
-// the kernel is the same, only where the entries come from changes.
-//
-// An entry with a variable number of cells holds a PoolRange:
-//     auto cells = emit.new_range();
-//     emit.add(cells, index); // as many times as needed
-//     emit(my_entry{..., cells});
-// and its kernel takes the pool as second argument:
-//     [&](const auto& entry, std::span<const std::size_t> pool)
-//     {
-//         for (const auto index : cells_of(pool, entry.cells)) { ... }
-//     }
+// A key gives `entry_type`, is trivially copyable without padding (two keys
+// are the same when their bytes are), and produces its entries:
+//     template <class Mesh, class Emit>
+//     void produce(const Mesh& mesh, Emit& emit) const; // emit(entry)
 namespace samurai
 {
     // `count` storage indices from `first` in the pool of a table: the cells
@@ -66,16 +46,33 @@ namespace samurai
         return pool.subspan(range.first, range.count);
     }
 
-    // Whether meshes keep tables. Set the environment variable
-    // SAMURAI_ENTRY_TABLES to 0 to always traverse the set expressions.
-    inline bool& entry_tables_enabled()
+    namespace detail
     {
-        static bool enabled = []
+        // Read from the environment once; atomic, so that a thread may change
+        // it while others call for_each_entry.
+        inline std::atomic<bool>& entry_tables_flag()
         {
-            const char* value = std::getenv("SAMURAI_ENTRY_TABLES");
-            return value == nullptr || std::string_view(value) != "0";
-        }();
-        return enabled;
+            static std::atomic<bool> enabled{[]
+                                             {
+                                                 const char* value = std::getenv("SAMURAI_ENTRY_TABLES");
+                                                 return value == nullptr || std::string_view(value) != "0";
+                                             }()};
+            return enabled;
+        }
+    }
+
+    // Whether meshes keep tables. The environment variable SAMURAI_ENTRY_TABLES
+    // set to 0 disables them; set_entry_tables_enabled changes it in a program.
+    inline bool entry_tables_enabled() noexcept
+    {
+        return detail::entry_tables_flag().load(std::memory_order_relaxed);
+    }
+
+    // With false, every for_each_entry traverses its set expression; the tables
+    // already recorded stay in their mesh.
+    inline void set_entry_tables_enabled(bool enabled) noexcept
+    {
+        detail::entry_tables_flag().store(enabled, std::memory_order_relaxed);
     }
 
     namespace detail

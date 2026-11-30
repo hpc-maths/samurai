@@ -162,7 +162,16 @@ namespace samurai
             return values[c];
         }
 
-        // Assigned or combined with a cell or a number, component by component.
+        // Assigned or combined with a cell or a number, component by component;
+        // a number goes to each component.
+        template <detail::operand_of_size<N> S>
+            requires(!std::is_same_v<S, CellValue>)
+        CellValue& operator=(S s)
+        {
+            detail::assign_componentwise<N>(*this, s, detail::assign_op{});
+            return *this;
+        }
+
         // clang-format off
         template <detail::operand_of_size<N> S> CellValue& operator+=(S s) { detail::assign_componentwise<N>(*this, s, std::plus<>{}); return *this; }
         template <detail::operand_of_size<N> S> CellValue& operator-=(S s) { detail::assign_componentwise<N>(*this, s, std::minus<>{}); return *this; }
