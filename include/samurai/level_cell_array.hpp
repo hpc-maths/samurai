@@ -544,7 +544,8 @@ namespace samurai
         {
             if constexpr (at_end)
             {
-                current_index[d] = self.m_cells[d].end() - 1;
+                // end() - 1 on an empty vector is undefined: an empty array ends where it begins
+                current_index[d] = self.m_cells[d].empty() ? self.m_cells[d].end() : self.m_cells[d].end() - 1;
             }
             else
             {
@@ -553,7 +554,10 @@ namespace samurai
         }
         if constexpr (at_end)
         {
-            ++current_index[0];
+            if (!self.m_cells[0].empty())
+            {
+                ++current_index[0];
+            }
         }
 
         if (!self.empty())

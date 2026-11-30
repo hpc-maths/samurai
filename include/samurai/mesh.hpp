@@ -965,6 +965,7 @@ namespace samurai
         swap(m_mpi_neighbourhood, mesh.m_mpi_neighbourhood);
         swap(m_union, mesh.m_union);
         swap(m_corners, mesh.m_corners);
+        swap(m_gravity_center, mesh.m_gravity_center);
         swap(m_config, mesh.m_config);
     }
 
