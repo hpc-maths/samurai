@@ -13,8 +13,8 @@
 #include <type_traits>
 #include <utility>
 
-#include "../cell_ref.hpp"
 #include "../stencil.hpp"
+#include "cell_ref.hpp"
 #include "row_lookup.hpp"
 #include "table.hpp"
 

@@ -1,7 +1,7 @@
 // Copyright 2018-2025 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
-// The interface of the entry tables (tables.hpp, cell_ref.hpp): a
+// The interface of the entry tables (tables.hpp, tables/cell_ref.hpp): a
 // stencil or children table gives a per-cell kernel the cells of a set
 // expression, the same with and without tables, and the kernel reads and
 // writes scalar and vector fields through CellRef.

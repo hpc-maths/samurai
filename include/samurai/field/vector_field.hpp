@@ -9,10 +9,10 @@
 #include <fmt/format.h>
 
 #include "../algorithm.hpp"
-#include "../cell_ref.hpp"
 #include "../field_expression.hpp"
 #include "../mesh_holder.hpp"
 #include "../numeric/gauss_legendre.hpp"
+#include "../tables/cell_ref.hpp"
 #include "access_base.hpp"
 #include "concepts.hpp"
 #include "field_base.hpp"
@@ -73,7 +73,7 @@ namespace samurai
                 return view(this->storage(), static_cast<size_type>(cell.index));
             }
 
-            // A cell of an entry table (see cell_ref.hpp): its n_comp values,
+            // A cell of an entry table (see tables/cell_ref.hpp): its n_comp values,
             // next to each other in the storage.
             SAMURAI_INLINE auto operator[](CellRef cell) const
             {

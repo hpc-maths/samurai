@@ -7,11 +7,11 @@
 #include <type_traits>
 
 #include "../algorithm.hpp"
-#include "../cell_ref.hpp"
 #include "../concepts.hpp"
 #include "../field_expression.hpp"
 #include "../mesh_holder.hpp"
 #include "../numeric/gauss_legendre.hpp"
+#include "../tables/cell_ref.hpp"
 #include "access_base.hpp"
 #include "field_base.hpp"
 
@@ -68,7 +68,7 @@ namespace samurai
                 return this->storage().data()[static_cast<size_type>(cell.index)];
             }
 
-            // A cell of an entry table (see cell_ref.hpp).
+            // A cell of an entry table (see tables/cell_ref.hpp).
             SAMURAI_INLINE const value_t& operator[](CellRef cell) const
             {
                 return this->storage().data()[cell.index];

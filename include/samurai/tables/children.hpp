@@ -10,8 +10,8 @@
 #include <stdexcept>
 #include <vector>
 
-#include "../cell_ref.hpp"
 #include "../static_algorithm.hpp"
+#include "cell_ref.hpp"
 #include "row_lookup.hpp"
 #include "table.hpp"
 

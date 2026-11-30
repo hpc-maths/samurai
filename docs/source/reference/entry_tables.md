@@ -26,7 +26,7 @@ A layer only knows the layers below it.
 
 | Layer | Header | Namespace | Role |
 | --- | --- | --- | --- |
-| Cell references | `samurai/cell_ref.hpp` | `samurai` | `CellRef`, `CellValue`, `CellProxy`: what a kernel reads and writes through `field[cell]` |
+| Cell references | `samurai/tables/cell_ref.hpp` | `samurai` | `CellRef`, `CellValue`, `CellProxy`: what a kernel reads and writes through `field[cell]` |
 | Engine | `samurai/tables/entry_table.hpp` | `samurai::detail` (and `PoolRange`, `cells_of`, `entry_tables_enabled` in `samurai`) | the store of a mesh, the keys, the recording and the two paths of a call |
 | Generic tables | `samurai/tables/table.hpp` | `samurai` | `Table`: a set function and a family; `for_each_entry`; the family contract |
 | Families | `samurai/tables/stencil.hpp`, `samurai/tables/children.hpp` | `samurai` | what an entry holds and how the kernel sees it |
