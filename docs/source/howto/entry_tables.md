@@ -9,7 +9,7 @@ The mesh keeps what the traversal gives and hands it back at each call.
 - You have a mesh and a field. See the {doc}`mesh how-to <mesh>` and the {doc}`field how-to <field>`.
 - You know how to build a set expression. See the {doc}`set algebra reference <../reference/subset>`.
 - Your computation runs many times between two changes of the mesh. A table is recorded the first time it is asked for, and dropped when the mesh rebuilds its cells: it pays off when it is read more than once.
-- Your set expression depends on the mesh and on a few parameters only: integers (a level, a number of layers), enumerations or directions.
+- Your set expression depends on the mesh and on a few parameters only: integers (a level, a number of layers), enumerations, or fixed-size arrays of integers such as directions.
 
 The examples come from one program, `docs/source/howto/snippet/entry_tables/entry_table.cpp`, built with `-DBUILD_SNIPPETS=ON`.
 Include `samurai/tables.hpp` to use entry tables.
@@ -63,10 +63,33 @@ To keep a copy, give its type, `samurai::CellValue<double, n_comp> v = field[s[k
 To start a sum, use `samurai::zero_value(field)`: a number for a scalar field, `n_comp` numbers for a vector field.
 Comparisons and functions such as `std::abs` take one component at a time: `field[s[k]][c]`.
 
-A vector can be a parameter of a table too, such as a direction: declare it as `samurai::DirectionVector<dim>` in the set function, and pass it to the table.
-Its components must lie between -32767 and 32767: the table throws `std::out_of_range` otherwise.
+A fixed-size array of integers can be a parameter too, such as a direction: declare it as `samurai::DirectionVector<dim>` (or `std::array<int, n>`) in the set function, and pass it to the table.
+An xtensor expression such as `-dir` is evaluated first, and names the same table as its value.
 
 If the set function needs a temporary level cell array, return the level cell array built from the set expression, `lca_type(expression)`: an expression must not refer to a level cell array that dies with the function.
+
+## Pass values as parameters, not as captures
+
+The mesh finds a table by its set function and its parameters.
+A value the set function captured would be hidden from that name: the table recorded for one value would be read back for another, without any error.
+This is why the set function and the stencil function of a table must not capture anything.
+
+```c++
+int layer = 1;
+auto t = samurai::stencil_table([&](const auto& mesh, std::size_t level) { /* uses layer */ }, stencil); // does not compile
+```
+
+Pass the value as a parameter instead, and capture it, if you need to, in a lambda around the table: that lambda only builds the name of the table, so it can capture what it wants.
+
+```c++
+auto t = samurai::stencil_table([](const auto& mesh, std::size_t level, int layer) { /* uses layer */ }, stencil);
+
+int layer = 1;
+auto at_layer = [&](std::size_t level) { return t(level, layer); };
+samurai::for_each_entry(mesh, at_layer(level), kernel); // the table of layer 1
+layer = 2;
+samurai::for_each_entry(mesh, at_layer(level), kernel); // the table of layer 2
+```
 
 ## Reach cells at other levels
 

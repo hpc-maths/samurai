@@ -6,13 +6,14 @@
 #include <array>
 #include <cstddef>
 #include <span>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 #include "algorithm.hpp"
 #include "entry_table.hpp"
 #include "stencil.hpp"
+
+#include <xtensor/core/xeval.hpp>
 
 // Entry tables: a kernel applied again and again to the cells of a set
 // expression, without traversing the set expression each time. The mesh
@@ -21,10 +22,13 @@
 //
 // A table is a set function and a family:
 // - the set function is a lambda without captures that builds a set from the
-//   mesh and a few parameters: integers, enumerations or vectors
-//   (DirectionVector). A parameter reaches the set function with the type it
-//   was given to the table, and the type is part of the name of the table:
-//   give a level always as std::size_t, for instance. It
+//   mesh and a few parameters: integers, enumerations, or fixed-size arrays of
+//   integers (std::array, DirectionVector or any xtensor_fixed of integers,
+//   an xtensor expression being evaluated first). A parameter reaches the set
+//   function with the type it was given to the table, and the type is part of
+//   the name of the table: give a level always as std::size_t, for instance.
+//   A capture would hide from the name of the table what the set depends on,
+//   and the table recorded for one value would be read back for another. It
 //   returns a set expression on the members of the mesh, or a level cell array
 //   when it needs a temporary one: an expression must not refer to a level
 //   cell array that dies with the function;
@@ -59,54 +63,101 @@ namespace samurai
 {
     namespace detail
     {
-        // The parameters of a table become 8-byte integers in its key, and
-        // come back with their type when the set function is called.
+        // A parameter of a table: an integer, an enumeration or a fixed-size
+        // array of integers, kept in its key as `slots` 8-byte integers and
+        // given back with its type to the set function.
+        template <class P>
+        struct parameter
+        {
+            static constexpr bool supported = false;
+        };
+
         template <class P>
             requires std::is_integral_v<P> || std::is_enum_v<P>
-        std::size_t encode_parameter(const P& p)
+        struct parameter<P>
         {
-            return static_cast<std::size_t>(p);
-        }
+            static constexpr bool supported    = true;
+            static constexpr std::size_t slots = 1;
 
-        // A vector, a direction or an offset, packed as 16 bits per component.
-        template <std::size_t d>
-        std::size_t encode_parameter(const DirectionVector<d>& vector)
-        {
-            static_assert(d <= 4, "a vector parameter has at most 4 components");
-            std::size_t code = 0;
-            for (std::size_t k = 0; k < d; ++k)
+            static void encode(const P& p, std::size_t* code)
             {
-                if (vector[k] <= -(1 << 15) || vector[k] >= (1 << 15))
-                {
-                    throw std::out_of_range("a vector parameter of an entry table has components of 16 bits, in (-32768, 32768)");
-                }
-                code |= static_cast<std::size_t>(vector[k] + (1 << 15)) << (16 * k);
+                code[0] = static_cast<std::size_t>(p);
             }
-            return code;
+
+            static P decode(const std::size_t* code)
+            {
+                return static_cast<P>(code[0]);
+            }
+        };
+
+        // The components of an array of N integers, one slot each.
+        template <class Array, class I, std::size_t N>
+        struct integer_array_parameter
+        {
+            static constexpr bool supported    = true;
+            static constexpr std::size_t slots = N;
+
+            static void encode(const Array& array, std::size_t* code)
+            {
+                for (std::size_t k = 0; k < N; ++k)
+                {
+                    code[k] = static_cast<std::size_t>(array[k]);
+                }
+            }
+
+            static Array decode(const std::size_t* code)
+            {
+                Array array;
+                for (std::size_t k = 0; k < N; ++k)
+                {
+                    array[k] = static_cast<I>(code[k]);
+                }
+                return array;
+            }
+        };
+
+        template <class I, std::size_t N>
+            requires std::is_integral_v<I>
+        struct parameter<std::array<I, N>> : integer_array_parameter<std::array<I, N>, I, N>
+        {
+        };
+
+        template <class I, std::size_t N>
+            requires std::is_integral_v<I>
+        struct parameter<xt::xtensor_fixed<I, xt::xshape<N>>> : integer_array_parameter<xt::xtensor_fixed<I, xt::xshape<N>>, I, N>
+        {
+        };
+
+        // What a table keeps of a parameter: the parameter itself, or the
+        // array an xtensor expression evaluates to, such as -direction.
+        template <class P>
+        auto table_parameter(const P& p)
+        {
+            if constexpr (parameter<P>::supported)
+            {
+                return p;
+            }
+            else
+            {
+                auto evaluated = xt::eval(p);
+                static_assert(parameter<decltype(evaluated)>::supported,
+                              "a parameter of an entry table is an integer, an enumeration or a fixed-size array of integers");
+                return evaluated;
+            }
         }
 
         template <class P>
-        struct parameter_decoder
-        {
-            static P decode(std::size_t code)
-            {
-                return static_cast<P>(code);
-            }
-        };
+        using table_parameter_t = decltype(table_parameter(std::declval<const P&>()));
 
-        template <std::size_t d>
-        struct parameter_decoder<DirectionVector<d>>
+        // Where each parameter starts in the slots of a key, and their total.
+        template <class... Params>
+        constexpr auto parameter_offsets()
         {
-            static DirectionVector<d> decode(std::size_t code)
-            {
-                DirectionVector<d> vector;
-                for (std::size_t k = 0; k < d; ++k)
-                {
-                    vector[k] = static_cast<int>((code >> (16 * k)) & 0xFFFF) - (1 << 15);
-                }
-                return vector;
-            }
-        };
+            std::array<std::size_t, sizeof...(Params) + 1> offsets{};
+            std::size_t k = 0;
+            ((offsets[k + 1] = offsets[k] + parameter<Params>::slots, ++k), ...);
+            return offsets;
+        }
 
         // The family of a key, kept only when it holds something: an empty
         // member would add padding, and keys compare by their bytes.
@@ -131,10 +182,10 @@ namespace samurai
         };
 
         // The parameters of a key, kept only when there are some.
-        template <std::size_t n_params>
+        template <std::size_t n_slots>
         struct params_holder
         {
-            std::array<std::size_t, n_params> params;
+            std::array<std::size_t, n_slots> params;
         };
 
         template <>
@@ -146,9 +197,17 @@ namespace samurai
         // The key of a table: its parameters and its family, compared by their bytes.
         template <class SetFn, class Family, class... Params>
         struct table_key : family_holder<Family>,
-                           params_holder<sizeof...(Params)>
+                           params_holder<parameter_offsets<Params...>().back()>
         {
             using entry_type = typename Family::template row_type<Params...>;
+
+            static constexpr auto offsets = parameter_offsets<Params...>();
+
+            void set_parameters(const Params&... p)
+            {
+                std::size_t k = 0;
+                ((parameter<Params>::encode(p, this->params.data() + offsets[k]), ++k), ...);
+            }
 
             // Calls f(params...) with the parameters, with their types.
             template <class F>
@@ -156,7 +215,7 @@ namespace samurai
             {
                 return [&]<std::size_t... I>(std::index_sequence<I...>) -> decltype(auto)
                 {
-                    return f(parameter_decoder<Params>::decode(this->params[I])...);
+                    return f(parameter<Params>::decode(this->params.data() + offsets[I])...);
                 }(std::index_sequence_for<Params...>{});
             }
 
@@ -213,14 +272,14 @@ namespace samurai
         template <class... Params>
         auto operator()(const Params&... params) const
         {
-            detail::table_key<SetFn, Family, Params...> key{};
+            detail::table_key<SetFn, Family, detail::table_parameter_t<Params>...> key{};
             if constexpr (!std::is_empty_v<Family>)
             {
                 key.family = m_family;
             }
             if constexpr (sizeof...(Params) > 0)
             {
-                key.params = {detail::encode_parameter(params)...};
+                key.set_parameters(detail::table_parameter(params)...);
             }
             return key;
         }

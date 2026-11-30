@@ -875,8 +875,8 @@ namespace samurai
     }
 
     // A level stencil below level 0 skips its cells, or is refused without
-    // MissingCells::skip; a vector parameter out of 16 bits is refused.
-    TEST(stencil_table, out_of_range_levels_and_parameters)
+    // MissingCells::skip.
+    TEST(stencil_table, levels_out_of_the_reference_mesh)
     {
         CellList<1> cl;
         cl[0][{}].add_interval({0, 1});
@@ -912,15 +912,66 @@ namespace samurai
             },
             cell_and_parent);
         EXPECT_THROW(for_each_entry(mesh, parents_refused(std::size_t{0}), [](const auto&) {}), std::out_of_range);
+    }
 
-        auto shifted = stencil_table(
-            [](const auto& m, std::size_t level, const DirectionVector<1>& by)
+    namespace
+    {
+        // How many times the set function of integer_parameters was called.
+        std::size_t n_shifted_builds = 0;
+    }
+
+    // The parameters of a table are integers, enumerations or fixed-size
+    // arrays of integers, of any magnitude; an xtensor expression is
+    // evaluated first, and names the same table as its value.
+    TEST(stencil_table, integer_parameters)
+    {
+        with_adapted_mesh(
+            [](auto& u)
             {
-                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                return translate(m[m_id_t::cells][level], by);
-            },
-            Stencil<1, 1>{{0}});
-        EXPECT_THROW(shifted(std::size_t{3}, DirectionVector<1>{40000}), std::out_of_range);
-        EXPECT_NO_THROW(shifted(std::size_t{3}, DirectionVector<1>{-32767}));
+                const WithEntryTables on(true);
+                auto mesh        = u.mesh(); // a copy: no table yet
+                const auto level = mesh.max_level();
+                using mesh_id_t  = typename decltype(mesh)::mesh_id_t;
+
+                enum class Side
+                {
+                    left,
+                    right
+                };
+                auto shifted = stencil_table(
+                    [](const auto& m, std::size_t l, const direction_t& by, Side side, const std::array<int, 2>& extra)
+                    {
+                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                        ++n_shifted_builds;
+                        auto shift = side == Side::left ? direction_t(-by) : by;
+                        shift[0] += extra[0];
+                        shift[1] += extra[1];
+                        return intersection(m[m_id_t::cells][l], translate(m[m_id_t::cells][l], shift));
+                },
+                    Stencil<1, 2>{{0, 0}});
+                auto count = [&](const auto& key)
+                {
+                    std::size_t n = 0;
+                    for_each_entry(mesh,
+                                   key,
+                                   [&](const auto&)
+                                   {
+                                       ++n;
+                                   });
+                    return n;
+                };
+                n_shifted_builds = 0;
+                const direction_t right{1, 0};
+                const std::array<int, 2> none{0, 0};
+                const auto n_left = count(shifted(level, right, Side::left, none));
+                EXPECT_GT(n_left, 0u);
+                EXPECT_EQ(count(shifted(level, direction_t(-right), Side::right, none)), n_left); // same set, another table
+                EXPECT_EQ(count(shifted(level, -right, Side::right, none)), n_left);              // the expression: the table above
+                EXPECT_EQ(n_shifted_builds, 2u);
+
+                // components far beyond 16 bits: an empty set, no error
+                EXPECT_EQ(count(shifted(level, direction_t{100000, -100000}, Side::right, none)), 0u);
+                EXPECT_EQ(count(shifted(level, right, Side::right, std::array<int, 2>{-1, 0})), mesh[mesh_id_t::cells][level].nb_cells());
+            });
     }
 }
