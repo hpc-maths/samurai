@@ -142,10 +142,11 @@ namespace samurai
         {
         }
 
-        // From any cell of the same size, a proxy or a value of another type.
+        // From any cell of the same size, a proxy or a value of another type;
+        // a CellValue of this type is copied by the copy constructor.
         template <detail::cell Other>
-            requires(detail::cell_traits<std::remove_cvref_t<Other>>::size == N)
-        CellValue(Other&& other) // NOLINT(google-explicit-constructor, bugprone-forwarding-reference-overload)
+            requires(detail::cell_traits<std::remove_cvref_t<Other>>::size == N && !std::is_same_v<std::remove_cvref_t<Other>, CellValue>)
+        CellValue(Other&& other) // NOLINT(google-explicit-constructor)
         {
             detail::assign_componentwise<N>(*this, other, detail::assign_op{});
         }
@@ -195,7 +196,7 @@ namespace samurai
         }
 
         // u[c] = v[a]: copies the values of the other cell.
-        CellProxy&& operator=(CellProxy&& other) &&
+        CellProxy&& operator=(CellProxy&& other) && noexcept
         {
             detail::assign_componentwise<N>(*this, other, detail::assign_op{});
             return std::move(*this);
