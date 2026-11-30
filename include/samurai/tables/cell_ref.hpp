@@ -57,12 +57,13 @@ namespace samurai
             static constexpr std::size_t size = N;
         };
 
-        // A CellValue, or a CellProxy as a temporary: a named proxy (an
-        // lvalue) is refused, so that `auto v = u[c]` cannot alias a cell of
-        // a vector field where it copies the value of a scalar field.
+        // A CellValue or a CellProxy. The operators take their operands by
+        // value: a temporary proxy, u[c], is passed without a copy, while a
+        // named proxy, even through std::move, needs the copy constructor of
+        // CellProxy, which is deleted. So `auto v = u[c]` cannot alias a cell
+        // of a vector field where it copies the value of a scalar field.
         template <class X>
-        concept cell = cell_traits<std::remove_cvref_t<X>>::is_value
-                    || (cell_traits<std::remove_cvref_t<X>>::is_proxy && !std::is_lvalue_reference_v<X>);
+        concept cell = cell_traits<std::remove_cvref_t<X>>::is_value || cell_traits<std::remove_cvref_t<X>>::is_proxy;
 
         template <class X>
         concept number = std::is_arithmetic_v<std::remove_cvref_t<X>>;
@@ -145,8 +146,8 @@ namespace samurai
         // From any cell of the same size, a proxy or a value of another type;
         // a CellValue of this type is copied by the copy constructor.
         template <detail::cell Other>
-            requires(detail::cell_traits<std::remove_cvref_t<Other>>::size == N && !std::is_same_v<std::remove_cvref_t<Other>, CellValue>)
-        CellValue(Other&& other) // NOLINT(google-explicit-constructor)
+            requires(detail::cell_traits<Other>::size == N && !std::is_same_v<Other, CellValue>)
+        CellValue(Other other) // NOLINT(google-explicit-constructor)
         {
             detail::assign_componentwise<N>(*this, other, detail::assign_op{});
         }
@@ -163,17 +164,17 @@ namespace samurai
 
         // Assigned or combined with a cell or a number, component by component.
         // clang-format off
-        template <detail::operand_of_size<N> S> CellValue& operator+=(S&& s) { detail::assign_componentwise<N>(*this, s, std::plus<>{}); return *this; }
-        template <detail::operand_of_size<N> S> CellValue& operator-=(S&& s) { detail::assign_componentwise<N>(*this, s, std::minus<>{}); return *this; }
-        template <detail::operand_of_size<N> S> CellValue& operator*=(S&& s) { detail::assign_componentwise<N>(*this, s, std::multiplies<>{}); return *this; }
-        template <detail::operand_of_size<N> S> CellValue& operator/=(S&& s) { detail::assign_componentwise<N>(*this, s, std::divides<>{}); return *this; }
+        template <detail::operand_of_size<N> S> CellValue& operator+=(S s) { detail::assign_componentwise<N>(*this, s, std::plus<>{}); return *this; }
+        template <detail::operand_of_size<N> S> CellValue& operator-=(S s) { detail::assign_componentwise<N>(*this, s, std::minus<>{}); return *this; }
+        template <detail::operand_of_size<N> S> CellValue& operator*=(S s) { detail::assign_componentwise<N>(*this, s, std::multiplies<>{}); return *this; }
+        template <detail::operand_of_size<N> S> CellValue& operator/=(S s) { detail::assign_componentwise<N>(*this, s, std::divides<>{}); return *this; }
 
         // clang-format on
     };
 
     // One cell of a vector field, in place: its N values, next to each other
     // in the storage. Only usable as a temporary, `u[c]`: every member is
-    // &&-qualified and a named proxy is not a detail::cell.
+    // &&-qualified and every operation takes it by value.
     template <class T, std::size_t N>
     class CellProxy
     {
@@ -187,8 +188,9 @@ namespace samurai
         {
         }
 
-        CellProxy(const CellProxy&)            = delete;
-        CellProxy& operator=(const CellProxy&) = delete;
+        // Deleted, and no move constructor: a proxy is created by u[c] and
+        // passed on as a temporary only, without a copy.
+        CellProxy(const CellProxy&) = delete;
 
         T& operator[](std::size_t c) const&&
         {
@@ -196,7 +198,7 @@ namespace samurai
         }
 
         // u[c] = v[a]: copies the values of the other cell.
-        CellProxy&& operator=(CellProxy&& other) && noexcept
+        CellProxy&& operator=(CellProxy other) && noexcept
         {
             detail::assign_componentwise<N>(*this, other, detail::assign_op{});
             return std::move(*this);
@@ -204,11 +206,11 @@ namespace samurai
 
         // Assigned or combined with a cell or a number, component by component.
         // clang-format off
-        template <detail::operand_of_size<N> S> CellProxy&& operator=(S&& s) && { detail::assign_componentwise<N>(*this, s, detail::assign_op{}); return std::move(*this); }
-        template <detail::operand_of_size<N> S> CellProxy&& operator+=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::plus<>{}); return std::move(*this); }
-        template <detail::operand_of_size<N> S> CellProxy&& operator-=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::minus<>{}); return std::move(*this); }
-        template <detail::operand_of_size<N> S> CellProxy&& operator*=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::multiplies<>{}); return std::move(*this); }
-        template <detail::operand_of_size<N> S> CellProxy&& operator/=(S&& s) && { detail::assign_componentwise<N>(*this, s, std::divides<>{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator=(S s) && { detail::assign_componentwise<N>(*this, s, detail::assign_op{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator+=(S s) && { detail::assign_componentwise<N>(*this, s, std::plus<>{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator-=(S s) && { detail::assign_componentwise<N>(*this, s, std::minus<>{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator*=(S s) && { detail::assign_componentwise<N>(*this, s, std::multiplies<>{}); return std::move(*this); }
+        template <detail::operand_of_size<N> S> CellProxy&& operator/=(S s) && { detail::assign_componentwise<N>(*this, s, std::divides<>{}); return std::move(*this); }
 
         // clang-format on
 
@@ -248,15 +250,15 @@ namespace samurai
 
     // Component by component: cell and cell, cell and number, number and cell.
     // clang-format off
-    template <class A, class B> requires detail::cell_operands<A, B> auto operator+(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::plus<>{}); }
-    template <class A, class B> requires detail::cell_operands<A, B> auto operator-(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::minus<>{}); }
-    template <class A, class B> requires detail::cell_operands<A, B> auto operator*(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::multiplies<>{}); }
-    template <class A, class B> requires detail::cell_operands<A, B> auto operator/(A&& a, B&& b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::divides<>{}); }
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator+(A a, B b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::plus<>{}); }
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator-(A a, B b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::minus<>{}); }
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator*(A a, B b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::multiplies<>{}); }
+    template <class A, class B> requires detail::cell_operands<A, B> auto operator/(A a, B b) { return detail::componentwise<detail::operator_size<A, B>()>(a, b, std::divides<>{}); }
 
     // clang-format on
 
     template <detail::cell A>
-    auto operator-(A&& a)
+    auto operator-(A a)
     {
         return detail::componentwise<detail::cell_traits<std::remove_cvref_t<A>>::size>(0,
                                                                                         a,
@@ -283,4 +285,10 @@ namespace samurai
             return zero;
         }
     }
+
+    // The type of a copy of one cell of a field: a number for a scalar field, a
+    // CellValue for a vector field. The same kernel keeps a copy of a cell of
+    // either kind with `cell_value_t<Field> v = u[c];`.
+    template <class Field>
+    using cell_value_t = decltype(zero_value(std::declval<const Field&>()));
 }

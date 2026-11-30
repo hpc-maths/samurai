@@ -394,6 +394,34 @@ namespace samurai
                               });
     }
 
+    // A mesh records its tables again after each of the three updates that
+    // rebuild what the storage indices refer to.
+    TEST(entry_table, tables_dropped_by_the_mesh_updates)
+    {
+        with_adapted_field<2>(false,
+                              [](auto& u)
+                              {
+                                  const WithEntryTables on(true);
+                                  auto mesh        = u.mesh(); // a copy: no table yet
+                                  using mesh_id_t  = typename decltype(mesh)::mesh_id_t;
+                                  const auto level = mesh.max_level();
+                                  auto& traversals = counted_cells::traversals;
+                                  traversals       = 0;
+                                  seen(mesh, counted_cells{level});
+                                  seen(mesh, counted_cells{level});
+                                  EXPECT_EQ(traversals, 1u);
+                                  mesh.update_mesh_neighbour();
+                                  seen(mesh, counted_cells{level});
+                                  EXPECT_EQ(traversals, 2u);
+                                  mesh.update_neighbour_subdomain();
+                                  seen(mesh, counted_cells{level});
+                                  EXPECT_EQ(traversals, 3u);
+                                  mesh.update_meshid_neighbour(mesh_id_t::cells);
+                                  seen(mesh, counted_cells{level});
+                                  EXPECT_EQ(traversals, 4u);
+                              });
+    }
+
     // A store keeps its tables when moved or swapped, and never copies them.
     TEST(entry_table, store_copy_move_swap)
     {

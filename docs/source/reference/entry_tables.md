@@ -119,7 +119,7 @@ Each then records and reads its own tables and never reads the tables of another
 ### Lifetime of the tables
 
 The tables are a cache of the cells of the mesh.
-The store is emptied by `clear()`, called at the end of `Mesh_base::update_mesh_neighbour`, `update_neighbour_subdomain` and `update_meshid_neighbour`, which every construction of the cells, adaptation and load balancing goes through.
+The store is emptied by `clear()`, called first in `Mesh_base::update_mesh_neighbour`, `update_neighbour_subdomain` and `update_meshid_neighbour`, which every construction of the cells, adaptation and load balancing goes through.
 
 | Operation on the mesh | Effect on the tables |
 | --- | --- |
@@ -196,7 +196,7 @@ The type of the key carries the type of the set function (each lambda has its ow
 `key.produce(mesh, emit)` decodes the parameters, calls `SetFn{}(mesh, params...)` and passes the set to `family.record(mesh, set, emit, params...)`.
 `for_each_entry(mesh, key, kernel)` builds the visitor once, `family.visitor(params...)`, and calls it on each row: `visit(row, pool, kernel)`.
 
-The set function and the stencil function of a stencil table are default-constructed at each use, which is why they must be empty: `Table` and `StencilFnFamily` refuse a capture with a `static_assert`.
+The set function and the stencil function of a stencil table are default-constructed at each use, which is why they must be empty and default-constructible: `Table` and `StencilFnFamily` refuse a capture, and a capture-default such as `[&]` (which makes a lambda not default-constructible even when it captures nothing), with a `static_assert`.
 A capture would also hide from the key what the set depends on.
 
 ### Parameters
@@ -209,7 +209,7 @@ A capture would also hide from the key what the set depends on.
 | `std::array<I, N>`, `I` an integer | `N` | the same array |
 | `xt::xtensor_fixed<I, xt::xshape<N>>` (`DirectionVector<N>` among them) | `N` | the same array |
 
-A slot is one `std::size_t`, so any integer fits.
+A slot is one `std::size_t`: an integer type wider than `std::size_t`, such as `__int128`, fails a `static_assert`.
 `detail::table_parameter` evaluates an xtensor expression such as `-dir` with `xt::eval` before keeping it: the key of `t(level, -dir)` is the key of `t(level, DirectionVector<dim>(-dir))`.
 Any other type fails a `static_assert`.
 
@@ -268,7 +268,7 @@ A `Stencil` is handled as a `LevelStencil` with zero shifts (`detail::as_level_s
 | a `Stencil` or a `LevelStencil` value | `StencilFamily<N, dim, skip>` | the shifts and the offsets |
 | a lambda without captures, from the parameters to a stencil | `StencilFnFamily<StencilFn, skip>` | nothing: the parameters name the table |
 
-A stencil function runs when the table is recorded.
+A stencil function returns a `Stencil`, a `LevelStencil` or a type derived from one of them, and runs when the table is recorded.
 When it returns a `LevelStencil`, `visitor` runs it again at each call, for the shifts; when it returns a `Stencil`, the shifts are zero and it does not run.
 
 ### Rows
@@ -359,17 +359,21 @@ The storage of a vector field and the proxy of one of its cells; what the proxy 
 ```
 
 A named proxy would alias the cell where the same code on a scalar field copies the value.
-Every member of `CellProxy` is `&&`-qualified, and the concept `detail::cell` accepts a proxy only as an rvalue, so that no operation accepts a named proxy:
+Every member of `CellProxy` is `&&`-qualified, and every operation takes its operands by value.
+A temporary `u[c]` is passed without a copy, by guaranteed copy elision, while a named proxy, even through `std::move`, needs the copy constructor of `CellProxy`, which is deleted; `CellProxy` has no move constructor either.
+So no operation accepts a named proxy:
 
 | Code | Result |
 | --- | --- |
 | `u[c] = v[a] - v[b];` | the components of `c`, written one by one |
 | `u[c][0]` | a reference to the component 0 |
 | `CellValue<double, n> w = v[a];` | a copy of the values |
-| `auto p = v[a]; p[0]; p + w; w = p;` | does not compile |
+| `cell_value_t<decltype(v)> w = v[a];` | the same copy, a number for a scalar field |
+| `auto p = v[a]; p[0]; p + w; w = p; w = std::move(p);` | does not compile |
 
 `operator[]` is the public, `const&&`-qualified access to a component.
-Inside the operators, a parameter is an lvalue even when it was bound to a temporary, so they read the components through the private `at(c)`, by way of `detail::CellAccess`.
+Inside the operators, the parameter holding a proxy is an lvalue, so they read the components through the private `at(c)`, by way of `detail::CellAccess`.
+Taking the operands by value also copies a number operand once: `v[c] /= v[c][0]` divides every component by the first one as it was before the call.
 
 ### Arithmetic
 
@@ -385,8 +389,8 @@ The concept `detail::cell_operands<A, B>` keeps an operator only when one operan
 
 | Situation | Behavior |
 | --- | --- |
-| a set function or a stencil function with captures | `static_assert` |
-| a parameter that is not an integer, an enumeration or an array of integers | `static_assert` |
+| a set function or a stencil function with captures, or written with a capture-default (`[&]`, `[=]`) | `static_assert` |
+| a parameter that is not an integer, an enumeration or an array of integers, or wider than `std::size_t` | `static_assert` |
 | a stencil whose dimension is not the dimension of the mesh | `static_assert` |
 | a stencil cell outside the reference mesh, or on a level it does not have | `std::out_of_range` naming the cell; no entry with `MissingCells::skip` |
 | a cell of a children table outside the reference mesh | `std::out_of_range` |
@@ -394,6 +398,7 @@ The concept `detail::cell_operands<A, B>` keeps an operator only when one operan
 | a named `CellProxy` used by an operation | does not compile |
 
 An exception thrown while a table is recorded leaves the store without that table: the next call records it again.
+With tables, no kernel has run when the exception comes out; without tables, the kernel has already run on the rows emitted before the cell that throws.
 
 (reference-entry-tables-tests)=
 
@@ -405,7 +410,7 @@ An exception thrown while a table is recorded leaves the store without that tabl
 | `tests/test_stencil_table.cpp` | the families: the cells of `for_each_stencil` in 1D, 2D and 3D, periodic or not; `LevelStencil`; `MissingCells::skip` and the exceptions; parameters; a family written in the test; cell references |
 | `tests/entry_table_test_utils.hpp` | what the tests share: `WithEntryTables`, `fill_all`, `same_bits`, `with_adapted_field` |
 
-Each comparison runs with and without tables; run a test binary with `SAMURAI_ENTRY_TABLES=0` to check the path without tables alone.
+Each test of the families runs with and without tables, through `WithEntryTables`, which overrides `SAMURAI_ENTRY_TABLES`; the tests that count recordings run with tables only.
 A change to a family is checked by comparing what the table gives with what the operation it replaces gives, bit for bit, on an adapted mesh.
 
 (reference-entry-tables-limits)=
@@ -420,5 +425,5 @@ These limits follow from the design described above; each is a starting point fo
 - **Stale tables after an in-place change.** A change to the mesh through a non-const accessor does not empty the store. The copies of the neighbour meshes that an MPI rank keeps have their own stores, emptied when a copy is replaced, not when it is changed in place.
 - **Recording cost.** A table is recorded once per key and per mesh, and twice when two threads ask for it at the same time. The path without tables keeps the whole pool during the traversal, as large as the pool of the table.
 - **Stencil functions returning a `LevelStencil`** run at each call, for the shifts of the visitor.
-- **Named cells.** A generic function that takes a cell of a vector field as a named parameter cannot read it: it takes a `CellValue`, or forwards the parameter, `std::forward<X>(x)[c]`.
+- **Named cells.** A generic function cannot take a cell of a vector field as a parameter, since a named proxy is refused: it takes a copy, `cell_value_t<Field>`, and writes through the field and a `CellRef`.
 - **Comparisons and functions of cells.** `<`, `std::abs` and the like apply to one component at a time.

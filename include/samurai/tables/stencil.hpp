@@ -396,8 +396,9 @@ namespace samurai
     template <class StencilFn, bool skip>
     struct StencilFnFamily
     {
-        static_assert(std::is_empty_v<StencilFn>,
-                      "the stencil function of a table must not capture anything: pass what it depends on as parameters");
+        static_assert(std::is_empty_v<StencilFn> && std::is_default_constructible_v<StencilFn>,
+                      "the stencil function of a table must not capture anything, and be written with [] (no capture-default): pass "
+                      "what it depends on as parameters");
 
         template <class... Params>
         using stencil_type = std::remove_cvref_t<std::invoke_result_t<StencilFn, const Params&...>>;
@@ -409,9 +410,10 @@ namespace samurai
         using row_type = detail::StencilRow<shape<Params...>::size, shape<Params...>::dimension>;
 
         // A Stencil is on one level: the shifts are known without computing it.
+        // A LevelStencil, or a type derived from it, has its shifts computed.
         template <class... Params>
         static constexpr bool
-            one_level = !std::is_same_v<stencil_type<Params...>, LevelStencil<shape<Params...>::size, shape<Params...>::dimension>>;
+            one_level = !std::is_base_of_v<LevelStencil<shape<Params...>::size, shape<Params...>::dimension>, stencil_type<Params...>>;
 
         template <class Mesh, class Set, class Emit, class... Params>
         void record(const Mesh& mesh, Set& set, Emit& emit, const Params&... params) const

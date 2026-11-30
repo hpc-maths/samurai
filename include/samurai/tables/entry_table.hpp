@@ -337,11 +337,13 @@ namespace samurai
 
             mutable std::shared_mutex m_mutex;
 
-            // One address per key type, without RTTI. Shared libraries built
-            // with hidden visibility may each have their own: they then record
-            // their own tables, never read the tables of another.
+            // One address per key type, without RTTI. The variable is writable
+            // so that no linker folds the tags of two key types into one
+            // address, as identical read-only data may be. Shared libraries
+            // built with hidden visibility may each have their own: they then
+            // record their own tables, never read the tables of another.
             template <class Key>
-            static constexpr char table_type_tag{};
+            inline static char table_type_tag = 0; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
             // The tables of the keys of each type, by type.
             mutable std::unordered_map<const void*, std::any> m_tables;

@@ -76,6 +76,8 @@ namespace samurai
             requires std::is_integral_v<P> || std::is_enum_v<P>
         struct parameter<P>
         {
+            static_assert(sizeof(P) <= sizeof(std::size_t), "a parameter of an entry table fits in a std::size_t");
+
             static constexpr bool supported    = true;
             static constexpr std::size_t slots = 1;
 
@@ -94,6 +96,8 @@ namespace samurai
         template <class Array, class I, std::size_t N>
         struct integer_array_parameter
         {
+            static_assert(sizeof(I) <= sizeof(std::size_t), "a parameter of an entry table fits in a std::size_t");
+
             static constexpr bool supported    = true;
             static constexpr std::size_t slots = N;
 
@@ -137,12 +141,18 @@ namespace samurai
             {
                 return p;
             }
-            else
+            else if constexpr (xt::is_xexpression<P>::value)
             {
                 auto evaluated = xt::eval(p);
                 static_assert(parameter<decltype(evaluated)>::supported,
                               "a parameter of an entry table is an integer, an enumeration or a fixed-size array of integers");
                 return evaluated;
+            }
+            else
+            {
+                static_assert(parameter<P>::supported,
+                              "a parameter of an entry table is an integer, an enumeration or a fixed-size array of integers");
+                return p;
             }
         }
 
@@ -259,7 +269,9 @@ namespace samurai
     template <class SetFn, class Family>
     class Table
     {
-        static_assert(std::is_empty_v<SetFn>, "the set function of a table must not capture anything: pass what it depends on as parameters");
+        static_assert(std::is_empty_v<SetFn> && std::is_default_constructible_v<SetFn>,
+                      "the set function of a table must not capture anything, and be written with [] (no capture-default): pass what it "
+                      "depends on as parameters");
 
       public:
 

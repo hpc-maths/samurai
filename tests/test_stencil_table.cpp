@@ -13,16 +13,19 @@
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+// First on purpose: the header users include compiles on its own.
+#include <samurai/tables.hpp>
 
 #include <samurai/algorithm/update.hpp>
 #include <samurai/bc.hpp>
 #include <samurai/field.hpp>
 #include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
-#include <samurai/tables.hpp>
 
 #include "entry_table_test_utils.hpp"
 
@@ -58,6 +61,20 @@ namespace samurai
 
         using direction_t = DirectionVector<2>;
 
+        // The stencils the tests lay: the cell alone, the cell and its next
+        // cell along x, the cell and a cell far outside the mesh.
+        const Stencil<1, 2> cell_alone{
+            {0, 0}
+        };
+        const Stencil<2, 2> cell_and_next_x{
+            {0, 0},
+            {1, 0}
+        };
+        const Stencil<2, 2> cell_and_far_x{
+            {0,    0},
+            {1000, 0}
+        };
+
         // A row of consecutive cells, from the storage index `first`.
         struct Rows1
         {
@@ -72,8 +89,8 @@ namespace samurai
                 using mesh_id_t   = typename std::decay_t<decltype(mesh)>::mesh_id_t;
                 const auto& cells = mesh[mesh_id_t::cells][level];
                 return intersection(cells, translate(cells, -dir));
-        },
-            Stencil<2, 2>{{0, 0}, {1, 0}});
+            },
+            cell_and_next_x);
 
         // How many times the set function below was called.
         std::size_t n_set_builds = 0;
@@ -84,8 +101,8 @@ namespace samurai
                 using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
                 ++n_set_builds;
                 return intersection(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::cells][level]);
-        },
-            Stencil<1, 2>{{0, 0}});
+            },
+            cell_alone);
     }
 
     // A stencil table gives the cells for_each_stencil gives, in the same
@@ -244,8 +261,8 @@ namespace samurai
                         using mesh_t      = std::decay_t<decltype(m)>;
                         const auto& cells = m[mesh_t::mesh_id_t::cells][level];
                         return typename mesh_t::lca_type(intersection(cells, translate(cells, -dir)));
-                },
-                    Stencil<2, 2>{{0, 0}, {1, 0}});
+                    },
+                    cell_and_next_x);
                 std::size_t n_seen = 0;
                 for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
                 {
@@ -469,8 +486,30 @@ namespace samurai
                 v[c] += v[a] * v[a];
                 for (std::size_t n = 0; n < 3; ++n)
                 {
-                    EXPECT_EQ(v[c][n], 2. + v[a][n] * v[a][n]);
+                    EXPECT_DOUBLE_EQ(v[c][n], 2. + v[a][n] * v[a][n]); // FMA may round the reference once
                 }
+
+                // a number taken from the destination is read once: (2, 4, 6) / 2
+                v[c] = CellValue<double, 3>{
+                    {2., 4., 6.}
+                };
+                v[c] /= v[c][0];
+                EXPECT_EQ(v[c][0], 1.);
+                EXPECT_EQ(v[c][1], 2.);
+                EXPECT_EQ(v[c][2], 3.);
+
+                // std::move does not let a named proxy through either
+                static_assert(!requires(proxy_t& p, proxy_t&& q) { std::move(q) = std::move(p); });
+                static_assert(!requires(proxy_t& p) { std::move(p) * 2.; });
+                static_assert(!requires(proxy_t& p) { CellValue<double, 3>(std::move(p)); });
+
+                // cell_value_t: a copy of a cell, of a scalar or a vector field
+                const cell_value_t<decltype(v)> kept_v = v[a];
+                const cell_value_t<decltype(u)> kept_u = u[a];
+                static_assert(std::is_same_v<std::remove_cv_t<decltype(kept_v)>, CellValue<double, 3>>);
+                static_assert(std::is_same_v<std::remove_cv_t<decltype(kept_u)>, double>);
+                EXPECT_EQ(kept_v[0], v[a][0]);
+                EXPECT_EQ(kept_u, u[a]);
 
                 // narrow integers are promoted, as on a scalar field
                 auto v8 = make_vector_field<std::uint8_t, 2>("v8", u.mesh(), std::uint8_t{200});
@@ -508,41 +547,46 @@ namespace samurai
     // The same kernel text works on scalar and vector fields.
     TEST(stencil_table, same_kernel_on_scalar_and_vector_fields)
     {
-        with_adapted_mesh(
-            [](auto& u)
-            {
-                const auto& mesh = u.mesh();
-                auto v           = make_vector_field<double, 2>("v", mesh);
-                for (std::size_t k = 0; k < u.array().size(); ++k)
+        for (const bool tables : {true, false}) // with and without tables
+        {
+            const WithEntryTables with(tables);
+            SCOPED_TRACE(tables ? "with tables" : "without tables");
+            with_adapted_mesh(
+                [](auto& u)
                 {
-                    u.data()[k]         = std::cos(0.1 * static_cast<double>(k));
-                    v.data()[2 * k]     = u.data()[k];
-                    v.data()[2 * k + 1] = 2 * u.data()[k];
-                }
-                auto du             = make_scalar_field<double>("du", mesh, 0.);
-                auto dv             = make_vector_field<double, 2>("dv", mesh, 0.);
-                std::size_t n_calls = 0;
-                auto difference     = [&](auto& d, const auto& f)
-                {
-                    return [&](const auto& s)
+                    const auto& mesh = u.mesh();
+                    auto v           = make_vector_field<double, 2>("v", mesh);
+                    for (std::size_t k = 0; k < u.array().size(); ++k)
                     {
-                        d[s[0]] = f[s[1]] - f[s[0]];
-                        ++n_calls;
+                        u.data()[k]         = std::cos(0.1 * static_cast<double>(k));
+                        v.data()[2 * k]     = u.data()[k];
+                        v.data()[2 * k + 1] = 2 * u.data()[k];
+                    }
+                    auto du             = make_scalar_field<double>("du", mesh, 0.);
+                    auto dv             = make_vector_field<double, 2>("dv", mesh, 0.);
+                    std::size_t n_calls = 0;
+                    auto difference     = [&](auto& d, const auto& f)
+                    {
+                        return [&](const auto& s)
+                        {
+                            d[s[0]] = f[s[1]] - f[s[0]];
+                            ++n_calls;
+                        };
                     };
-                };
-                for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
-                {
-                    for_each_entry(mesh, cells_with_neighbour(level, direction_t{1, 0}), difference(du, u));
-                    for_each_entry(mesh, cells_with_neighbour(level, direction_t{1, 0}), difference(dv, v));
-                }
-                bool same = true;
-                for (std::size_t k = 0; k < u.array().size(); ++k)
-                {
-                    same = same && dv.data()[2 * k] == du.data()[k] && dv.data()[2 * k + 1] == 2 * du.data()[k];
-                }
-                EXPECT_TRUE(same);
-                EXPECT_GT(n_calls, 0u);
-            });
+                    for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+                    {
+                        for_each_entry(mesh, cells_with_neighbour(level, direction_t{1, 0}), difference(du, u));
+                        for_each_entry(mesh, cells_with_neighbour(level, direction_t{1, 0}), difference(dv, v));
+                    }
+                    bool same = true;
+                    for (std::size_t k = 0; k < u.array().size(); ++k)
+                    {
+                        same = same && dv.data()[2 * k] == du.data()[k] && dv.data()[2 * k + 1] == 2 * du.data()[k];
+                    }
+                    EXPECT_TRUE(same);
+                    EXPECT_GT(n_calls, 0u);
+                });
+        }
     }
 
     namespace
@@ -606,127 +650,128 @@ namespace samurai
     // leaves out the cells whose stencil is not complete.
     TEST(stencil_table, level_stencil_and_missing_cells)
     {
-        with_adapted_mesh(
-            [](auto& u)
-            {
-                const auto& mesh = u.mesh();
-                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                LevelStencil<2, 2> stencil{
-                    {0, -1},
-                    {}
-                };
-                stencil.offsets.fill(0);
-                auto cells_and_parents = stencil_table(
-                    [](const auto& m, std::size_t level)
-                    {
-                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                        return self(m[m_id_t::cells][level]);
-                    },
-                    stencil,
-                    MissingCells::skip);
-                std::size_t n_checked = 0;
-                for (std::size_t level = mesh.min_level() + 1; level <= mesh.max_level(); ++level)
+        for (const bool tables : {true, false}) // with and without tables
+        {
+            const WithEntryTables with(tables);
+            SCOPED_TRACE(tables ? "with tables" : "without tables");
+            with_adapted_mesh(
+                [](auto& u)
                 {
-                    std::size_t n_with_parent = 0;
-                    for_each_cell(mesh[mesh_id_t::cells][level],
-                                  [&](const auto& cell)
-                                  {
-                                      xt::xtensor_fixed<int, xt::xshape<2>> parent{cell.indices[0] >> 1, cell.indices[1] >> 1};
-                                      n_with_parent += find(mesh[mesh_id_t::reference][level - 1], parent) >= 0 ? std::size_t{1}
-                                                                                                                : std::size_t{0};
-                                  });
-                    std::size_t n_entries = 0;
-                    for_each_entry(
-                        mesh,
-                        cells_and_parents(level),
-                        [&](const auto& s)
+                    const auto& mesh = u.mesh();
+                    using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    LevelStencil<2, 2> stencil{
+                        {0, -1},
+                        {}
+                    };
+                    stencil.offsets.fill(0);
+                    auto cells_and_parents = stencil_table(
+                        [](const auto& m, std::size_t level)
                         {
-                            const auto x = static_cast<int>(s.coords[0]);
-                            const auto y = static_cast<int>(s.coords[1]);
-                            EXPECT_EQ(s[0].index, memory_offset(mesh, {level, x, xt::xtensor_fixed<int, xt::xshape<1>>{y}}));
-                            EXPECT_EQ(s[1].index, memory_offset(mesh, {level - 1, x >> 1, xt::xtensor_fixed<int, xt::xshape<1>>{y >> 1}}));
-                            ++n_entries;
-                        });
-                    EXPECT_EQ(n_entries, n_with_parent) << "level " << level;
-                    n_checked += n_entries;
-                }
-                EXPECT_GT(n_checked, 0u);
-
-                // a finer stencil: the first two children of each cell along x
-                LevelStencil<3, 2> children_along_x{
-                    {0, 1, 1},
-                    {}
-                };
-                children_along_x.offsets.fill(0);
-                children_along_x.offsets(2, 0) = 1;
-                auto cells_and_children        = stencil_table(
-                    [](const auto& m, std::size_t level)
+                            using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                            return self(m[m_id_t::cells][level]);
+                        },
+                        stencil,
+                        MissingCells::skip);
+                    std::size_t n_checked = 0;
+                    for (std::size_t level = mesh.min_level() + 1; level <= mesh.max_level(); ++level)
                     {
-                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                        return self(m[m_id_t::reference][level]);
-                    },
-                    children_along_x,
-                    MissingCells::skip);
-                std::size_t n_with_children = 0;
-                for (std::size_t level = mesh.min_level(); level < mesh.max_level(); ++level)
-                {
-                    std::size_t expected = 0;
-                    for_each_cell(mesh[mesh_id_t::reference][level],
-                                  [&](const auto& cell)
-                                  {
-                                      xt::xtensor_fixed<int, xt::xshape<2>> first{2 * cell.indices[0], 2 * cell.indices[1]};
-                                      xt::xtensor_fixed<int, xt::xshape<2>> second{2 * cell.indices[0] + 1, 2 * cell.indices[1]};
-                                      const auto& fine = mesh[mesh_id_t::reference][level + 1];
-                                      expected += find(fine, first) >= 0 && find(fine, second) >= 0 ? std::size_t{1} : std::size_t{0};
-                                  });
-                    std::size_t n_entries = 0;
+                        std::size_t n_with_parent = 0;
+                        for_each_cell(mesh[mesh_id_t::cells][level],
+                                      [&](const auto& cell)
+                                      {
+                                          xt::xtensor_fixed<int, xt::xshape<2>> parent{cell.indices[0] >> 1, cell.indices[1] >> 1};
+                                          n_with_parent += find(mesh[mesh_id_t::reference][level - 1], parent) >= 0 ? std::size_t{1}
+                                                                                                                    : std::size_t{0};
+                                      });
+                        std::size_t n_entries = 0;
+                        for_each_entry(mesh,
+                                       cells_and_parents(level),
+                                       [&](const auto& s)
+                                       {
+                                           const auto x = static_cast<int>(s.coords[0]);
+                                           const auto y = static_cast<int>(s.coords[1]);
+                                           EXPECT_EQ(s[0].index, memory_offset(mesh, {level, x, xt::xtensor_fixed<int, xt::xshape<1>>{y}}));
+                                           EXPECT_EQ(s[1].index,
+                                                     memory_offset(mesh, {level - 1, x >> 1, xt::xtensor_fixed<int, xt::xshape<1>>{y >> 1}}));
+                                           ++n_entries;
+                                       });
+                        EXPECT_EQ(n_entries, n_with_parent) << "level " << level;
+                        n_checked += n_entries;
+                    }
+                    EXPECT_GT(n_checked, 0u);
+
+                    // a finer stencil: the first two children of each cell along x
+                    LevelStencil<3, 2> children_along_x{
+                        {0, 1, 1},
+                        {}
+                    };
+                    children_along_x.offsets.fill(0);
+                    children_along_x.offsets(2, 0) = 1;
+                    auto cells_and_children        = stencil_table(
+                        [](const auto& m, std::size_t level)
+                        {
+                            using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                            return self(m[m_id_t::reference][level]);
+                        },
+                        children_along_x,
+                        MissingCells::skip);
+                    std::size_t n_with_children = 0;
+                    for (std::size_t level = mesh.min_level(); level < mesh.max_level(); ++level)
+                    {
+                        std::size_t expected = 0;
+                        for_each_cell(mesh[mesh_id_t::reference][level],
+                                      [&](const auto& cell)
+                                      {
+                                          xt::xtensor_fixed<int, xt::xshape<2>> first{2 * cell.indices[0], 2 * cell.indices[1]};
+                                          xt::xtensor_fixed<int, xt::xshape<2>> second{2 * cell.indices[0] + 1, 2 * cell.indices[1]};
+                                          const auto& fine = mesh[mesh_id_t::reference][level + 1];
+                                          expected += find(fine, first) >= 0 && find(fine, second) >= 0 ? std::size_t{1} : std::size_t{0};
+                                      });
+                        std::size_t n_entries = 0;
+                        for_each_entry(mesh,
+                                       cells_and_children(level),
+                                       [&](const auto& s)
+                                       {
+                                           const auto x = static_cast<int>(s.coords[0]);
+                                           const xt::xtensor_fixed<int, xt::xshape<1>> y{static_cast<int>(2 * s.coords[1])};
+                                           EXPECT_EQ(s[1].index, memory_offset(mesh, {level + 1, 2 * x, y}));
+                                           EXPECT_EQ(s[2].index, memory_offset(mesh, {level + 1, 2 * x + 1, y}));
+                                           ++n_entries;
+                                       });
+                        EXPECT_EQ(n_entries, expected) << "level " << level;
+                        n_with_children += n_entries;
+                    }
+                    EXPECT_GT(n_with_children, 0u);
+
+                    // a stencil cell far outside the mesh: no entry at all
+                    auto too_far = stencil_table(
+                        [](const auto& m, std::size_t level)
+                        {
+                            using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                            return self(m[m_id_t::cells][level]);
+                        },
+                        cell_and_far_x,
+                        MissingCells::skip);
+                    std::size_t n_far = 0;
                     for_each_entry(mesh,
-                                   cells_and_children(level),
-                                   [&](const auto& s)
+                                   too_far(mesh.max_level()),
+                                   [&](const auto&)
                                    {
-                                       const auto x = static_cast<int>(s.coords[0]);
-                                       const xt::xtensor_fixed<int, xt::xshape<1>> y{static_cast<int>(2 * s.coords[1])};
-                                       EXPECT_EQ(s[1].index, memory_offset(mesh, {level + 1, 2 * x, y}));
-                                       EXPECT_EQ(s[2].index, memory_offset(mesh, {level + 1, 2 * x + 1, y}));
-                                       ++n_entries;
+                                       ++n_far;
                                    });
-                    EXPECT_EQ(n_entries, expected) << "level " << level;
-                    n_with_children += n_entries;
-                }
-                EXPECT_GT(n_with_children, 0u);
+                    EXPECT_EQ(n_far, 0u);
 
-                // a stencil cell far outside the mesh: no entry at all
-                auto too_far = stencil_table(
-                    [](const auto& m, std::size_t level)
-                    {
-                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                        return self(m[m_id_t::cells][level]);
-                },
-                    Stencil<2, 2>{{0, 0}, {1000, 0}},
-                    MissingCells::skip);
-                std::size_t n_far = 0;
-                for_each_entry(mesh,
-                               too_far(mesh.max_level()),
-                               [&](const auto&)
-                               {
-                                   ++n_far;
-                               });
-                EXPECT_EQ(n_far, 0u);
-
-                // without MissingCells::skip, the table refuses such a cell
-                auto too_far_refused = stencil_table(
-                    [](const auto& m, std::size_t level)
-                    {
-                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                        return self(m[m_id_t::cells][level]);
-                },
-                    Stencil<2, 2>{{0, 0}, {1000, 0}});
-                for (const bool tables : {true, false})
-                {
-                    const WithEntryTables with(tables);
+                    // without MissingCells::skip, the table refuses such a cell
+                    auto too_far_refused = stencil_table(
+                        [](const auto& m, std::size_t level)
+                        {
+                            using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                            return self(m[m_id_t::cells][level]);
+                        },
+                        cell_and_far_x);
                     EXPECT_THROW(for_each_entry(mesh, too_far_refused(mesh.max_level()), [](const auto&) {}), std::out_of_range);
-                }
-            });
+                });
+        }
     }
 
     // With a stencil function, the parameters alone name the table, and the
@@ -762,162 +807,250 @@ namespace samurai
     // A family written outside the library plugs into table and for_each_entry.
     TEST(stencil_table, user_defined_family)
     {
-        with_adapted_mesh(
-            [](auto& u)
-            {
-                const auto& mesh = u.mesh();
-                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                auto cells       = table(
-                    [](const auto& m, std::size_t level)
-                    {
-                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                        return self(m[m_id_t::cells][level]);
-                    },
-                    CellFamily{});
-                for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+        for (const bool tables : {true, false}) // with and without tables
+        {
+            const WithEntryTables with(tables);
+            SCOPED_TRACE(tables ? "with tables" : "without tables");
+            with_adapted_mesh(
+                [](auto& u)
                 {
-                    std::vector<std::size_t> expected;
-                    for_each_cell(mesh[mesh_id_t::cells][level],
-                                  [&](const auto& cell)
-                                  {
-                                      expected.push_back(static_cast<std::size_t>(cell.index));
-                                  });
-                    std::vector<std::size_t> seen;
-                    for_each_entry(mesh,
-                                   cells(level),
-                                   [&](CellRef c)
-                                   {
-                                       seen.push_back(c.index);
-                                   });
-                    EXPECT_EQ(seen, expected) << "level " << level;
-                }
-            });
+                    const auto& mesh = u.mesh();
+                    using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    auto cells       = table(
+                        [](const auto& m, std::size_t level)
+                        {
+                            using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                            return self(m[m_id_t::cells][level]);
+                        },
+                        CellFamily{});
+                    for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+                    {
+                        std::vector<std::size_t> expected;
+                        if (mesh[mesh_id_t::cells][level].nb_cells() > 0) // for_each_cell does not take an empty level
+                        {
+                            for_each_cell(mesh[mesh_id_t::cells][level],
+                                          [&](const auto& cell)
+                                          {
+                                              expected.push_back(static_cast<std::size_t>(cell.index));
+                                          });
+                        }
+                        std::vector<std::size_t> seen;
+                        for_each_entry(mesh,
+                                       cells(level),
+                                       [&](CellRef c)
+                                       {
+                                           seen.push_back(c.index);
+                                       });
+                        EXPECT_EQ(seen, expected) << "level " << level;
+                    }
+                });
+        }
     }
 
     // A table without parameters, of a family without state.
     TEST(stencil_table, table_without_parameters)
     {
-        with_adapted_mesh(
-            [](auto& u)
-            {
-                const auto& mesh = u.mesh();
-                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                auto finest      = table(
-                    [](const auto& m)
-                    {
-                        using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                        return self(m[m_id_t::cells][m.max_level()]);
-                    },
-                    CellFamily{});
-                std::size_t n_seen = 0;
-                for_each_entry(mesh,
-                               finest(),
-                               [&](CellRef)
-                               {
-                                   ++n_seen;
-                               });
-                EXPECT_EQ(n_seen, mesh[mesh_id_t::cells][mesh.max_level()].nb_cells());
-            });
+        for (const bool tables : {true, false}) // with and without tables
+        {
+            const WithEntryTables with(tables);
+            SCOPED_TRACE(tables ? "with tables" : "without tables");
+            with_adapted_mesh(
+                [](auto& u)
+                {
+                    const auto& mesh = u.mesh();
+                    using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    auto finest      = table(
+                        [](const auto& m)
+                        {
+                            using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                            return self(m[m_id_t::cells][m.max_level()]);
+                        },
+                        CellFamily{});
+                    std::size_t n_seen = 0;
+                    for_each_entry(mesh,
+                                   finest(),
+                                   [&](CellRef)
+                                   {
+                                       ++n_seen;
+                                   });
+                    EXPECT_EQ(n_seen, mesh[mesh_id_t::cells][mesh.max_level()].nb_cells());
+                });
+        }
     }
 
     // A stencil cell across a gap of the reference row gets its own storage
     // index, and s.coords follows the cells across the gap.
     TEST(stencil_table, stencil_across_a_gap_of_the_reference)
     {
-        CellList<1> cl;
-        cl[6][{}].add_interval({0, 8});
-        cl[3][{}].add_interval({1, 7});
-        cl[6][{}].add_interval({56, 64});
-        auto mesh       = mra::make_mesh(cl, mesh_config<1>().min_level(3).max_level(6).disable_args_parse());
-        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
-        std::map<std::ptrdiff_t, std::size_t> storage;
-        for_each_interval(mesh[mesh_id_t::reference],
-                          [&](std::size_t level, const auto& i, const auto&)
-                          {
-                              for (auto x = i.start; level == 6 && x < i.end; ++x)
+        for (const bool tables : {true, false}) // with and without tables
+        {
+            const WithEntryTables with(tables);
+            SCOPED_TRACE(tables ? "with tables" : "without tables");
+            CellList<1> cl;
+            cl[6][{}].add_interval({0, 8});
+            cl[3][{}].add_interval({1, 7});
+            cl[6][{}].add_interval({56, 64});
+            auto mesh       = mra::make_mesh(cl, mesh_config<1>().min_level(3).max_level(6).disable_args_parse());
+            using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+            std::map<std::ptrdiff_t, std::size_t> storage;
+            for_each_interval(mesh[mesh_id_t::reference],
+                              [&](std::size_t level, const auto& i, const auto&)
                               {
-                                  storage[x] = static_cast<std::size_t>(i.index + x);
-                              }
-                          });
-        auto across = stencil_table(
-            [](const auto& m, std::size_t level)
-            {
-                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                return intersection(m[m_id_t::reference][level], translate(m[m_id_t::reference][level], DirectionVector<1>{-45}));
-            },
-            Stencil<2, 1>{{0}, {45}});
-        auto all = stencil_table(
-            [](const auto& m, std::size_t level)
-            {
-                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                return self(m[m_id_t::reference][level]);
-            },
-            Stencil<1, 1>{{0}});
-        std::size_t n_across = 0;
-        for_each_entry(mesh,
-                       across(std::size_t{6}),
-                       [&](const auto& s)
-                       {
-                           EXPECT_EQ(s[0].index, storage.at(s.coords[0]));
-                           EXPECT_EQ(s[1].index, storage.at(s.coords[0] + 45));
-                           ++n_across;
-                       });
-        EXPECT_GT(n_across, 0u);
-        std::size_t n_all = 0;
-        for_each_entry(mesh,
-                       all(std::size_t{6}),
-                       [&](const auto& s)
-                       {
-                           EXPECT_EQ(s[0].index, storage.at(s.coords[0])) << "x = " << s.coords[0];
-                           ++n_all;
-                       });
-        EXPECT_EQ(n_all, storage.size());
+                                  for (auto x = i.start; level == 6 && x < i.end; ++x)
+                                  {
+                                      storage[x] = static_cast<std::size_t>(i.index + x);
+                                  }
+                              });
+            auto across = stencil_table(
+                [](const auto& m, std::size_t level)
+                {
+                    using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                    return intersection(m[m_id_t::reference][level], translate(m[m_id_t::reference][level], DirectionVector<1>{-45}));
+                },
+                Stencil<2, 1>{{0}, {45}});
+            auto all = stencil_table(
+                [](const auto& m, std::size_t level)
+                {
+                    using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                    return self(m[m_id_t::reference][level]);
+                },
+                Stencil<1, 1>{{0}});
+            std::size_t n_across = 0;
+            for_each_entry(mesh,
+                           across(std::size_t{6}),
+                           [&](const auto& s)
+                           {
+                               EXPECT_EQ(s[0].index, storage.at(s.coords[0]));
+                               EXPECT_EQ(s[1].index, storage.at(s.coords[0] + 45));
+                               ++n_across;
+                           });
+            EXPECT_GT(n_across, 0u);
+            std::size_t n_all = 0;
+            for_each_entry(mesh,
+                           all(std::size_t{6}),
+                           [&](const auto& s)
+                           {
+                               EXPECT_EQ(s[0].index, storage.at(s.coords[0])) << "x = " << s.coords[0];
+                               ++n_all;
+                           });
+            EXPECT_EQ(n_all, storage.size());
+        }
     }
 
     // A level stencil below level 0 skips its cells, or is refused without
     // MissingCells::skip.
     TEST(stencil_table, levels_out_of_the_reference_mesh)
     {
-        CellList<1> cl;
-        cl[0][{}].add_interval({0, 1});
-        auto mesh       = mra::make_mesh(cl, mesh_config<1>().min_level(0).max_level(3).disable_args_parse());
-        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
-        ASSERT_GT(mesh[mesh_id_t::reference][0].nb_cells(), 0u);
-        LevelStencil<2, 1> cell_and_parent{
-            {0, -1},
-            {}
-        };
-        cell_and_parent.offsets.fill(0);
-        auto parents = stencil_table(
-            [](const auto& m, std::size_t level)
-            {
-                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                return self(m[m_id_t::reference][level]);
-            },
-            cell_and_parent,
-            MissingCells::skip);
-        std::size_t n_level_0 = 0;
-        for_each_entry(mesh,
-                       parents(std::size_t{0}),
-                       [&](const auto&)
-                       {
-                           ++n_level_0;
-                       });
-        EXPECT_EQ(n_level_0, 0u);
-        auto parents_refused = stencil_table(
-            [](const auto& m, std::size_t level)
-            {
-                using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
-                return self(m[m_id_t::reference][level]);
-            },
-            cell_and_parent);
-        EXPECT_THROW(for_each_entry(mesh, parents_refused(std::size_t{0}), [](const auto&) {}), std::out_of_range);
+        for (const bool tables : {true, false}) // with and without tables
+        {
+            const WithEntryTables with(tables);
+            SCOPED_TRACE(tables ? "with tables" : "without tables");
+            CellList<1> cl;
+            cl[0][{}].add_interval({0, 1});
+            auto mesh       = mra::make_mesh(cl, mesh_config<1>().min_level(0).max_level(3).disable_args_parse());
+            using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+            ASSERT_GT(mesh[mesh_id_t::reference][0].nb_cells(), 0u);
+            LevelStencil<2, 1> cell_and_parent{
+                {0, -1},
+                {}
+            };
+            cell_and_parent.offsets.fill(0);
+            auto parents = stencil_table(
+                [](const auto& m, std::size_t level)
+                {
+                    using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                    return self(m[m_id_t::reference][level]);
+                },
+                cell_and_parent,
+                MissingCells::skip);
+            std::size_t n_level_0 = 0;
+            for_each_entry(mesh,
+                           parents(std::size_t{0}),
+                           [&](const auto&)
+                           {
+                               ++n_level_0;
+                           });
+            EXPECT_EQ(n_level_0, 0u);
+            auto parents_refused = stencil_table(
+                [](const auto& m, std::size_t level)
+                {
+                    using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                    return self(m[m_id_t::reference][level]);
+                },
+                cell_and_parent);
+            EXPECT_THROW(for_each_entry(mesh, parents_refused(std::size_t{0}), [](const auto&) {}), std::out_of_range);
+        }
     }
 
     namespace
     {
         // How many times the set function of integer_parameters was called.
         std::size_t n_shifted_builds = 0;
+    }
+
+    namespace
+    {
+        // A stencil type of a user, derived from LevelStencil: the cell and its parent.
+        struct CellAndParent : LevelStencil<2, 2>
+        {
+            CellAndParent()
+                : LevelStencil<2, 2>{
+                      {0, -1},
+                      {}
+            }
+            {
+                offsets.fill(0);
+            }
+        };
+    }
+
+    // A stencil function returning a type derived from LevelStencil gives the
+    // cells of the same stencil given as a value.
+    TEST(stencil_table, stencil_function_returning_a_derived_level_stencil)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const auto& mesh = u.mesh();
+                auto set_fn      = [](const auto& m, std::size_t level)
+                {
+                    using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                    return self(m[m_id_t::cells][level]);
+                };
+                auto by_value    = stencil_table(set_fn, CellAndParent{}, MissingCells::skip);
+                auto by_function = stencil_table(
+                    set_fn,
+                    [](std::size_t)
+                    {
+                        return CellAndParent{};
+                    },
+                    MissingCells::skip);
+                std::size_t n_seen = 0;
+                for (const bool tables : {true, false})
+                {
+                    const WithEntryTables with(tables);
+                    for (std::size_t level = mesh.min_level() + 1; level <= mesh.max_level(); ++level)
+                    {
+                        std::vector<std::size_t> expected;
+                        std::vector<std::size_t> seen;
+                        for_each_entry(mesh,
+                                       by_value(level),
+                                       [&](const auto& s)
+                                       {
+                                           expected.push_back(s[1].index);
+                                       });
+                        for_each_entry(mesh,
+                                       by_function(level),
+                                       [&](const auto& s)
+                                       {
+                                           seen.push_back(s[1].index);
+                                       });
+                        EXPECT_EQ(seen, expected) << "level " << level << ", tables " << tables;
+                        n_seen += seen.size();
+                    }
+                }
+                EXPECT_GT(n_seen, 0u);
+            });
     }
 
     // The parameters of a table are integers, enumerations or fixed-size
@@ -947,8 +1080,8 @@ namespace samurai
                         shift[0] += extra[0];
                         shift[1] += extra[1];
                         return intersection(m[m_id_t::cells][l], translate(m[m_id_t::cells][l], shift));
-                },
-                    Stencil<1, 2>{{0, 0}});
+                    },
+                    cell_alone);
                 auto count = [&](const auto& key)
                 {
                     std::size_t n = 0;

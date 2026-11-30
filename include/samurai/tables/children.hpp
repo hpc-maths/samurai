@@ -18,14 +18,21 @@
 // The children family of entry tables: each cell of a set with its children
 // in the reference mesh, one level down or, when it has none there, up to
 // max_depth levels down. The cells of the set are cells of the reference
-// mesh: the table throws std::out_of_range otherwise.
+// mesh: the table throws std::out_of_range otherwise. A cell may have no
+// children at all: e.children is then empty.
 //
-//     auto covered = samurai::children_table([](const auto& mesh, std::size_t level) { return /* set */; });
+//     auto covered = samurai::children_table(
+//         [](const auto& mesh, std::size_t level)
+//         {
+//             using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+//             return intersection(mesh[mesh_id_t::reference][level],
+//                                 self(mesh[mesh_id_t::cells][level + 1]).on(level)); // the covered cells
+//         });
 //     samurai::for_each_entry(mesh, covered(level), [&](const auto& e)
 //     {
 //         double sum = 0;
 //         for (auto child : e.children) { sum += u[child]; }
-//         u[e.cell] = sum / e.children.size();
+//         u[e.cell] = sum / static_cast<double>(e.children.size());
 //     });
 namespace samurai
 {

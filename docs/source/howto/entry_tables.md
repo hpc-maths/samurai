@@ -58,8 +58,8 @@ They take part in `+`, `-`, `*` and `/`, with another cell or with a number, com
 An assignment, or a compound assignment such as `+=`, writes each component, and a number assigned to a cell goes to each of its components.
 So a kernel written with these operations works on scalar and vector fields alike.
 
-`field[s[k]]` refers to the values in the field, and is only usable in the expression where it appears: with `auto v = field[s[k]];`, no operation accepts `v` for a vector field.
-To keep a copy, give its type, `samurai::CellValue<double, n_comp> v = field[s[k]];`.
+`field[s[k]]` refers to the values in the field, and is only usable in the expression where it appears: with `auto v = field[s[k]];`, no operation accepts `v` for a vector field, not even through `std::move(v)`.
+To keep a copy, give its type: `samurai::cell_value_t<decltype(field)> v = field[s[k]];` is a number for a scalar field and a `samurai::CellValue` of `n_comp` numbers for a vector field, so the same kernel works on both.
 To start a sum, use `samurai::zero_value(field)`: a number for a scalar field, `n_comp` numbers for a vector field.
 Comparisons and functions such as `std::abs` take one component at a time: `field[s[k]][c]`.
 
@@ -193,6 +193,7 @@ SAMURAI_ENTRY_TABLES=0 ./my_program
 ```
 
 The kernel and the results are the same; only the time changes.
+The one exception is a table that throws, for an incomplete stencil or a cell outside the reference mesh: with tables, no kernel has run when the exception comes out, while without tables the kernel has already run on the cells before the one that throws.
 This is the way to compare both paths, or to save the memory of the tables.
 In a program, `samurai::entry_tables_enabled() = false;` does the same for the calls that follow: the tables already recorded stay in their mesh until it rebuilds its cells.
 Set it before any thread calls `for_each_entry`.
