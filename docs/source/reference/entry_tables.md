@@ -44,12 +44,13 @@ The mesh includes only the engine (`mesh.hpp` holds an `EntryTableStore`), so a 
 ### One traversal, two destinations
 
 Every call goes through `detail::for_each_table_entry(mesh, key, kernel)`.
-The set expression is traversed in one place only, `key.produce(mesh, emit)`, and `emit` decides what becomes of the entries:
+The set expression is built and traversed below one call only, `key.produce(mesh, emit)`, and `emit` decides what becomes of the entries.
+For a table, `produce` decodes the parameters, builds the set with the set function and passes it to the `record` of the family, which traverses it and emits the rows; a key written by hand has its own `produce`.
 
 ```{diagram}
 :svg: figures/entry_tables_flow.svg
 
-The two paths of a call. With tables (blue), the first call records the table through `produce` and an `EntryRecorder`, the next ones loop over its entries. Without tables (green), `produce` hands each entry to the kernel through an `EntryForwarder`. Both paths run the same traversal (red).
+The two paths of a call. With tables (blue), the first call records the table through `produce` and an `EntryRecorder`, the next ones loop over its entries. Without tables (green), `produce` hands each entry to the kernel through an `EntryForwarder`. Both paths run the same `produce` (red), whose `record` is the one of the family: only the children family opens pool ranges.
 ```
 
 The kernel is the same in both paths: only where the entries come from changes.
