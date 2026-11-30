@@ -15,8 +15,8 @@
 
 #include "../cell_ref.hpp"
 #include "../stencil.hpp"
-#include "../table.hpp"
 #include "row_lookup.hpp"
+#include "table.hpp"
 
 // The stencil family of entry tables: a stencil laid on each cell of a set.
 //

@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 300" aria-label="Stencil rows: an interval of the set becomes rows while each stencil cell stays in one interval of the reference mesh; across a gap the row is cut, and cells whose stencil cell is missing get no entry with MissingCells::skip">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.warn{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1}
+.slot{fill:var(--sm-paper);stroke:var(--sm-fig-line);stroke-width:1}
+.full{fill:var(--sm-rank-1);stroke:var(--sm-ink);stroke-width:1}
+.gap{fill:none;stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:1.5}
+.dash{fill:none;stroke:var(--sm-ink-3);stroke-width:1;stroke-dasharray:4 3}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-red)"/></marker>
+</defs>
+<text x="15" y="20" font-size="12" text-anchor="start" class="sm-fig-label" font-weight="600">stencil {0}, {+3} with MissingCells::skip: s[1] = x + 3</text>
+<text x="110" y="62" font-size="12" text-anchor="end" class="sm-fig-label">reference</text>
+<rect x="120" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="137.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">0</text>
+<rect x="160" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="177.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">1</text>
+<rect x="200" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="217.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">2</text>
+<rect x="240" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="257.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">3</text>
+<rect x="280" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="297.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">4</text>
+<rect x="320" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="337.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">5</text>
+<rect x="360" y="44" width="34" height="26" rx="2" class="gap"/>
+<text x="377.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code muted">6</text>
+<rect x="400" y="44" width="34" height="26" rx="2" class="gap"/>
+<text x="417.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code muted">7</text>
+<rect x="440" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="457.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">8</text>
+<rect x="480" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="497.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">9</text>
+<rect x="520" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="537.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">10</text>
+<rect x="560" y="44" width="34" height="26" rx="2" class="soft"/>
+<text x="577.0" y="61" font-size="11" text-anchor="middle" class="sm-fig-code">11</text>
+<text x="397" y="38" font-size="11" text-anchor="middle" class="sm-fig-label muted">gap</text>
+<text x="110" y="124" font-size="12" text-anchor="end" class="sm-fig-label">set</text>
+<rect x="120" y="106" width="34" height="26" rx="2" class="full"/>
+<text x="137.0" y="123" font-size="11" text-anchor="middle" class="sm-fig-code">0</text>
+<rect x="160" y="106" width="34" height="26" rx="2" class="full"/>
+<text x="177.0" y="123" font-size="11" text-anchor="middle" class="sm-fig-code">1</text>
+<rect x="200" y="106" width="34" height="26" rx="2" class="full"/>
+<text x="217.0" y="123" font-size="11" text-anchor="middle" class="sm-fig-code">2</text>
+<rect x="240" y="106" width="34" height="26" rx="2" class="full"/>
+<text x="257.0" y="123" font-size="11" text-anchor="middle" class="sm-fig-code">3</text>
+<rect x="280" y="106" width="34" height="26" rx="2" class="full"/>
+<text x="297.0" y="123" font-size="11" text-anchor="middle" class="sm-fig-code">4</text>
+<rect x="320" y="106" width="34" height="26" rx="2" class="full"/>
+<text x="337.0" y="123" font-size="11" text-anchor="middle" class="sm-fig-code">5</text>
+<path d="M137.0,106 C137.0,90 257.0,90 257.0,72" class="dash" marker-end="url(#a)"/>
+<path d="M337.0,106 C337.0,90 457.0,90 457.0,72" class="dash" marker-end="url(#a)"/>
+<path d="M120,152 H234 M120,146 v12 M234,146 v12" class="lr"/>
+<path d="M320,152 H354 M320,146 v12 M354,146 v12" class="lr"/>
+<path d="M251.0,146 l12,12 M263.0,146 l-12,12" class="lr"/>
+<path d="M291.0,146 l12,12 M303.0,146 l-12,12" class="lr"/>
+<text x="120" y="178" font-size="11" text-anchor="start" class="sm-fig-code red">row 1: x = 0..2</text>
+<text x="120" y="194" font-size="11" text-anchor="start" class="sm-fig-label muted">s[1] in [0, 6)</text>
+<text x="236" y="178" font-size="11" text-anchor="start" class="sm-fig-code red">x = 3, 4</text>
+<text x="236" y="194" font-size="11" text-anchor="start" class="sm-fig-label muted">s[1] missing: no entry</text>
+<text x="400" y="178" font-size="11" text-anchor="start" class="sm-fig-code red">row 2: x = 5</text>
+<text x="400" y="194" font-size="11" text-anchor="start" class="sm-fig-label muted">s[1] in [8, 12)</text>
+<text x="15" y="230" font-size="12" text-anchor="start" class="sm-fig-label">index of s[k] for the cell x of a row:</text>
+<text x="15" y="250" font-size="11" text-anchor="start" class="sm-fig-code">at[k] + shifted_position(x, shift[k]) - shifted_position(first[0], shift[k])</text>
+<text x="15" y="274" font-size="11" text-anchor="start" class="sm-fig-label muted">valid while s[k] stays in one interval of the reference row: record_stencil_rows cuts the row otherwise.</text>
+<text x="15" y="290" font-size="11" text-anchor="start" class="sm-fig-label muted">Without MissingCells::skip, the cell x = 3 throws std::out_of_range.</text>
+</svg>

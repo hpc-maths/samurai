@@ -18,12 +18,12 @@
 #include "cell_array.hpp"
 #include "cell_list.hpp"
 #include "domain_builder.hpp"
-#include "entry_table.hpp"
 #include "mesh_config.hpp"
 #include "petsc/cell_ownership.hpp"
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
 #include "subset/node.hpp"
+#include "tables/entry_table.hpp"
 #include "timers.hpp"
 
 #ifdef SAMURAI_WITH_MPI
@@ -194,7 +194,7 @@ namespace samurai
 
         void swap(Mesh_base& mesh) noexcept;
 
-        // The entry tables recorded on this mesh (see entry_table.hpp). They
+        // The entry tables recorded on this mesh (see tables/entry_table.hpp). They
         // are emptied each time the meshes of the neighbours are updated, which
         // every construction of the cells ends with (see finalize_mesh).
         const detail::EntryTableStore& entry_tables() const;

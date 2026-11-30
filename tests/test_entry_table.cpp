@@ -19,10 +19,10 @@
 
 #include <samurai/algorithm/update.hpp>
 #include <samurai/bc.hpp>
-#include <samurai/entry_table.hpp>
 #include <samurai/field.hpp>
 #include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
+#include <samurai/tables/entry_table.hpp>
 
 #include "entry_table_test_utils.hpp"
 

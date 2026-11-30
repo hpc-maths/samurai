@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 300" aria-label="The layers of the entry tables: families on generic tables on the engine; the mesh holds the store; kernels use cell references">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.warn{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1}
+.slot{fill:var(--sm-paper);stroke:var(--sm-fig-line);stroke-width:1}
+.full{fill:var(--sm-rank-1);stroke:var(--sm-ink);stroke-width:1}
+.gap{fill:none;stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:1.5}
+.dash{fill:none;stroke:var(--sm-ink-3);stroke-width:1;stroke-dasharray:4 3}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-red)"/></marker>
+</defs>
+<text x="20" y="22" font-size="11" text-anchor="start" class="sm-fig-code muted">samurai/tables.hpp</text>
+<rect x="14" y="30" width="452" height="156" rx="6" class="dash"/>
+<rect x="30" y="42" width="200" height="52" rx="4" class="box"/>
+<text x="130.0" y="64.0" font-size="11" text-anchor="middle" class="sm-fig-code">tables/stencil.hpp</text>
+<text x="130.0" y="80.0" font-size="12" text-anchor="middle" class="sm-fig-label">stencil_table, LevelStencil</text>
+<rect x="250" y="42" width="200" height="52" rx="4" class="box"/>
+<text x="350.0" y="64.0" font-size="11" text-anchor="middle" class="sm-fig-code">tables/children.hpp</text>
+<text x="350.0" y="80.0" font-size="12" text-anchor="middle" class="sm-fig-label">children_table, CellRange</text>
+<rect x="30" y="120" width="420" height="52" rx="4" class="box"/>
+<text x="240.0" y="142.0" font-size="11" text-anchor="middle" class="sm-fig-code">tables/table.hpp</text>
+<text x="240.0" y="158.0" font-size="12" text-anchor="middle" class="sm-fig-label">Table, table_key, parameters, for_each_entry, family contract</text>
+<path d="M130,94 V118" class="ln" marker-end="url(#a)"/>
+<path d="M350,94 V118" class="ln" marker-end="url(#a)"/>
+<rect x="30" y="220" width="420" height="56" rx="4" class="box"/>
+<text x="240.0" y="244.0" font-size="11" text-anchor="middle" class="sm-fig-code">tables/entry_table.hpp</text>
+<text x="240.0" y="260.0" font-size="12" text-anchor="middle" class="sm-fig-label">detail: EntryTableStore, keys, record and forward paths</text>
+<path d="M240,172 V218" class="ln" marker-end="url(#a)"/>
+<rect x="500" y="220" width="160" height="56" rx="4" class="soft"/>
+<text x="580.0" y="244.0" font-size="11" text-anchor="middle" class="sm-fig-code">mesh.hpp</text>
+<text x="580.0" y="260.0" font-size="12" text-anchor="middle" class="sm-fig-label">Mesh_base holds a store</text>
+<path d="M500,248 H452" class="ln" marker-end="url(#a)"/>
+<rect x="500" y="42" width="160" height="52" rx="4" class="soft"/>
+<text x="580.0" y="64.0" font-size="11" text-anchor="middle" class="sm-fig-code">cell_ref.hpp</text>
+<text x="580.0" y="80.0" font-size="12" text-anchor="middle" class="sm-fig-label">CellRef, CellProxy</text>
+<path d="M500,68 H468" class="ln" marker-end="url(#a)"/>
+<rect x="500" y="120" width="160" height="52" rx="4" class="soft"/>
+<text x="580.0" y="142.0" font-size="11" text-anchor="middle" class="sm-fig-code">field/*.hpp</text>
+<text x="580.0" y="158.0" font-size="12" text-anchor="middle" class="sm-fig-label">field[CellRef]</text>
+<path d="M580,120 V96" class="ln" marker-end="url(#a)"/>
+<text x="476" y="22" font-size="11" text-anchor="start" class="sm-fig-label muted">an arrow: includes</text>
+</svg>

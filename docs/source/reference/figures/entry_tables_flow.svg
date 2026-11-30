@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 470" aria-label="for_each_table_entry: one traversal, produce, feeding either the table of the mesh or the kernel directly">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.warn{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1}
+.slot{fill:var(--sm-paper);stroke:var(--sm-fig-line);stroke-width:1}
+.full{fill:var(--sm-rank-1);stroke:var(--sm-ink);stroke-width:1}
+.gap{fill:none;stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:1.5}
+.dash{fill:none;stroke:var(--sm-ink-3);stroke-width:1;stroke-dasharray:4 3}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-red)"/></marker>
+</defs>
+<rect x="190" y="10" width="300" height="40" rx="4" class="box"/>
+<text x="340.0" y="34.0" font-size="11" text-anchor="middle" class="sm-fig-code">for_each_table_entry(mesh, key, kernel)</text>
+<path d="M340,50 V66" class="ln" marker-end="url(#a)"/>
+<rect x="200" y="68" width="280" height="40" rx="20" class="soft"/>
+<text x="340.0" y="92.0" font-size="12" text-anchor="middle" class="sm-fig-label">tables enabled and mesh has a store?</text>
+<path d="M200,88 H95 V118" class="ln" marker-end="url(#a)"/>
+<text x="150" y="82" font-size="12" text-anchor="middle" class="sm-fig-label" font-weight="600">yes</text>
+<rect x="15" y="120" width="160" height="48" rx="4" class="cache"/>
+<text x="95.0" y="140.0" font-size="11" text-anchor="middle" class="sm-fig-code">store.get(key, mesh)</text>
+<text x="95.0" y="156.0" font-size="12" text-anchor="middle" class="sm-fig-label">shared lock, find</text>
+<path d="M95,168 V196" class="ln" marker-end="url(#a)"/>
+<text x="103" y="186" font-size="11" text-anchor="start" class="sm-fig-label muted">absent</text>
+<rect x="15" y="198" width="160" height="64" rx="4" class="cache"/>
+<text x="95.0" y="218.0" font-size="11" text-anchor="middle" class="sm-fig-code">record_entries</text>
+<text x="95.0" y="234.0" font-size="12" text-anchor="middle" class="sm-fig-label">emit = EntryRecorder</text>
+<text x="95.0" y="250.0" font-size="12" text-anchor="middle" class="sm-fig-label">outside the lock</text>
+<path d="M175,222 H245" class="ln" marker-end="url(#a)"/>
+<path d="M245,244 H177" class="lr" marker-end="url(#r)"/>
+<text x="210" y="258" font-size="11" text-anchor="middle" class="sm-fig-label red">rows</text>
+<path d="M95,262 V292" class="ln" marker-end="url(#a)"/>
+<rect x="15" y="294" width="160" height="48" rx="4" class="cache"/>
+<text x="95.0" y="314.0" font-size="11" text-anchor="middle" class="sm-fig-code">try_emplace</text>
+<text x="95.0" y="330.0" font-size="12" text-anchor="middle" class="sm-fig-label">first one kept wins</text>
+<path d="M15,144 H5 V362 H13" class="ln"/>
+<path d="M5,362 H13" class="ln" marker-end="url(#a)"/>
+<text x="9" y="300" font-size="12" text-anchor="start" class="sm-fig-label"></text>
+<text x="22" y="350" font-size="11" text-anchor="start" class="sm-fig-label muted">found</text>
+<path d="M95,342 V364" class="ln" marker-end="url(#a)"/>
+<rect x="15" y="366" width="160" height="48" rx="4" class="cache"/>
+<text x="95.0" y="386.0" font-size="11" text-anchor="middle" class="sm-fig-code">for (entry : entries)</text>
+<text x="95.0" y="402.0" font-size="12" text-anchor="middle" class="sm-fig-label">no set traversal</text>
+<path d="M95,414 V440 H218" class="ln" marker-end="url(#a)"/>
+<rect x="247" y="128" width="186" height="232" rx="6" class="shared"/>
+<text x="340.0" y="176.0" font-size="11" text-anchor="middle" class="sm-fig-code red">key.produce(mesh, emit)</text>
+<text x="340.0" y="192.0" font-size="12" text-anchor="middle" class="sm-fig-label">the only set traversal</text>
+<text x="340.0" y="208.0" font-size="12" text-anchor="middle" class="sm-fig-label"></text>
+<text x="340.0" y="224.0" font-size="11" text-anchor="middle" class="sm-fig-code">SetFn{}(mesh, p...)</text>
+<text x="340.0" y="240.0" font-size="11" text-anchor="middle" class="sm-fig-code">family.record(</text>
+<text x="340.0" y="256.0" font-size="11" text-anchor="middle" class="sm-fig-code">  mesh, set, emit, p...)</text>
+<text x="340.0" y="272.0" font-size="12" text-anchor="middle" class="sm-fig-label"></text>
+<text x="340.0" y="288.0" font-size="11" text-anchor="middle" class="sm-fig-code">emit(row)</text>
+<text x="340.0" y="304.0" font-size="11" text-anchor="middle" class="sm-fig-code">emit.new_range()</text>
+<text x="340.0" y="320.0" font-size="11" text-anchor="middle" class="sm-fig-code">emit.add(range, index)</text>
+<path d="M480,88 H585 V118" class="ln" marker-end="url(#a)"/>
+<text x="530" y="82" font-size="12" text-anchor="middle" class="sm-fig-label" font-weight="600">no</text>
+<rect x="505" y="120" width="160" height="48" rx="4" class="stream"/>
+<text x="585.0" y="140.0" font-size="12" text-anchor="middle" class="sm-fig-label">local pool</text>
+<text x="585.0" y="156.0" font-size="12" text-anchor="middle" class="sm-fig-label">kept for the traversal</text>
+<path d="M585,168 V196" class="ln" marker-end="url(#a)"/>
+<rect x="505" y="198" width="160" height="64" rx="4" class="stream"/>
+<text x="585.0" y="218.0" font-size="11" text-anchor="middle" class="sm-fig-code">produce(mesh, fwd)</text>
+<text x="585.0" y="234.0" font-size="12" text-anchor="middle" class="sm-fig-label">emit = EntryForwarder</text>
+<text x="585.0" y="250.0" font-size="12" text-anchor="middle" class="sm-fig-label">nothing kept</text>
+<path d="M505,222 H435" class="ln" marker-end="url(#a)"/>
+<path d="M435,244 H503" class="lr" marker-end="url(#r)"/>
+<text x="470" y="258" font-size="11" text-anchor="middle" class="sm-fig-label red">each row</text>
+<path d="M585,262 V440 H462" class="ln" marker-end="url(#a)"/>
+<rect x="220" y="418" width="240" height="46" rx="4" class="box"/>
+<text x="340.0" y="437.0" font-size="11" text-anchor="middle" class="sm-fig-code">call_kernel(kernel, entry, pool)</text>
+<text x="340.0" y="453.0" font-size="12" text-anchor="middle" class="sm-fig-label">with or without the pool</text>
+</svg>

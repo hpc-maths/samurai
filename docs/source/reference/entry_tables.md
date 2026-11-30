@@ -27,9 +27,15 @@ A layer only knows the layers below it.
 | Layer | Header | Namespace | Role |
 | --- | --- | --- | --- |
 | Cell references | `samurai/cell_ref.hpp` | `samurai` | `CellRef`, `CellValue`, `CellProxy`: what a kernel reads and writes through `field[cell]` |
-| Engine | `samurai/entry_table.hpp` | `samurai::detail` (and `PoolRange`, `cells_of`, `entry_tables_enabled` in `samurai`) | the store of a mesh, the keys, the recording and the two paths of a call |
-| Generic tables | `samurai/table.hpp` | `samurai` | `Table`: a set function and a family; `for_each_entry`; the family contract |
+| Engine | `samurai/tables/entry_table.hpp` | `samurai::detail` (and `PoolRange`, `cells_of`, `entry_tables_enabled` in `samurai`) | the store of a mesh, the keys, the recording and the two paths of a call |
+| Generic tables | `samurai/tables/table.hpp` | `samurai` | `Table`: a set function and a family; `for_each_entry`; the family contract |
 | Families | `samurai/tables/stencil.hpp`, `samurai/tables/children.hpp` | `samurai` | what an entry holds and how the kernel sees it |
+
+```{diagram}
+:svg: figures/entry_tables_layers.svg
+
+The headers of the entry tables; an arrow goes from a header to a header it includes. The mesh depends on the engine only, the families on the generic tables.
+```
 
 `samurai/tables.hpp` includes the generic tables and both families: it is the header users include.
 `samurai/tables/row_lookup.hpp` holds `detail::RowLookup`, the lookup in one row of a level cell array that both families use.
@@ -40,17 +46,10 @@ The mesh includes only the engine (`mesh.hpp` holds an `EntryTableStore`), so a 
 Every call goes through `detail::for_each_table_entry(mesh, key, kernel)`.
 The set expression is traversed in one place only, `key.produce(mesh, emit)`, and `emit` decides what becomes of the entries:
 
-```text
-for_each_table_entry(mesh, key, kernel)
- |
- +-- tables enabled and the mesh has a store
- |     store.get(key, mesh)
- |       found ............................ EntryTable {entries, pool}
- |       absent: key.produce(mesh, EntryRecorder)   records, then keeps it
- |     for (entry : entries) call_kernel(kernel, entry, pool)
- |
- +-- otherwise
-       key.produce(mesh, EntryForwarder)     each emitted entry goes to the kernel
+```{diagram}
+:svg: figures/entry_tables_flow.svg
+
+The two paths of a call. With tables (blue), the first call records the table through `produce` and an `EntryRecorder`, the next ones loop over its entries. Without tables (green), `produce` hands each entry to the kernel through an `EntryForwarder`. Both paths run the same traversal (red).
 ```
 
 The kernel is the same in both paths: only where the entries come from changes.
@@ -104,6 +103,12 @@ It indexes the tables on two levels:
 1. the type of the key, by the address of `table_type_tag<Key>`, a `static constexpr char` member template: one address per key type, without RTTI;
 2. the value of the key, in an `std::unordered_map<Key, EntryTable<entry_type>, KeyBytesHash, KeyBytesEqual>` held in an `std::any`.
 
+```{diagram}
+:svg: figures/entry_tables_store.svg
+
+Left, the store of a mesh: one map per key type, then one table per key value. Right, the bytes of the key of a stencil table with two stencil cells in 2D and two parameters, a level and a direction.
+```
+
 `EntryTable<Entry>` is `{std::vector<Entry> entries; std::vector<std::size_t> pool;}`.
 `store.get(key, mesh)` returns a reference to the table of `key`, recorded the first time; the reference stays valid until `clear()`.
 
@@ -156,6 +161,12 @@ The two implementations share `detail::PoolWriter`, which holds `new_range` and 
 - `detail::EntryForwarder` calls the kernel at once.
 
 Its pool lives for the whole traversal, as the pool of a table does, so that a range opened before an `emit` stays valid until the end.
+
+```{diagram}
+:svg: figures/entry_tables_pool.svg
+
+A children table records three cells: each entry keeps a `PoolRange` into the pool. Below, the overlap that `emit.add()` asserts against.
+```
 
 An entry keeps positions in the pool, never pointers: the pool may be reallocated while it grows.
 `add` always appends at the end of the pool, so a family fills one range at a time: it opens a range, adds its indices, then opens the next.
@@ -287,7 +298,19 @@ A row is valid only when this formula holds for all its cells, that is when each
 4. Otherwise, it looks each cell up and starts a new row whenever a stencil cell changes interval, which happens across a gap of the reference mesh.
    A cell with a missing stencil cell gets no entry with `MissingCells::skip`; without it, the table throws.
 
+```{diagram}
+:svg: figures/entry_tables_stencil_rows.svg
+
+A stencil that reaches across a gap of the reference row. The cells whose stencil cell falls in the gap get no entry, and the cell after them starts a new row: its stencil cell is in another interval.
+```
+
 ### Visitor
+
+```{diagram}
+:svg: figures/entry_tables_level_shifts.svg
+
+The stencil cells of six consecutive cells of a row, for a shift of +1, 0 and -1.
+```
 
 `detail::StencilVisitor` gives the kernel a `StencilEntry<N, dim>` per cell, as a `const` reference:
 
@@ -327,6 +350,12 @@ The visitor gives the kernel a `ChildrenEntry{cell, children}`, `children` being
 The proxy assumes that the values of a cell are contiguous in the storage (array of structures), which the xtensor container provides and the Eigen container provides once it stores its rows in row-major order ([#835](https://github.com/hpc-maths/samurai/pull/835)).
 
 ### The proxy is a temporary
+
+```{diagram}
+:svg: figures/entry_tables_proxy.svg
+
+The storage of a vector field and the proxy of one of its cells; what the proxy accepts as a temporary, and what it refuses once named.
+```
 
 A named proxy would alias the cell where the same code on a scalar field copies the value.
 Every member of `CellProxy` is `&&`-qualified, and the concept `detail::cell` accepts a proxy only as an rvalue, so that no operation accepts a named proxy:

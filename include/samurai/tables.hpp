@@ -3,7 +3,7 @@
 
 #pragma once
 
-// Entry tables and the families of the library (see table.hpp).
-#include "table.hpp"
+// Entry tables and the families of the library (see tables/table.hpp).
 #include "tables/children.hpp"
 #include "tables/stencil.hpp"
+#include "tables/table.hpp"

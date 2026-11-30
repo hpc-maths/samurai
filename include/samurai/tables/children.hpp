@@ -12,8 +12,8 @@
 
 #include "../cell_ref.hpp"
 #include "../static_algorithm.hpp"
-#include "../table.hpp"
 #include "row_lookup.hpp"
+#include "table.hpp"
 
 // The children family of entry tables: each cell of a set with its children
 // in the reference mesh, one level down or, when it has none there, up to

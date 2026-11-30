@@ -9,9 +9,9 @@
 #include <type_traits>
 #include <utility>
 
-#include "algorithm.hpp"
+#include "../algorithm.hpp"
+#include "../stencil.hpp"
 #include "entry_table.hpp"
-#include "stencil.hpp"
 
 #include <xtensor/core/xeval.hpp>
 
