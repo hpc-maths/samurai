@@ -65,14 +65,14 @@ namespace samurai
     // set to 0 disables them; set_entry_tables_enabled changes it in a program.
     inline bool entry_tables_enabled() noexcept
     {
-        return detail::entry_tables_flag().load(std::memory_order_relaxed);
+        return detail::entry_tables_flag().load();
     }
 
     // With false, every for_each_entry traverses its set expression; the tables
     // already recorded stay in their mesh.
     inline void set_entry_tables_enabled(bool enabled) noexcept
     {
-        detail::entry_tables_flag().store(enabled, std::memory_order_relaxed);
+        detail::entry_tables_flag().store(enabled);
     }
 
     namespace detail
