@@ -109,6 +109,29 @@ namespace samurai
         EXPECT_EQ(nb_cells, 64u);
     }
 
+    // An empty level cell array has no cell: begin() == end(), and building
+    // end() must not step before the start of its empty vectors.
+    template <std::size_t dim>
+    void expect_no_cell_in_empty_lca()
+    {
+        const LevelCellArray<dim> lca(3);
+        EXPECT_TRUE(lca.begin() == lca.end());
+        std::size_t nb_cells = 0;
+        for_each_cell(lca,
+                      [&](const auto&)
+                      {
+                          nb_cells++;
+                      });
+        EXPECT_EQ(nb_cells, 0u);
+    }
+
+    TEST(set, for_each_cell_on_empty_level_cell_array)
+    {
+        expect_no_cell_in_empty_lca<1>();
+        expect_no_cell_in_empty_lca<2>();
+        expect_no_cell_in_empty_lca<3>();
+    }
+
     // Regression test for #605: the overload taking a direction must be callable without explicit template arguments.
     TEST(for_each_interior_interface, direction_without_template_arguments)
     {
