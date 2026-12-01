@@ -118,8 +118,10 @@ Each then records and reads its own tables and never reads the tables of another
 
 ### Lifetime of the tables
 
-The tables are a cache of the cells of the mesh.
-The store is emptied by `clear()`, called first in `Mesh_base::update_mesh_neighbour`, `update_neighbour_subdomain` and `update_meshid_neighbour`, which every construction of the cells, adaptation and load balancing goes through.
+The tables are a cache of the cells of the mesh, and they leave with the cells they were recorded from.
+A mesh is built with new cells and an empty store: `finalize_mesh`, where every constructor builds the cells, empties it first.
+Adaptation and load balancing build a new mesh and swap it with the old one, so the old tables leave with the old cells.
+An update of the neighbour meshes (`update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`) does not change the cells of the mesh and keeps its tables; it drops the tables of each neighbour copy it receives in place.
 
 | Operation on the mesh | Effect on the tables |
 | --- | --- |

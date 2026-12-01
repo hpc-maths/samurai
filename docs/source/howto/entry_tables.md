@@ -200,7 +200,7 @@ In a program, `samurai::set_entry_tables_enabled(false);` does the same for the 
 
 ## Know when a table is dropped
 
-A mesh empties its tables each time it rebuilds its cells or the meshes of its neighbours: after a mesh adaptation or a load balancing, the next call records the table again.
+The tables of a mesh leave with its cells: after a mesh adaptation or a load balancing, which give the mesh new cells, the next call records the table again.
 A copy of a mesh starts without tables, and a swap of two meshes swaps their tables.
 
 A table does not follow a change made to the mesh through its non-const accessors, such as `mesh.cfg()` or `mesh[mesh_id_t::cells]`.

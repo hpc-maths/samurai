@@ -394,9 +394,9 @@ namespace samurai
                               });
     }
 
-    // A mesh records its tables again after each of the three updates that
-    // rebuild what the storage indices refer to, and after clear_entry_tables().
-    TEST(entry_table, tables_dropped_by_the_mesh_updates)
+    // An update of the neighbour meshes keeps the tables of the mesh, whose
+    // cells it does not change; clear_entry_tables() drops them.
+    TEST(entry_table, tables_kept_by_the_neighbour_updates)
     {
         with_adapted_field<2>(false,
                               [](auto& u)
@@ -408,20 +408,14 @@ namespace samurai
                                   auto& traversals = counted_cells::traversals;
                                   traversals       = 0;
                                   seen(mesh, counted_cells{level});
-                                  seen(mesh, counted_cells{level});
-                                  EXPECT_EQ(traversals, 1u);
                                   mesh.update_mesh_neighbour();
-                                  seen(mesh, counted_cells{level});
-                                  EXPECT_EQ(traversals, 2u);
                                   mesh.update_neighbour_subdomain();
-                                  seen(mesh, counted_cells{level});
-                                  EXPECT_EQ(traversals, 3u);
                                   mesh.update_meshid_neighbour(mesh_id_t::cells);
                                   seen(mesh, counted_cells{level});
-                                  EXPECT_EQ(traversals, 4u);
+                                  EXPECT_EQ(traversals, 1u); // read back
                                   mesh.clear_entry_tables(); // what a user calls after an in-place change
                                   seen(mesh, counted_cells{level});
-                                  EXPECT_EQ(traversals, 5u);
+                                  EXPECT_EQ(traversals, 2u);
                               });
     }
 

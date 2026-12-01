@@ -194,9 +194,11 @@ namespace samurai
 
         void swap(Mesh_base& mesh) noexcept;
 
-        // The entry tables recorded on this mesh (see tables/entry_table.hpp). They
-        // are emptied each time the meshes of the neighbours are updated, which
-        // every construction of the cells ends with (see finalize_mesh).
+        // The entry tables recorded on this mesh (see tables/entry_table.hpp). A
+        // mesh is built with new cells and no table; adaptation and load
+        // balancing swap in a new mesh, whose tables follow it. An update of
+        // the neighbour meshes keeps the tables of this mesh, and drops those of
+        // the copies it receives.
         const detail::EntryTableStore& entry_tables() const;
 
         // Drops the entry tables of this mesh: call it after changing the mesh
@@ -465,6 +467,8 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::finalize_mesh(const coords_t& origin_point, double scaling_factor)
     {
+        // The cells are built here: no table recorded before may stay.
+        m_entry_tables.clear();
         construct_union();
         update_meshid_neighbour(mesh_id_t::cells);
         update_sub_mesh();
@@ -1162,7 +1166,6 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::update_mesh_neighbour()
     {
-        m_entry_tables.clear();
         ScopedTimer timer("update_mesh_neighbour");
 #ifdef SAMURAI_WITH_MPI
         // No neighbouring subdomain (e.g. single rank): nothing to exchange.
@@ -1210,7 +1213,6 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::update_neighbour_subdomain()
     {
-        m_entry_tables.clear();
 #ifdef SAMURAI_WITH_MPI
         // No neighbouring subdomain (e.g. single rank): nothing to exchange.
         if (m_mpi_neighbourhood.empty())
@@ -1251,7 +1253,6 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::update_meshid_neighbour([[maybe_unused]] const mesh_id_t& mesh_id)
     {
-        m_entry_tables.clear();
         ScopedTimer timer("update_meshid_neighbour");
 #ifdef SAMURAI_WITH_MPI
         // No neighbouring subdomain (e.g. single rank): nothing to exchange.
