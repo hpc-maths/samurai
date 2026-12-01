@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 330" aria-label="The store of a mesh indexes its tables by key type, then by the bytes of the key; a key holds its family and its parameters as 8-byte slots">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.warn{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1}
+.slot{fill:var(--sm-paper);stroke:var(--sm-fig-line);stroke-width:1}
+.full{fill:var(--sm-rank-1);stroke:var(--sm-ink);stroke-width:1}
+.gap{fill:none;stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:1.5}
+.dash{fill:none;stroke:var(--sm-ink-3);stroke-width:1;stroke-dasharray:4 3}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-red)"/></marker>
+</defs>
+<rect x="15" y="10" width="380" height="36" rx="4" class="soft"/>
+<text x="205.0" y="32.0" font-size="11" text-anchor="middle" class="sm-fig-code">Mesh_base::m_entry_tables : EntryTableStore</text>
+<rect x="15" y="56" width="380" height="262" rx="6" class="box"/>
+<text x="27" y="76" font-size="11" text-anchor="start" class="sm-fig-code">m_tables : unordered_map&lt;const void*, std::any&gt;</text>
+<text x="27" y="94" font-size="11" text-anchor="start" class="sm-fig-label muted">one entry per key type, at &amp;table_type_tag&lt;Key&gt;</text>
+<rect x="30" y="106" width="350" height="200" rx="6" class="soft"/>
+<text x="42" y="126" font-size="11" text-anchor="start" class="sm-fig-code">unordered_map&lt;Key, EntryTable&gt;</text>
+<text x="42" y="144" font-size="11" text-anchor="start" class="sm-fig-label muted">KeyBytesHash, KeyBytesEqual: on the bytes of the key</text>
+<text x="46" y="172" font-size="10" text-anchor="start" class="sm-fig-code">key (level 5, dir +x)</text>
+<rect x="190" y="156" width="176" height="62" rx="4" class="cache"/>
+<text x="200" y="174" font-size="11" text-anchor="start" class="sm-fig-code">EntryTable</text>
+<text x="200" y="192" font-size="10" text-anchor="start" class="sm-fig-code">entries : vector&lt;Row&gt;</text>
+<text x="200" y="208" font-size="10" text-anchor="start" class="sm-fig-code">pool : vector&lt;size_t&gt;</text>
+<path d="M176,168 H188" class="ln" marker-end="url(#a)"/>
+<text x="46" y="246" font-size="10" text-anchor="start" class="sm-fig-code">key (level 6, dir +x)</text>
+<rect x="190" y="230" width="176" height="62" rx="4" class="cache"/>
+<text x="200" y="248" font-size="11" text-anchor="start" class="sm-fig-code">EntryTable</text>
+<text x="200" y="266" font-size="10" text-anchor="start" class="sm-fig-code">entries : vector&lt;Row&gt;</text>
+<text x="200" y="282" font-size="10" text-anchor="start" class="sm-fig-code">pool : vector&lt;size_t&gt;</text>
+<path d="M176,242 H188" class="ln" marker-end="url(#a)"/>
+<text x="420" y="22" font-size="11" text-anchor="start" class="sm-fig-code">table_key&lt;SetFn, Family, Params...&gt;</text>
+<text x="420" y="40" font-size="11" text-anchor="start" class="sm-fig-label muted">its bytes name the table</text>
+<rect x="420" y="56" width="120" height="22" rx="2" class="slot"/>
+<text x="480" y="71" font-size="10" text-anchor="middle" class="sm-fig-code">shift 0</text>
+<rect x="420" y="82" width="120" height="22" rx="2" class="slot"/>
+<text x="480" y="97" font-size="10" text-anchor="middle" class="sm-fig-code">shift 1</text>
+<rect x="420" y="108" width="120" height="22" rx="2" class="slot"/>
+<text x="480" y="123" font-size="10" text-anchor="middle" class="sm-fig-code">off 0,x</text>
+<rect x="420" y="134" width="120" height="22" rx="2" class="slot"/>
+<text x="480" y="149" font-size="10" text-anchor="middle" class="sm-fig-code">off 0,y</text>
+<rect x="420" y="160" width="120" height="22" rx="2" class="slot"/>
+<text x="480" y="175" font-size="10" text-anchor="middle" class="sm-fig-code">off 1,x</text>
+<rect x="420" y="186" width="120" height="22" rx="2" class="slot"/>
+<text x="480" y="201" font-size="10" text-anchor="middle" class="sm-fig-code">off 1,y</text>
+<rect x="420" y="212" width="120" height="22" rx="2" class="full"/>
+<text x="480" y="227" font-size="10" text-anchor="middle" class="sm-fig-code">level</text>
+<rect x="420" y="238" width="120" height="22" rx="2" class="full"/>
+<text x="480" y="253" font-size="10" text-anchor="middle" class="sm-fig-code">dir x</text>
+<rect x="420" y="264" width="120" height="22" rx="2" class="full"/>
+<text x="480" y="279" font-size="10" text-anchor="middle" class="sm-fig-code">dir y</text>
+<path d="M548,58 h6 v152 h-6" class="ln"/>
+<text x="560" y="138" font-size="12" text-anchor="start" class="sm-fig-label">family</text>
+<text x="560" y="154" font-size="11" text-anchor="start" class="sm-fig-label muted">(empty: omitted)</text>
+<path d="M548,214 h6 v74 h-6" class="ln"/>
+<text x="560" y="248" font-size="12" text-anchor="start" class="sm-fig-label">parameters</text>
+<text x="560" y="264" font-size="11" text-anchor="start" class="sm-fig-label muted">one slot per integer</text>
+<text x="420" y="312" font-size="11" text-anchor="start" class="sm-fig-label muted">SetFn and the parameter types: in the type</text>
+</svg>

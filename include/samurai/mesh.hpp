@@ -23,6 +23,7 @@
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
 #include "subset/node.hpp"
+#include "tables/entry_table.hpp"
 #include "timers.hpp"
 
 #ifdef SAMURAI_WITH_MPI
@@ -193,6 +194,18 @@ namespace samurai
 
         void swap(Mesh_base& mesh) noexcept;
 
+        // The entry tables recorded on this mesh (see tables/entry_table.hpp). A
+        // mesh is built with new cells and no table; adaptation and load
+        // balancing swap in a new mesh, whose tables follow it. An update of
+        // the neighbour meshes keeps the tables of this mesh, and drops those of
+        // the copies it receives.
+        const detail::EntryTableStore& entry_tables() const;
+
+        // Drops the entry tables of this mesh: call it after changing the mesh
+        // in place through a non-const accessor, so that the next calls record
+        // them again from the new cells.
+        void clear_entry_tables() noexcept;
+
         template <typename... T, typename = std::enable_if_t<std::conjunction_v<std::is_convertible<T, value_t>...>, void>>
         const interval_t& get_interval(std::size_t level, const interval_t& interval, T... index) const;
         template <class E>
@@ -287,6 +300,8 @@ namespace samurai
         coords_t m_gravity_center;
 
         config_t m_config;
+
+        detail::EntryTableStore m_entry_tables;
 
 #ifdef SAMURAI_WITH_MPI
         friend class boost::serialization::access;
@@ -452,6 +467,8 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::finalize_mesh(const coords_t& origin_point, double scaling_factor)
     {
+        // The cells are built here: no table recorded before may stay.
+        m_entry_tables.clear();
         construct_union();
         update_meshid_neighbour(mesh_id_t::cells);
         update_sub_mesh();
@@ -967,6 +984,19 @@ namespace samurai
         swap(m_corners, mesh.m_corners);
         swap(m_gravity_center, mesh.m_gravity_center);
         swap(m_config, mesh.m_config);
+        m_entry_tables.swap(mesh.m_entry_tables);
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE const detail::EntryTableStore& Mesh_base<D, Config>::entry_tables() const
+    {
+        return m_entry_tables;
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::clear_entry_tables() noexcept
+    {
+        m_entry_tables.clear();
     }
 
     template <class D, class Config>
@@ -1164,6 +1194,7 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh);
+            neighbour.mesh.clear_entry_tables(); // the cells were received in place
         }
 
         mpi::wait_all(req.begin(), req.end());
@@ -1209,6 +1240,7 @@ namespace samurai
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh.m_subdomain);
             neighbour.mesh.m_domain = m_domain;
+            neighbour.mesh.clear_entry_tables(); // the subdomain was received in place
 #ifdef SAMURAI_WITH_PETSC
             neighbour.mesh.compute_gravity_center();
 #endif
@@ -1248,6 +1280,7 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh[mesh_id]);
+            neighbour.mesh.clear_entry_tables(); // the cells were received in place
         }
 
         mpi::wait_all(req.begin(), req.end());

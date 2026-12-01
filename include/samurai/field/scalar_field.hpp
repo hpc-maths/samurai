@@ -11,6 +11,7 @@
 #include "../field_expression.hpp"
 #include "../mesh_holder.hpp"
 #include "../numeric/gauss_legendre.hpp"
+#include "../tables/cell_ref.hpp"
 #include "access_base.hpp"
 #include "field_base.hpp"
 
@@ -65,6 +66,17 @@ namespace samurai
             SAMURAI_INLINE value_t& operator[](const cell_t& cell)
             {
                 return this->storage().data()[static_cast<size_type>(cell.index)];
+            }
+
+            // A cell of an entry table (see tables/cell_ref.hpp).
+            SAMURAI_INLINE const value_t& operator[](CellRef cell) const
+            {
+                return this->storage().data()[cell.index];
+            }
+
+            SAMURAI_INLINE value_t& operator[](CellRef cell)
+            {
+                return this->storage().data()[cell.index];
             }
         };
     } // namespace detail

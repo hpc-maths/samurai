@@ -8,6 +8,8 @@
 
 #include <xtensor/containers/xfixed.hpp>
 
+#include "samurai_config.hpp"
+
 namespace samurai
 {
     template <std::size_t Dim, class TInterval>
