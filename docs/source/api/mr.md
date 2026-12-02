@@ -8,15 +8,18 @@ For how to adapt a mesh in a time loop, see the {doc}`adaptation how-to <../howt
 
 ## Adaptation criterion
 
-`samurai::mra_config` stores three values, set with chained setters and read with the getters of the same name:
+`samurai::mra_config` stores four values, set with chained setters and read with the getters of the same name:
 
 | Setter | Default | Command-line option |
 | --- | --- | --- |
 | `epsilon(double)` | `1e-4` | `--mr-eps` |
 | `regularity(double)` | `1` | `--mr-reg` |
 | `relative_detail(bool)` | `false` | `--mr-rel-detail` |
+| `max_iterations(std::size_t)` | unbounded | none |
 
 Each call of the adaptation calls `parse_args()` on the configuration, so the command-line options replace the values set in the code.
+`max_iterations` has no command-line option, so that it cannot also limit the initial adaptation.
+The value 0 is rejected with `std::invalid_argument`.
 
 ```{doxygenclass} samurai::mra_config
 :members:
@@ -38,7 +41,7 @@ The adaptation calls it when the program runs with `--refine-boundary`.
 
 ## Run the adaptation
 
-A call to the `samurai::Adapt` object repeats the tagging and the mesh update up to `max_level - min_level` times, and stops as soon as the mesh no longer changes.
+A call to the `samurai::Adapt` object repeats the tagging and the mesh update up to `min(max_iterations, max_level - min_level)` times, and stops as soon as the mesh no longer changes.
 The fields passed after the configuration follow the new mesh without driving the adaptation.
 The overload that takes `eps` and `regularity` as numbers is deprecated.
 
