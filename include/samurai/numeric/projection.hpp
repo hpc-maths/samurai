@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <numeric>
@@ -89,11 +90,14 @@ namespace samurai
             static_assert(Dest::n_comp == Src::n_comp, "Source and destination fields must have the same number of components");
             for (std::size_t ii = 0; ii < n_cells; ++ii)
             {
-                std::array<std::size_t, n_rows> children = first_children;
-                for (auto& c : children)
-                {
-                    c += 2 * ii;
-                }
+                std::array<std::size_t, n_rows> children;
+                std::transform(first_children.begin(),
+                               first_children.end(),
+                               children.begin(),
+                               [ii](std::size_t c)
+                               {
+                                   return c + 2 * ii;
+                               });
                 project_cell<dim>(dest, CellRef{first_cell + ii}, src, children);
             }
         }
