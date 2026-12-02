@@ -146,10 +146,21 @@ namespace samurai
         mpi::communicator world;
         std::vector<std::vector<value_t>> to_send(mesh.mpi_neighbourhood().size());
 
+        // Both ranks of a pair decide the same: see exchange_subdomains_merged
+        const bool restricted = mesh.restricts_exchanges();
+        auto active           = [&](const auto& neighbour)
+        {
+            if (restricted)
+            {
+                return mesh.is_near(neighbour, level, mesh.neighbourhood_margin());
+            }
+            return !mesh[mesh_id_t::reference][level].empty() && !neighbour.mesh[mesh_id_t::reference][level].empty();
+        };
+
         std::size_t i_neigh = 0;
         for (auto& neighbour : mesh.mpi_neighbourhood())
         {
-            if (!mesh[mesh_id_t::reference][level].empty() && !neighbour.mesh[mesh_id_t::reference][level].empty())
+            if (active(neighbour))
             {
                 auto out_interface = intersection(mesh[mesh_id_t::reference][level],
                                                   neighbour.mesh[mesh_id_t::reference][level],
@@ -166,7 +177,7 @@ namespace samurai
 
         for (auto& neighbour : mesh.mpi_neighbourhood())
         {
-            if (!mesh[mesh_id_t::reference][level].empty() && !neighbour.mesh[mesh_id_t::reference][level].empty())
+            if (active(neighbour))
             {
                 std::vector<value_t> to_recv;
                 std::ptrdiff_t count = 0;
