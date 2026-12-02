@@ -73,7 +73,7 @@ void run_simulation(Field& u,
                     Field& unp1_max,
                     Scheme& scheme,
                     double cfl,
-                    auto& mra_config,
+                    auto mra_config,
                     const std::string& init_sol,
                     std::size_t nfiles,
                     const fs::path& path,
@@ -149,6 +149,9 @@ void run_simulation(Field& u,
 
     auto MRadaptation = samurai::make_MRAdapt(u);
     MRadaptation(mra_config);
+
+    // The mesh is adapted to the initial condition until it stops changing; then each time step adapts it once.
+    mra_config.max_iterations(1);
 
     double dt_save = Tf / static_cast<double>(nfiles);
 

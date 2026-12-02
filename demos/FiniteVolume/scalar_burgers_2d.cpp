@@ -135,6 +135,9 @@ int main(int argc, char* argv[])
     auto MRadaptation = samurai::make_MRAdapt(u);
     auto mra_config   = samurai::mra_config().epsilon(2.e-4);
     MRadaptation(mra_config);
+
+    // The mesh is adapted to the initial condition until it stops changing; then each time step adapts it once.
+    mra_config.max_iterations(1);
     save(path, filename, u, "_init");
 
     std::size_t nsave = 1;
