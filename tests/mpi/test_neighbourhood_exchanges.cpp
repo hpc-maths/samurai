@@ -221,4 +221,41 @@ namespace samurai
         // the test is not empty: some rank cut something
         EXPECT_TRUE(mpi::all_reduce(world, cut_something, std::logical_or<bool>()));
     }
+
+    // The cell containers are plain values for boost: no class information, no tracking, and the intervals
+    // leave in one block.
+    static_assert(boost::serialization::tracking_level<Interval<int, long long>>::value == boost::serialization::track_never);
+    static_assert(boost::serialization::tracking_level<LevelCellArray<2>>::value == boost::serialization::track_never);
+    static_assert(boost::serialization::tracking_level<CellArray<2>>::value == boost::serialization::track_never);
+    static_assert(boost::serialization::implementation_level<Interval<int, long long>>::value == boost::serialization::object_serializable);
+    static_assert(boost::serialization::implementation_level<LevelCellArray<2>>::value == boost::serialization::object_serializable);
+    static_assert(boost::serialization::implementation_level<CellArray<2>>::value == boost::serialization::object_serializable);
+    static_assert(boost::mpi::is_mpi_datatype<Interval<int, long long>>::value);
+
+    // A cell array that goes through a message comes back the same, down to the storage indices
+    TEST_F(neighbourhood_exchanges, a_cell_array_survives_a_message)
+    {
+        mpi::communicator world;
+        auto mesh = make_mesh(3, 6);
+
+        using ca_t = mesh_t::ca_type;
+        ca_t received;
+        mpi::request send = world.isend((world.rank() + 1) % world.size(), 0, mesh[mesh_t::mesh_id_t::reference]);
+        world.recv((world.rank() + world.size() - 1) % world.size(), 0, received);
+        send.wait();
+
+        // the same cells as the mesh of the previous rank has, which is what it sent
+        std::vector<ca_t> everyone;
+        mpi::all_gather(world, mesh[mesh_t::mesh_id_t::reference], everyone);
+        const auto& expected = everyone[static_cast<std::size_t>((world.rank() + world.size() - 1) % world.size())];
+        for (std::size_t level = 0; level <= ca_t::max_size; ++level)
+        {
+            ASSERT_TRUE(received[level] == expected[level]) << "level " << level;
+            for_each_interval(received[level],
+                              [&](std::size_t, const auto& interval, const auto& index)
+                              {
+                                  EXPECT_EQ(interval.index, expected[level].get_interval(interval, index).index);
+                              });
+        }
+    }
 }
