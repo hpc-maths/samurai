@@ -47,12 +47,12 @@ namespace samurai
             auto tables = make_test_scheme<Field, S>();
             tables.include_boundary_fluxes(include_boundary);
             tables.use_flux_tables();
-            EXPECT_EQ(evaluate(tables, input), expected);
+            expect_same_as_legacy(evaluate(tables, input), expected);
 
             // without the entry tables of the mesh, the rows are recorded for the call
             {
                 const WithEntryTables without(false);
-                EXPECT_EQ(evaluate(tables, input), expected);
+                expect_same_as_legacy(evaluate(tables, input), expected);
             }
         }
 
@@ -225,7 +225,7 @@ namespace samurai
                           auto tables               = make_test_scheme<Field, 2>();
                           tables.finer_level_flux() = 1;
                           tables.use_flux_tables();
-                          EXPECT_EQ(evaluate(tables, input), evaluate(legacy, input));
+                          expect_same_as_legacy(evaluate(tables, input), evaluate(legacy, input));
 
                           // a non-conservative flux function
                           auto both = make_test_scheme<Field, 2>();
@@ -235,7 +235,7 @@ namespace samurai
                               both.flux_definition()[d].flux_function = both.flux_definition()[d].flux_function_as_conservative();
                           }
                           auto reference = make_test_scheme<Field, 2>();
-                          EXPECT_EQ(evaluate(both, input), evaluate(reference, input));
+                          expect_same_as_legacy(evaluate(both, input), evaluate(reference, input));
 
                           // a stencil larger than the ghost width of the mesh is left to the explicit application, which throws
                           using wide_cfg = FluxConfig<SchemeType::NonLinear, 6, Field, Field>;
