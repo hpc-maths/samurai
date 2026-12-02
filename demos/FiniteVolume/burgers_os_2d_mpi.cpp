@@ -212,6 +212,9 @@ int main(int argc, char* argv[])
     auto mra_config   = samurai::mra_config().epsilon(1e-3);
     MRadaptation(mra_config);
 
+    // The mesh is adapted to the initial condition until it stops changing; then each time step adapts it once.
+    mra_config.max_iterations(1);
+
     auto save_solution = [&](std::size_t isave)
     {
         std::string suffix = (nfiles != 1) ? fmt::format("_level_{}_{}_np_{}_{}_ite_{}", mesh.min_level(), mesh.max_level(), npx, npy, isave)

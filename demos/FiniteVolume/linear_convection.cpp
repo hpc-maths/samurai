@@ -174,6 +174,9 @@ int main(int argc, char* argv[])
     auto mra_config   = samurai::mra_config();
     MRadaptation(mra_config);
 
+    // The mesh is adapted to the initial condition until it stops changing; then each time step adapts it once.
+    mra_config.max_iterations(1);
+
     double dt_save    = nfiles == 0 ? dt : Tf / static_cast<double>(nfiles);
     std::size_t nsave = 0, nt = 0;
     if (nfiles != 1)
