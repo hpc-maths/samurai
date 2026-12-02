@@ -164,7 +164,8 @@ namespace samurai
         }
 
         cfg.parse_args();
-        for (std::size_t i = 0; i < max_level - min_level; ++i)
+        const std::size_t max_iterations = std::min(cfg.max_iterations(), max_level - min_level);
+        for (std::size_t i = 0; i < max_iterations; ++i)
         {
             // std::cout << "MR mesh adaptation " << i << std::endl;
             m_detail.resize();

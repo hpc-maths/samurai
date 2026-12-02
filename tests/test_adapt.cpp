@@ -1,4 +1,7 @@
 #include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -212,5 +215,161 @@ namespace samurai
         EXPECT_GT(nb_cells_at(max_level), 0);
         EXPECT_EQ(u.array().size(), mesh.nb_cells());
         EXPECT_TRUE(all_finite());
+    }
+
+    TEST(mra_config_test, max_iterations)
+    {
+        auto cfg = mra_config();
+        EXPECT_EQ(cfg.max_iterations(), std::numeric_limits<std::size_t>::max());
+
+        // The setter returns the configuration, so that it chains with the other ones.
+        auto& chained = cfg.epsilon(1e-2).max_iterations(1).regularity(2.);
+        EXPECT_EQ(&chained, &cfg);
+        EXPECT_EQ(cfg.max_iterations(), 1);
+        EXPECT_DOUBLE_EQ(cfg.epsilon(), 1e-2);
+        EXPECT_DOUBLE_EQ(cfg.regularity(), 2.);
+
+        EXPECT_THROW(cfg.max_iterations(0), std::invalid_argument);
+        EXPECT_EQ(cfg.max_iterations(), 1); // a rejected value leaves the configuration untouched
+    }
+
+    namespace
+    {
+        constexpr std::size_t one_pass_min_level = 3;
+        constexpr std::size_t one_pass_max_level = 7;
+
+        // A Gaussian bump that moves by one finest cell per step along x and half a cell along y.
+        template <class Field>
+        void fill_bump(Field& u, double t)
+        {
+            const double dx = 1. / static_cast<double>(1 << one_pass_max_level);
+            const double cx = 0.3 + t * dx;
+            const double cy = 0.4 + 0.5 * t * dx;
+            for_each_cell(u.mesh(),
+                          [&](const auto& cell)
+                          {
+                              const auto x    = cell.center();
+                              const double r2 = (x[0] - cx) * (x[0] - cx) + (x[1] - cy) * (x[1] - cy);
+                              u[cell]         = std::exp(-r2 / 0.004);
+                          });
+        }
+
+        // The solution on the uniform grid of the finest level (piecewise constant on the cells).
+        template <class Field>
+        std::vector<double> to_finest_grid(const Field& u)
+        {
+            const std::size_t n = std::size_t(1) << one_pass_max_level;
+            std::vector<double> grid(n * n, 0.);
+            for_each_cell(u.mesh(),
+                          [&](const auto& cell)
+                          {
+                              const std::size_t ratio = std::size_t(1) << (one_pass_max_level - cell.level);
+                              const std::size_t i0    = static_cast<std::size_t>(cell.indices[0]) * ratio;
+                              const std::size_t j0    = static_cast<std::size_t>(cell.indices[1]) * ratio;
+                              for (std::size_t j = j0; j < j0 + ratio; ++j)
+                              {
+                                  for (std::size_t i = i0; i < i0 + ratio; ++i)
+                                  {
+                                      grid[j * n + i] = u[cell];
+                                  }
+                              }
+                          });
+            return grid;
+        }
+
+        double l1_distance(const std::vector<double>& a, const std::vector<double>& b)
+        {
+            const double dx = 1. / static_cast<double>(1 << one_pass_max_level);
+            double sum      = 0.;
+            for (std::size_t k = 0; k < a.size(); ++k)
+            {
+                sum += std::abs(a[k] - b[k]);
+            }
+            return sum * dx * dx;
+        }
+
+        struct one_pass_result
+        {
+            std::vector<double> grid;
+            bool level_jump_ok = true;
+        };
+
+        // Runs the adaptation as a time loop would: the field is advanced to the new time on the current
+        // mesh, then the mesh is adapted. The level jump of every cell during one adaptation is checked.
+        one_pass_result run_moving_bump(std::size_t max_iterations, double eps, std::size_t nsteps)
+        {
+            auto mesh_cfg = mesh_config<2>().min_level(one_pass_min_level).max_level(one_pass_max_level).disable_args_parse();
+            auto mesh     = mra::make_mesh(
+                Box<double, 2>{
+                    {0., 0.},
+                    {1., 1.}
+            },
+                mesh_cfg);
+            using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+            auto u          = make_scalar_field<double>("u", mesh);
+
+            auto adapt      = make_MRAdapt(u);
+            auto mra_config = samurai::mra_config().epsilon(eps);
+
+            fill_bump(u, 0.);
+            adapt(mra_config); // initial adaptation: always iterated to the fixed point
+            mra_config.max_iterations(max_iterations);
+
+            one_pass_result result;
+            for (std::size_t step = 1; step <= nsteps; ++step)
+            {
+                fill_bump(u, static_cast<double>(step));
+
+                const auto old_cells = u.mesh()[mesh_id_t::cells]; // copy
+                adapt(mra_config);
+                const auto& new_cells = u.mesh()[mesh_id_t::cells];
+
+                for (std::size_t l1 = one_pass_min_level; l1 <= one_pass_max_level; ++l1)
+                {
+                    for (std::size_t l2 = l1 + 2; l2 <= one_pass_max_level; ++l2)
+                    {
+                        // The cells that were at level l1 and are now at level l2, or the reverse.
+                        for (auto&& [a, b] : {
+                                 std::pair{&old_cells, &new_cells},
+                                 std::pair{&new_cells, &old_cells}
+                        })
+                        {
+                            bool empty = true;
+                            auto set   = intersection((*a)[l1], (*b)[l2]).on(l2);
+                            for_each_interval(set,
+                                              [&](auto, auto&, auto&)
+                                              {
+                                                  empty = false;
+                                              });
+                            result.level_jump_ok = result.level_jump_ok && empty;
+                        }
+                    }
+                }
+            }
+            fill_bump(u, static_cast<double>(nsteps));
+            result.grid = to_finest_grid(u);
+            return result;
+        }
+    }
+
+    // One adaptation pass per step must not degrade the accuracy: its error against a finer-threshold
+    // reference stays within 1 % of the one of the fixed point, and no cell changes by more than one
+    // level during a step.
+    TEST(adapt_one_pass, accuracy_and_level_jump)
+    {
+        constexpr double eps         = 1e-3;
+        constexpr std::size_t nsteps = 12;
+
+        const auto reference   = run_moving_bump(std::numeric_limits<std::size_t>::max(), eps / 16., nsteps);
+        const auto fixed_point = run_moving_bump(std::numeric_limits<std::size_t>::max(), eps, nsteps);
+        const auto one_pass    = run_moving_bump(1, eps, nsteps);
+
+        EXPECT_TRUE(fixed_point.level_jump_ok);
+        EXPECT_TRUE(one_pass.level_jump_ok);
+
+        const double err_fixed_point = l1_distance(fixed_point.grid, reference.grid);
+        const double err_one_pass    = l1_distance(one_pass.grid, reference.grid);
+        EXPECT_GT(err_fixed_point, 0.);
+        EXPECT_LE(err_one_pass, 1.01 * err_fixed_point);
     }
 }
