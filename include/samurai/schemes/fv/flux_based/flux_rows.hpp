@@ -18,6 +18,7 @@
 #include "../../../stencil.hpp"
 #include "../../../tables/entry_table.hpp"
 #include "../../../tables/row_lookup.hpp"
+#include "flux_h_factor.hpp"
 
 // Flux tables: for each direction of a mesh, the interfaces of a conservative
 // flux-based scheme as runs of consecutive interfaces ("flux rows") given by
@@ -62,15 +63,6 @@ namespace samurai::detail
     constexpr std::size_t flux_row_step(std::uint8_t mode, std::size_t ii)
     {
         return mode == 0 ? ii : (mode == 1 ? (ii >> 1) : ((ii + 1) >> 1));
-    }
-
-    // The factor that turns a flux through a face of length h_face into a contribution to a cell of length h_cell.
-    template <std::size_t dim>
-    SAMURAI_INLINE double flux_h_factor(double h_face, double h_cell)
-    {
-        double face_measure = std::pow(h_face, dim - 1);
-        double cell_measure = std::pow(h_cell, dim);
-        return face_measure / cell_measure;
     }
 
     // The levels the interfaces of a subdomain lie on. The neighbour subdomain may have a finer or a

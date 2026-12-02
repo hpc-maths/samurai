@@ -5,7 +5,7 @@
 #include "../../explicit_scheme.hpp"
 #include "../FV_scheme.hpp"
 #include "flux_definition.hpp"
-#include "flux_rows.hpp"
+#include "flux_h_factor.hpp"
 
 namespace samurai
 {

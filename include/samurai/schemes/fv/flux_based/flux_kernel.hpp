@@ -225,8 +225,12 @@ namespace samurai
 
         // The table loop of any kernel: through its own type, or the indirect call of a kernel that runs it itself.
         template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel>
-        void
-        dispatch_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> flux_rows, std::size_t d, const T* input, std::size_t n_cells, T* output)
+        void dispatch_flux_rows(const Kernel& kernel,
+                                std::span<const FluxRow<S>> flux_rows,
+                                std::size_t d,
+                                const T* input,
+                                std::size_t n_cells,
+                                T* output)
         {
             if constexpr (table_running_flux_kernel<Kernel, S, T>)
             {
