@@ -151,6 +151,34 @@ namespace samurai
             return diff / std::max(scale, 1e-300);
         }
 
+        // A kernel that binds the direction: the loop calls the bound kernel, which counts its calls
+        template <std::size_t S, std::size_t n_comp>
+        struct BindingKernel : TestKernel<S, n_comp>
+        {
+            std::size_t* n_binds;
+            std::size_t* n_bound_calls;
+
+            struct Bound
+            {
+                const BindingKernel& kernel;
+                std::size_t direction;
+
+                void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
+                {
+                    ++*kernel.n_bound_calls;
+                    EXPECT_EQ(d, direction);
+                    static_cast<const TestKernel<S, n_comp>&>(kernel)(d, values, h, flux);
+                }
+            };
+
+            template <class Loop>
+            void bind_direction(std::size_t d, Loop&& loop) const
+            {
+                ++*n_binds;
+                loop(Bound{*this, d});
+            }
+        };
+
         template <class Field, class Mesh>
         Field make_field(Mesh& mesh, double seed)
         {
@@ -422,6 +450,36 @@ namespace samurai
                           n_calls     = 0;
                           EXPECT_EQ(evaluate(erased, input), evaluate(kernel_scheme<Field, 2>(), squared));
                           EXPECT_EQ(n_calls, 2u);
+                      });
+    }
+
+    // bind_direction() is called once per application of a direction, and the loop calls the bound kernel
+    TEST(flux_kernel_scheme, direction_binding)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          static_assert(direction_binding_flux_kernel<BindingKernel<2, 2>>);
+                          static_assert(!direction_binding_flux_kernel<TestKernel<2, 2>>);
+                          auto input = make_field<Field>(mesh, 0.75);
+
+                          std::size_t n_binds = 0;
+                          std::size_t n_calls = 0;
+                          BindingKernel<2, 2> kernel{{}, &n_binds, &n_calls};
+                          auto binding   = make_flux_based_scheme<cfg>(kernel);
+                          auto reference = kernel_scheme<Field, 2>();
+
+                          EXPECT_EQ(evaluate(binding, input), evaluate(reference, input));
+                          EXPECT_EQ(n_binds, 2u); // one per direction
+                          EXPECT_GT(n_calls, 0u);
+
+                          // an erased kernel binds the direction of the kernel it holds
+                          n_binds     = 0;
+                          auto erased = erase_flux_kernel(make_flux_based_scheme<cfg>(kernel));
+                          EXPECT_EQ(evaluate(erased, input), evaluate(reference, input));
+                          EXPECT_EQ(n_binds, 2u);
                       });
     }
 
