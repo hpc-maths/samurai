@@ -416,10 +416,13 @@ namespace samurai
                                   mesh.update_neighbour_subdomain();
                                   mesh.update_meshid_neighbour(mesh_id_t::cells);
                                   seen(mesh, counted_cells{level});
-                                  EXPECT_EQ(traversals, 1u); // read back
-                                  mesh.clear_entry_tables(); // what a user calls after an in-place change
+                                  // With MPI, a mesh that has neighbours drops its tables when it receives them again, as
+                                  // the exchange plan of a level reads the cells of the neighbours.
+                                  const std::size_t dropped = mesh.mpi_neighbourhood().empty() ? 0u : 1u;
+                                  EXPECT_EQ(traversals, 1u + dropped); // read back
+                                  mesh.clear_entry_tables();           // what a user calls after an in-place change
                                   seen(mesh, counted_cells{level});
-                                  EXPECT_EQ(traversals, 2u);
+                                  EXPECT_EQ(traversals, 2u + dropped);
                               });
     }
 
