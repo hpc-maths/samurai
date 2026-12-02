@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -38,6 +39,16 @@
 // FluxKernelScheme), each stencil cell is prepared on its own just before the call, after the prediction of the
 // values at finer levels if there is one: the prepared values are then those of the predicted values.
 //
+// A kernel may finally have
+//
+//     template <class Loop> void bind_direction(std::size_t d, Loop&& loop) const;
+//
+// which calls `loop(bound)` with a kernel `bound`, of any type satisfying the interface above (it ignores the `d` it is
+// given), that is specialised for the direction d: typically a type holding the direction as a template parameter, so that
+// its operator() does not branch on it at each interface. A table has one direction, hence one call per table. Declare its
+// return type `void`, not `auto`. The kernels of the algebra (scaled, sum) and the erased kernel do not bind the direction
+// themselves: an erased kernel binds the one of the kernel it holds.
+//
 // The kernel is called from the table loop, which is a template on its type: the body is inlined.
 namespace samurai
 {
@@ -50,6 +61,23 @@ namespace samurai
     concept preparing_flux_kernel = requires(const Kernel& kernel, std::size_t d, const T* input, std::size_t n_cells, T* buffer) {
         kernel.prepare(d, input, n_cells, buffer);
     };
+
+    namespace detail
+    {
+        // A callable that stands for the loop over the interfaces in the probe of direction_binding_flux_kernel.
+        struct direction_probe
+        {
+            template <class BoundKernel>
+            void operator()(const BoundKernel&) const
+            {
+            }
+        };
+    }
+
+    // A kernel that can specialise itself for a direction known at run time, so that the loop over the interfaces of a table, which
+    // has a single direction, calls a kernel whose direction the compiler knows (see the interface description above).
+    template <class Kernel>
+    concept direction_binding_flux_kernel = requires(const Kernel& kernel, std::size_t d) { kernel.bind_direction(d, detail::direction_probe{}); };
 
     namespace detail
     {
@@ -67,47 +95,95 @@ namespace samurai
                 {
                     values[s] = prepared + row.stencil[s] * n_comp;
                 }
-                for (std::size_t ii = 0; ii < row.len; ++ii)
+                // Whether a side receives a flux, and where: tested once per row, not once per interface.
+                const bool receives0 = row.cell[0] != no_flux_cell;
+                const bool receives1 = row.cell[1] != no_flux_cell;
+                if (row.mode[0] == 0 && row.mode[1] == 0)
                 {
-                    kernel(d, values, row.h, flux.data());
-                    if (row.cell[0] != no_flux_cell)
+                    // Equal levels: the receiving cells are consecutive, the pointers just advance.
+                    T* cell0 = receives0 ? output + row.cell[0] * output_n_comp : nullptr;
+                    T* cell1 = receives1 ? output + row.cell[1] * output_n_comp : nullptr;
+                    for (std::size_t ii = 0; ii < row.len; ++ii)
                     {
-                        T* cell = output + (row.cell[0] + flux_row_step(row.mode[0], ii)) * output_n_comp;
-                        for (std::size_t c = 0; c < output_n_comp; ++c)
+                        kernel(d, values, row.h, flux.data());
+                        if (receives0)
                         {
-                            cell[c] += row.factor[0] * flux[c];
+                            for (std::size_t c = 0; c < output_n_comp; ++c)
+                            {
+                                cell0[c] += row.factor[0] * flux[c];
+                            }
+                            cell0 += output_n_comp;
+                        }
+                        if (receives1)
+                        {
+                            for (std::size_t c = 0; c < output_n_comp; ++c)
+                            {
+                                cell1[c] -= row.factor[1] * flux[c];
+                            }
+                            cell1 += output_n_comp;
+                        }
+                        for (auto& v : values)
+                        {
+                            v += n_comp;
                         }
                     }
-                    if (row.cell[1] != no_flux_cell)
+                }
+                else
+                {
+                    for (std::size_t ii = 0; ii < row.len; ++ii)
                     {
-                        T* cell = output + (row.cell[1] + flux_row_step(row.mode[1], ii)) * output_n_comp;
-                        for (std::size_t c = 0; c < output_n_comp; ++c)
+                        kernel(d, values, row.h, flux.data());
+                        if (receives0)
                         {
-                            cell[c] -= row.factor[1] * flux[c];
+                            T* cell = output + (row.cell[0] + flux_row_step(row.mode[0], ii)) * output_n_comp;
+                            for (std::size_t c = 0; c < output_n_comp; ++c)
+                            {
+                                cell[c] += row.factor[0] * flux[c];
+                            }
                         }
-                    }
-                    for (auto& v : values)
-                    {
-                        v += n_comp;
+                        if (receives1)
+                        {
+                            T* cell = output + (row.cell[1] + flux_row_step(row.mode[1], ii)) * output_n_comp;
+                            for (std::size_t c = 0; c < output_n_comp; ++c)
+                            {
+                                cell[c] -= row.factor[1] * flux[c];
+                            }
+                        }
+                        for (auto& v : values)
+                        {
+                            v += n_comp;
+                        }
                     }
                 }
             }
         }
 
-        // Prepares the input if the kernel asks for it, then runs the loop. `n_cells` is the number of stored cells of the input.
+        // Prepares the input if the kernel asks for it, binds the direction if the kernel can, then runs the loop. `n_cells` is the
+        // number of stored cells of the input.
         template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel>
         void
         run_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> rows, std::size_t d, const T* input, std::size_t n_cells, T* output)
         {
+            // Uninitialised: prepare() writes every value.
+            std::unique_ptr<T[]> buffer;
+            const T* prepared = input;
             if constexpr (preparing_flux_kernel<Kernel, T>)
             {
-                std::vector<T> buffer(n_cells * n_comp);
-                kernel.prepare(d, input, n_cells, buffer.data());
-                apply_flux_rows<S, n_comp, output_n_comp>(kernel, rows, d, static_cast<const T*>(buffer.data()), output);
+                buffer = std::make_unique_for_overwrite<T[]>(n_cells * n_comp);
+                kernel.prepare(d, input, n_cells, buffer.get());
+                prepared = buffer.get();
+            }
+            if constexpr (direction_binding_flux_kernel<Kernel>)
+            {
+                kernel.bind_direction(d,
+                                      [&](const auto& bound)
+                                      {
+                                          apply_flux_rows<S, n_comp, output_n_comp>(bound, rows, d, prepared, output);
+                                      });
             }
             else
             {
-                apply_flux_rows<S, n_comp, output_n_comp>(kernel, rows, d, input, output);
+                apply_flux_rows<S, n_comp, output_n_comp>(kernel, rows, d, prepared, output);
             }
         }
 

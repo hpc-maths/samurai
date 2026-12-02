@@ -290,6 +290,11 @@ A scheme with a kernel has no Jacobian, so it cannot be solved implicitly.
 A kernel may also have `prepare(d, input, n_cells, buffer)`, which the scheme calls once per direction to fill `buffer` with what the kernel reads in place of the input, for each of the `n_cells` stored cells: the primitive variables of the conserved ones, for instance.
 Kernels that prepare their values cannot be added to each other.
 
+A kernel whose formula depends on the direction through a template parameter can also have `template <class Loop> void bind_direction(std::size_t d, Loop&& loop) const`, declared with a `void` return type.
+The scheme calls it once per table, which has a single direction, and `bind_direction` calls `loop(bound)` with a kernel `bound` specialised for `d`, typically a type holding `d` as a template parameter.
+The loop over the interfaces then calls `bound` and the compiler inlines a formula that does not branch on the direction, which is faster than dispatching on `d` for each interface.
+The scaled and summed kernels do not bind the direction; an erased kernel binds the direction of the kernel it holds.
+
 To hold schemes with different kernels in one container, or to choose a kernel at run time, hide the kernel type with `samurai::erase_flux_kernel(scheme)`: the scheme then calls its kernel through one indirect call per table of faces instead of one per face.
 
 ## Solve the scheme implicitly
