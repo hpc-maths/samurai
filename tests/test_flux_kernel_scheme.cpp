@@ -1,0 +1,461 @@
+// Copyright 2018-2025 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
+// Schemes with a flux kernel (schemes/fv/flux_based/flux_kernel_scheme.hpp): a functor type in place of the
+// std::function of a FluxDefinition. A scheme with a kernel gives the result of the scheme of the same flux
+// function up to round-off, composes (`scalar * scheme`, sums, minus) and hides its kernel type on demand;
+// a kernel that prepares its values is given them once per stored cell and direction; when the flux tables do not
+// apply, the scheme runs the kernel through the std::function of a FluxBasedScheme.
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <type_traits>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <samurai/arguments.hpp>
+#include <samurai/bc.hpp>
+#include <samurai/field.hpp>
+#include <samurai/mr/adapt.hpp>
+#include <samurai/mr/mesh.hpp>
+#include <samurai/schemes/fv.hpp>
+
+#include "entry_table_test_utils.hpp"
+#include "flux_table_test_utils.hpp"
+
+namespace samurai
+{
+    using namespace test;
+
+    namespace
+    {
+        constexpr double relative_tolerance = 1e-11;
+
+        // The flux of flux_table_test_utils.hpp as a kernel
+        template <std::size_t S, std::size_t n_comp>
+        struct TestKernel
+        {
+            void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
+            {
+                std::array<std::array<double, n_comp>, S> u;
+                for (std::size_t s = 0; s < S; ++s)
+                {
+                    for (std::size_t c = 0; c < n_comp; ++c)
+                    {
+                        u[s][c] = values[s][c];
+                    }
+                }
+                std::array<double, n_comp> result;
+                test_flux<S, n_comp>(d, u, h, result);
+                for (std::size_t c = 0; c < n_comp; ++c)
+                {
+                    flux[c] = result[c];
+                }
+            }
+        };
+
+        // A second flux: the upwind-like difference of the two cells of the interface
+        template <std::size_t S, std::size_t n_comp>
+        struct DifferenceKernel
+        {
+            void operator()(std::size_t, const std::array<const double*, S>& values, double h, double* flux) const
+            {
+                for (std::size_t c = 0; c < n_comp; ++c)
+                {
+                    flux[c] = 0.7 * h * (values[S / 2 - 1][c] - values[S / 2][c]);
+                }
+            }
+        };
+
+        template <class Field, std::size_t S>
+        auto make_difference_scheme()
+        {
+            using cfg                = FluxConfig<SchemeType::NonLinear, S, Field, Field>;
+            constexpr std::size_t nc = Field::n_comp;
+
+            FluxDefinition<cfg> flux;
+            static_for<0, Field::dim>::apply(
+                [&](auto integral_constant_d)
+                {
+                    static constexpr std::size_t d = decltype(integral_constant_d)::value;
+                    flux[d].cons_flux_function     = [](FluxValue<cfg>& f, const StencilData<cfg>& data, const StencilValues<cfg>& values)
+                    {
+                        for (std::size_t c = 0; c < nc; ++c)
+                        {
+                            f[c] = 0.7 * data.cell_length * (values[S / 2 - 1][c] - values[S / 2][c]);
+                        }
+                    };
+                });
+            return make_flux_based_scheme(flux);
+        }
+
+        // The flux of the squared values plus one, computed by the kernel: the result of PreparedKernel when the
+        // values it reads are prepared one cell at a time, after the prediction of the fluxes at finer levels.
+        template <std::size_t S, std::size_t n_comp>
+        struct SquaringKernel
+        {
+            void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
+            {
+                std::array<std::array<double, n_comp>, S> squared;
+                std::array<const double*, S> pointers;
+                for (std::size_t s = 0; s < S; ++s)
+                {
+                    for (std::size_t c = 0; c < n_comp; ++c)
+                    {
+                        squared[s][c] = values[s][c] * values[s][c] + 1.;
+                    }
+                    pointers[s] = squared[s].data();
+                }
+                TestKernel<S, n_comp>{}(d, pointers, h, flux);
+            }
+        };
+
+        // The kernel reads the values prepared by prepare(): the square of the stored values plus one. It counts its calls.
+        template <std::size_t S, std::size_t n_comp>
+        struct PreparedKernel : TestKernel<S, n_comp>
+        {
+            std::size_t* n_calls;
+            std::size_t* n_cells;
+
+            void prepare(std::size_t, const double* input, std::size_t cells, double* buffer) const
+            {
+                ++*n_calls;
+                *n_cells = cells;
+                for (std::size_t k = 0; k < cells * n_comp; ++k)
+                {
+                    buffer[k] = input[k] * input[k] + 1.;
+                }
+            }
+        };
+
+        template <class Field, std::size_t S>
+        auto kernel_scheme()
+        {
+            using cfg = FluxConfig<SchemeType::NonLinear, S, Field, Field>;
+            return make_flux_based_scheme<cfg>(TestKernel<S, Field::n_comp>{});
+        }
+
+        template <class Values>
+        double max_relative_difference(const Values& a, const Values& b)
+        {
+            EXPECT_EQ(a.size(), b.size());
+            double scale = 0;
+            double diff  = 0;
+            for (std::size_t k = 0; k < a.size() && k < b.size(); ++k)
+            {
+                scale = std::max(scale, std::abs(b[k]));
+                diff  = std::max(diff, std::abs(a[k] - b[k]));
+            }
+            return diff / std::max(scale, 1e-300);
+        }
+
+        template <class Field, class Mesh>
+        Field make_field(Mesh& mesh, double seed)
+        {
+            return make_input<Field>(mesh, seed);
+        }
+    }
+
+    // The scheme of a kernel gives the scheme of the flux function, on meshes with jumps, boundaries, a stencil of 4 cells
+    // and in 3D
+    TEST(flux_kernel_scheme, same_as_flux_function)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input  = make_field<Field>(mesh, 0.2);
+                          auto legacy = make_test_scheme<Field, 2>();
+                          auto typed  = kernel_scheme<Field, 2>();
+                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+
+                          // without the boundary fluxes
+                          legacy.include_boundary_fluxes(false);
+                          typed.include_boundary_fluxes(false);
+                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                      });
+        with_box_mesh(2,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input  = make_field<Field>(mesh, 0.4);
+                          auto legacy = make_test_scheme<Field, 4>();
+                          auto typed  = kernel_scheme<Field, 4>();
+                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                      });
+        with_3d_mesh<3>(
+            [&](auto& mesh)
+            {
+                using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                auto input  = make_field<Field>(mesh, 0.6);
+                auto legacy = make_test_scheme<Field, 2>();
+                auto typed  = kernel_scheme<Field, 2>();
+                EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+            });
+    }
+
+    TEST(flux_kernel_scheme, domain_with_hole)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
+#endif
+        with_hole_mesh(1,
+                       [&](auto& mesh)
+                       {
+                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                           auto input  = make_field<Field>(mesh, 0.8);
+                           auto legacy = make_test_scheme<Field, 2>();
+                           auto typed  = kernel_scheme<Field, 2>();
+                           EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                       });
+    }
+
+    // A scalar field, and a scalar-to-vector difference, go through the same loop
+    TEST(flux_kernel_scheme, scalar_field)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = ScalarField<std::decay_t<decltype(mesh)>, double>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto u      = make_scalar_field<double>("u", mesh);
+                          fill_all(u, 0.9);
+                          u.ghosts_updated() = true;
+
+                          FluxDefinition<cfg> flux;
+                          static_for<0, 2>::apply(
+                              [&](auto integral_constant_d)
+                              {
+                                  static constexpr std::size_t d = decltype(integral_constant_d)::value;
+                                  flux[d].cons_flux_function = [](FluxValue<cfg>& f, const StencilData<cfg>&, const StencilValues<cfg>& v)
+                                  {
+                                      f = 0.5 * (v[0] * v[0] + v[1] * v[1]) + static_cast<double>(d) * v[0];
+                                  };
+                              });
+                          auto legacy = make_flux_based_scheme(flux);
+
+                          auto kernel = [](std::size_t d, const std::array<const double*, 2>& v, double, double* f)
+                          {
+                              f[0] = 0.5 * (v[0][0] * v[0][0] + v[1][0] * v[1][0]) + static_cast<double>(d) * v[0][0];
+                          };
+                          auto typed = make_flux_based_scheme<cfg>(kernel);
+                          EXPECT_EQ(evaluate(typed, u), evaluate(legacy, u));
+                      });
+    }
+
+    // The tables of the mesh, or the rows recorded for the call, give the same bits
+    TEST(flux_kernel_scheme, same_bits_with_and_without_entry_tables)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field            = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input             = make_field<Field>(mesh, 0.1);
+                          auto typed             = kernel_scheme<Field, 2>();
+                          const auto with_tables = evaluate(typed, input);
+                          const WithEntryTables without(false);
+                          EXPECT_EQ(evaluate(typed, input), with_tables);
+                      });
+    }
+
+    TEST(flux_kernel_scheme, scalar_times_scheme_and_sums)
+    {
+        with_box_mesh(
+            1,
+            [&](auto& mesh)
+            {
+                using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                auto input  = make_field<Field>(mesh, 0.3);
+
+                auto typed_a  = kernel_scheme<Field, 2>();
+                using cfg     = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                auto typed_b  = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
+                auto legacy_a = make_test_scheme<Field, 2>();
+                auto legacy_b = make_difference_scheme<Field, 2>();
+
+                // the type of the composed scheme keeps the kernels
+                static_assert(std::is_same_v<std::decay_t<decltype((2.5 * typed_a).kernel())>, ScaledFluxKernel<TestKernel<2, 2>, 2>>);
+                static_assert(std::is_same_v<std::decay_t<decltype((typed_a + typed_b).kernel())>,
+                                             SumFluxKernel<TestKernel<2, 2>, DifferenceKernel<2, 2>, 2>>);
+
+                auto scaled_typed  = 2.5 * typed_a;
+                auto scaled_legacy = 2.5 * legacy_a;
+                EXPECT_LT(max_relative_difference(evaluate(scaled_typed, input), evaluate(scaled_legacy, input)), relative_tolerance);
+                EXPECT_EQ(scaled_typed.name(), scaled_legacy.name());
+
+                // the legacy sum of two schemes of this type does not compile, so compare with the sum of the results
+                auto sum_typed    = typed_a + typed_b;
+                auto sum_expected = evaluate(legacy_a, input);
+                const auto second = evaluate(legacy_b, input);
+                for (std::size_t k = 0; k < sum_expected.size(); ++k)
+                {
+                    sum_expected[k] += second[k];
+                }
+                EXPECT_LT(max_relative_difference(evaluate(sum_typed, input), sum_expected), relative_tolerance);
+                EXPECT_EQ(sum_typed.name(), typed_a.name() + " + " + typed_b.name());
+
+                auto minus_typed  = -typed_b;
+                auto minus_legacy = -legacy_b;
+                EXPECT_LT(max_relative_difference(evaluate(minus_typed, input), evaluate(minus_legacy, input)), relative_tolerance);
+
+                // nested compositions
+                auto combined_typed = 0.5 * typed_a + (-typed_b);
+                auto combined       = evaluate(0.5 * legacy_a, input);
+                const auto minus_b  = evaluate(-legacy_b, input);
+                for (std::size_t k = 0; k < combined.size(); ++k)
+                {
+                    combined[k] += minus_b[k];
+                }
+                EXPECT_LT(max_relative_difference(evaluate(combined_typed, input), combined), relative_tolerance);
+            });
+    }
+
+    // A scheme with a kernel is an operator of an OperatorSum, with a scheme of another type
+    TEST(flux_kernel_scheme, operator_sum)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field   = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input    = make_field<Field>(mesh, 0.7);
+                          auto typed    = kernel_scheme<Field, 2>();
+                          auto function = make_difference_scheme<Field, 2>();
+
+                          auto sum = make_operator_sum(typed, function);
+
+                          auto v_typed    = evaluate(typed, input);
+                          auto v_function = evaluate(function, input);
+                          auto u          = input;
+                          auto v          = sum(u);
+                          std::vector<double> v_sum(v.data(), v.data() + v.array().size());
+                          for (std::size_t k = 0; k < v_sum.size(); ++k)
+                          {
+                              v_typed[k] += v_function[k];
+                          }
+                          EXPECT_LT(max_relative_difference(v_sum, v_typed), relative_tolerance);
+                      });
+    }
+
+    // The erased scheme has one type, whatever the kernel, and gives the bits of the scheme it comes from
+    TEST(flux_kernel_scheme, type_erasure)
+    {
+        with_box_mesh(
+            1,
+            [&](auto& mesh)
+            {
+                using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                auto input  = make_field<Field>(mesh, 0.5);
+
+                auto typed_a = kernel_scheme<Field, 2>();
+                auto typed_b = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
+                auto scaled  = 2. * typed_b;
+
+                auto erased_a = erase_flux_kernel(typed_a);
+                auto erased_b = erase_flux_kernel(typed_b);
+                auto erased_c = erase_flux_kernel(scaled);
+                static_assert(std::is_same_v<decltype(erased_a), decltype(erased_b)>);
+                static_assert(std::is_same_v<decltype(erased_a), decltype(erased_c)>);
+
+                // a container of schemes with different kernels
+                std::vector<decltype(erased_a)> schemes{erased_a, erased_b, erased_c};
+                EXPECT_EQ(evaluate(schemes[0], input), evaluate(typed_a, input));
+                EXPECT_EQ(evaluate(schemes[1], input), evaluate(typed_b, input));
+                EXPECT_EQ(evaluate(schemes[2], input), evaluate(scaled, input));
+
+                // the settings follow
+                typed_a.set_name("a");
+                typed_a.include_boundary_fluxes(false);
+                auto erased_named = erase_flux_kernel(typed_a);
+                EXPECT_EQ(erased_named.name(), "a");
+                EXPECT_FALSE(erased_named.include_boundary_fluxes());
+                EXPECT_EQ(evaluate(erased_named, input), evaluate(typed_a, input));
+
+                // an erased scheme composes, through its kernel as a function
+                auto sum_erased = erased_a + erased_b;
+                typed_a.include_boundary_fluxes(true);
+                auto sum_reference = kernel_scheme<Field, 2>() + typed_b;
+                EXPECT_LT(max_relative_difference(evaluate(erase_flux_kernel(sum_reference), input), evaluate(sum_reference, input)),
+                          relative_tolerance);
+                EXPECT_LT(max_relative_difference(evaluate(sum_erased, input), evaluate(sum_reference, input)), relative_tolerance);
+            });
+    }
+
+    // prepare() is called once per application of a direction, on the whole storage of the input, and the kernel
+    // reads what it wrote
+    TEST(flux_kernel_scheme, prepare_hook)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_field<Field>(mesh, 0.25);
+
+                          std::size_t n_calls = 0;
+                          std::size_t n_cells = 0;
+                          PreparedKernel<2, 2> kernel{{}, &n_calls, &n_cells};
+                          auto prepared = make_flux_based_scheme<cfg>(kernel);
+
+                          // the flux of the squared values, by a scheme without a prepare
+                          auto squared = input;
+                          for (std::size_t k = 0; k < squared.array().size(); ++k)
+                          {
+                              squared.data()[k] = input.data()[k] * input.data()[k] + 1.;
+                          }
+                          auto reference = kernel_scheme<Field, 2>();
+
+                          EXPECT_EQ(evaluate(prepared, input), evaluate(reference, squared));
+                          EXPECT_EQ(n_calls, 2u); // one per direction
+                          EXPECT_EQ(n_cells * 2, input.array().size());
+
+                          // through the std::function when the tables do not apply: each cell prepared, after the prediction
+                          auto squaring               = make_flux_based_scheme<cfg>(SquaringKernel<2, 2>{});
+                          prepared.finer_level_flux() = 1;
+                          squaring.finer_level_flux() = 1;
+                          EXPECT_LT(max_relative_difference(evaluate(prepared, input), evaluate(squaring, input)), relative_tolerance);
+
+                          // an erased kernel prepares too
+                          auto erased = erase_flux_kernel(make_flux_based_scheme<cfg>(kernel));
+                          n_calls     = 0;
+                          EXPECT_EQ(evaluate(erased, input), evaluate(kernel_scheme<Field, 2>(), squared));
+                          EXPECT_EQ(n_calls, 2u);
+                      });
+    }
+
+    // Outside the conditions of the tables, the kernel runs through the std::function of a FluxBasedScheme
+    TEST(flux_kernel_scheme, fallback_outside_the_conditions_of_the_tables)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input  = make_field<Field>(mesh, 0.15);
+
+                          auto legacy               = make_test_scheme<Field, 2>();
+                          auto typed                = kernel_scheme<Field, 2>();
+                          legacy.finer_level_flux() = 1;
+                          typed.finer_level_flux()  = 1;
+                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+
+                          // the conversion is available to the user
+                          auto converted = kernel_scheme<Field, 2>().to_flux_based_scheme();
+                          auto plain     = make_test_scheme<Field, 2>();
+                          EXPECT_LT(max_relative_difference(evaluate(converted, input), evaluate(plain, input)), relative_tolerance);
+                      });
+
+        // a periodic mesh
+        with_adapted_field<2>(true,
+                              [&](auto& u)
+                              {
+                                  auto& mesh  = u.mesh();
+                                  using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                                  auto input  = make_field<Field>(mesh, 0.35);
+                                  auto legacy = make_test_scheme<Field, 2>();
+                                  auto typed  = kernel_scheme<Field, 2>();
+                                  EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                              });
+    }
+}

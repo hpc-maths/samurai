@@ -34,7 +34,9 @@
 // for each of the `n_cells` stored cells of `input` (n_comp components each), the values the kernel reads
 // instead: for instance the primitive variables of the conserved variables. The buffer has the size of the
 // input and belongs to the scheme; `values` then points into it. The result for a cell depends on that cell only.
-// Without `prepare`, `values` points into the input.
+// Without `prepare`, `values` points into the input. When the fluxes are not computed from the tables (see
+// FluxKernelScheme), each stencil cell is prepared on its own just before the call, after the prediction of the
+// values at finer levels if there is one: the prepared values are then those of the predicted values.
 //
 // The kernel is called from the table loop, which is a template on its type: the body is inlined.
 namespace samurai
