@@ -187,4 +187,19 @@ namespace samurai
         std::array<FluxTablesReport, dim> m_report{};
         std::array<bool, dim> m_warned{};
     };
+
+    /**
+     * Gives `destination` the settings of `source`, two non-linear conservative schemes (FluxBasedScheme or FluxKernelScheme,
+     * in either direction): name, symmetry, boundary fluxes, fluxes at finer levels and the warning on a fallback of the
+     * flux tables. The boundary conditions and the flux definition are not copied.
+     */
+    template <class Destination, class Source>
+    void copy_flux_settings(Destination& destination, const Source& source)
+    {
+        destination.set_name(source.name());
+        destination.is_symmetric(source.is_symmetric());
+        destination.is_spd(source.is_spd());
+        destination.include_boundary_fluxes(source.include_boundary_fluxes());
+        destination.copy_nonlinear_settings_from(source);
+    }
 }
