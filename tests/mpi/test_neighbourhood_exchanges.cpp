@@ -5,6 +5,7 @@
 // meshes they send each other.
 
 #include <array>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include <boost/serialization/vector.hpp>
 #include <gtest/gtest.h>
 
+#include <samurai/algorithm/graduation.hpp>
 #include <samurai/box.hpp>
 #include <samurai/mr/mesh.hpp>
 
@@ -256,6 +258,65 @@ namespace samurai
                               {
                                   EXPECT_EQ(interval.index, expected[level].get_interval(interval, index).index);
                               });
+        }
+    }
+
+    // The graduation that exchanges with the neighbours the cells near them only gives the cells of the
+    // graduation that exchanges all of them: here a cascade crosses the boundary between two subdomains.
+    TEST_F(neighbourhood_exchanges, graduation_restricted_to_the_neighbourhood_is_the_same)
+    {
+        using mesh_id_t = mesh_t::mesh_id_t;
+        using ca_t      = mesh_t::ca_type;
+        mpi::communicator world;
+
+        // cells of level 5, the first row of each subdomain and the last one refined down to level 8
+        auto base            = make_mesh(5, 5);
+        const auto first_row = base.subdomain(5).min_indices()[1];
+        const auto last_row  = base.subdomain(5).max_indices()[1] - 1;
+        mesh_t::cl_type cl;
+        for_each_cell(base[mesh_id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          const int x = cell.indices[0];
+                          const int y = cell.indices[1];
+                          if ((y == first_row || y == last_row) && x >= 12 && x < 20)
+                          {
+                              for (int fine_y = 8 * y; fine_y < 8 * (y + 1); ++fine_y)
+                              {
+                                  cl[8][{fine_y}].add_interval({8 * x, 8 * (x + 1)});
+                              }
+                          }
+                          else
+                          {
+                              cl[5][{y}].add_interval({x, x + 1});
+                          }
+                      });
+        auto config     = mesh_config<dim>().min_level(5).max_level(8).disable_args_parse();
+        const auto mesh = mra::make_mesh(cl, config);
+
+        for (const std::size_t width : {1U, 2U})
+        {
+            ca_t everything = mesh[mesh_id_t::cells];
+            ca_t restricted = mesh[mesh_id_t::cells];
+            make_graduation(everything, mesh.domain_pyramid(), mesh.mpi_neighbourhood(), mesh.periodicity(), width);
+            make_graduation(restricted,
+                            mesh.domain_pyramid(),
+                            mesh.mpi_neighbourhood(),
+                            mesh.periodicity(),
+                            width,
+                            1,
+                            &mesh.subdomain_boxes(),
+                            2 * (static_cast<long long>(width) + 1));
+
+            bool same = true;
+            for (std::size_t level = 0; level <= ca_t::max_size; ++level)
+            {
+                same = same && same_cells(everything[level], restricted[level]);
+            }
+            SCOPED_TRACE("graduation width " + std::to_string(width));
+            EXPECT_TRUE_ALL_RANKS(same);
+            // the cascade did cross a boundary: some cells were added
+            EXPECT_TRUE(mpi::all_reduce(world, everything.nb_cells() > mesh[mesh_id_t::cells].nb_cells(), std::logical_or<bool>()));
         }
     }
 }

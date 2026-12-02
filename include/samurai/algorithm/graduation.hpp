@@ -17,6 +17,7 @@ namespace mpi = boost::mpi;
 #include "../cell_flag.hpp"
 #include "../concepts.hpp"
 #include "../mesh.hpp"
+#include "../mpi/level_bounding_boxes.hpp"
 #include "../static_dispatch.hpp"
 #include "../stencil.hpp"
 #include "../subset/node.hpp"
@@ -248,12 +249,23 @@ namespace samurai
     // level of its top-down sweep, only that level's cells - instead of serializing the
     // whole multi-level mesh. The message tag is the level so the per-level exchanges
     // (issued in lock-step across ranks) never cross.
-    template <size_t dim, typename TInterval>
-    std::vector<LevelCellArray<dim, TInterval>> exchange_level_mpi([[maybe_unused]] const LevelCellArray<dim, TInterval>& lca,
-                                                                   [[maybe_unused]] const auto& mpi_neighbourhood,
-                                                                   [[maybe_unused]] const int tag)
+    //
+    // With the boxes of this rank (own_boxes), a neighbour is sent, and sends, only what lies near
+    // the other: when the subdomains are less than `margin` cells apart at `level`, the cells within
+    // `margin` of the subdomain of the receiver; otherwise nothing is exchanged and the level array
+    // of that neighbour is empty. `level` is that of the cells, which the tag is not always (see
+    // the boundary contiguity of graded_closure_single_pass).
+    template <size_t dim, typename TInterval, class MeshType>
+    std::vector<LevelCellArray<dim, TInterval>>
+    exchange_level_mpi([[maybe_unused]] const LevelCellArray<dim, TInterval>& lca,
+                       [[maybe_unused]] const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
+                       [[maybe_unused]] const int tag,
+                       [[maybe_unused]] const std::size_t level,
+                       [[maybe_unused]] const LevelBoundingBoxes* own_boxes,
+                       [[maybe_unused]] const long long margin)
     {
-        std::vector<LevelCellArray<dim, TInterval>> neighbour_levels(mpi_neighbourhood.size());
+        using lca_t = LevelCellArray<dim, TInterval>;
+        std::vector<lca_t> neighbour_levels(mpi_neighbourhood.size());
 #ifdef SAMURAI_WITH_MPI
         if (mpi_neighbourhood.empty())
         {
@@ -262,18 +274,44 @@ namespace samurai
         mpi::communicator world;
         std::vector<mpi::request> req;
 
-        boost::mpi::packed_oarchive::buffer_type buffer;
-        boost::mpi::packed_oarchive oa(world, buffer);
-        oa << lca;
-
-        for (const auto& neighbour : mpi_neighbourhood)
+        // Both ranks of a pair decide from the same boxes, so that they agree on who talks to whom.
+        std::vector<bool> exchanged(mpi_neighbourhood.size(), true);
+        if (own_boxes != nullptr)
         {
-            req.push_back(world.isend(neighbour.rank, tag, buffer));
+            for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
+            {
+                exchanged[k] = are_near<dim>(*own_boxes, mpi_neighbourhood[k].boxes, level, margin);
+                if (!exchanged[k])
+                {
+                    neighbour_levels[k] = lca_t(lca.level(), lca.origin_point(), lca.scaling_factor());
+                }
+            }
         }
-        std::size_t index = 0;
-        for (const auto& neighbour : mpi_neighbourhood)
+
+        std::vector<boost::mpi::packed_oarchive::buffer_type> buffers(mpi_neighbourhood.size());
+        for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
         {
-            world.recv(neighbour.rank, tag, neighbour_levels[index++]);
+            if (!exchanged[k])
+            {
+                continue;
+            }
+            boost::mpi::packed_oarchive oa(world, buffers[k]);
+            if (own_boxes != nullptr)
+            {
+                oa << clip(lca, mpi_neighbourhood[k].boxes[level], margin);
+            }
+            else
+            {
+                oa << lca;
+            }
+            req.push_back(world.isend(mpi_neighbourhood[k].rank, tag, buffers[k]));
+        }
+        for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
+        {
+            if (exchanged[k])
+            {
+                world.recv(mpi_neighbourhood[k].rank, tag, neighbour_levels[k]);
+            }
         }
         mpi::wait_all(req.begin(), req.end());
 #endif // SAMURAI_WITH_MPI
@@ -461,7 +499,9 @@ namespace samurai
                                     const std::array<bool, dim>& is_periodic,
                                     const size_t grad_width,
                                     [[maybe_unused]] const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
-                                    [[maybe_unused]] const int max_stencil_radius = 1)
+                                    [[maybe_unused]] const int max_stencil_radius        = 1,
+                                    [[maybe_unused]] const LevelBoundingBoxes* own_boxes = nullptr,
+                                    [[maybe_unused]] const long long margin              = 0)
     {
         using ca_type = CellArray<dim, TInterval, max_size>;
         using lca_t   = typename ca_type::lca_type;
@@ -584,7 +624,10 @@ namespace samurai
                     }
                     return exchange_level_mpi(graded_l,
                                               mpi_neighbourhood,
-                                              static_cast<int>(max_size * static_cast<std::size_t>(1 + phase) + ll));
+                                              static_cast<int>(max_size * static_cast<std::size_t>(1 + phase) + ll),
+                                              ll,
+                                              own_boxes,
+                                              margin);
                 };
                 const auto grow_F = [&](size_t ll, lca_t&& piece)
                 {
@@ -637,7 +680,7 @@ namespace samurai
         extend_boundary(max_level);
         if (has_neighbour)
         {
-            neighbour_F[max_level] = exchange_level_mpi(F[max_level], mpi_neighbourhood, static_cast<int>(max_level));
+            neighbour_F[max_level] = exchange_level_mpi(F[max_level], mpi_neighbourhood, static_cast<int>(max_level), max_level, own_boxes, margin);
         }
         for (size_t l = max_level; l-- > min_level;)
         {
@@ -673,7 +716,7 @@ namespace samurai
             extend_boundary(l);
             if (has_neighbour)
             {
-                neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l));
+                neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
             }
         }
 
@@ -710,8 +753,13 @@ namespace samurai
                            const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
                            const std::array<bool, dim>& is_periodic,
                            const size_t grad_width      = 1,
-                           const int max_stencil_radius = 1 // half of width of the numerical scheme's stencil.
-    )
+                           const int max_stencil_radius = 1, // half of width of the numerical scheme's stencil.
+                           // The box of this rank at each level, and the margin in cells: the exchanges with the
+                           // neighbours are then restricted to what lies near them (see exchange_level_mpi).
+                           // The margin must be at least 2 (grad_width + 1). Without the boxes, the neighbours
+                           // are sent the whole level.
+                           const LevelBoundingBoxes* own_boxes = nullptr,
+                           const long long margin              = 0)
     {
         ScopedTimer timer("make_graduation");
         if (max_stencil_radius <= 1)
@@ -721,7 +769,9 @@ namespace samurai
                                                                                   is_periodic,
                                                                                   grad_width,
                                                                                   mpi_neighbourhood,
-                                                                                  max_stencil_radius);
+                                                                                  max_stencil_radius,
+                                                                                  own_boxes,
+                                                                                  margin);
         }
         else
         {
@@ -730,7 +780,9 @@ namespace samurai
                                                                                  is_periodic,
                                                                                  grad_width,
                                                                                  mpi_neighbourhood,
-                                                                                 max_stencil_radius);
+                                                                                 max_stencil_radius,
+                                                                                 own_boxes,
+                                                                                 margin);
         }
         return 1;
     }
