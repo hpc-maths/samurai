@@ -21,6 +21,7 @@
 #include "domain.hpp"
 #include "domain_builder.hpp"
 #include "mesh_config.hpp"
+#include "mpi/level_bounding_boxes.hpp"
 #include "petsc/cell_ownership.hpp"
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
@@ -110,6 +111,7 @@ namespace samurai
     {
         int rank;
         MeshType mesh;
+        LevelBoundingBoxes boxes; // of the subdomain of this neighbour, by level
 
         MPI_Subdomain(int rank_)
             : rank(rank_)
@@ -182,6 +184,19 @@ namespace samurai
         const ca_type& domain_pyramid() const;
         const lca_type& subdomain() const;
         const lca_type& subdomain(std::size_t level) const;
+
+        // The box of the subdomain of this rank at each level (see mpi/level_bounding_boxes.hpp).
+        // Filled when there are several ranks. The neighbours keep theirs in their MPI_Subdomain.
+        const LevelBoundingBoxes& subdomain_boxes() const;
+
+        // The margin, in cells of any level, of the exchanges restricted to the neighbourhood: what a
+        // rank holds of a mesh never exceeds its subdomain box by more. It covers the ghost reach
+        // (2R + 4P + 4, see ghost_physical_reach()) and the graduation (2 (w + 1)), with some room.
+        long long neighbourhood_margin() const;
+
+        // Whether this rank and the neighbour are less than `margin` cells of `level` apart. Both
+        // ranks of a pair give the same answer.
+        bool is_near(const mpi_subdomain_t& neighbour, std::size_t level, long long margin) const;
 
         void box_like();
 
@@ -303,6 +318,7 @@ namespace samurai
         // place: see Domain.
         std::shared_ptr<const domain_t> m_domain = empty_domain();
         ca_type m_subdomain;
+        LevelBoundingBoxes m_subdomain_boxes;
         mesh_t m_cells;
         ca_type m_union;
         std::vector<mpi_subdomain_t> m_mpi_neighbourhood;
@@ -850,6 +866,26 @@ namespace samurai
     }
 
     template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::subdomain_boxes() const -> const LevelBoundingBoxes&
+    {
+        return m_subdomain_boxes;
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE long long Mesh_base<D, Config>::neighbourhood_margin() const
+    {
+        const long long reach   = (2LL * max_stencil_radius()) + (4LL * config_t::prediction_stencil_radius) + 8;
+        const long long grading = 2LL * (static_cast<long long>(graduation_width()) + 1);
+        return std::max(reach, grading);
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE bool Mesh_base<D, Config>::is_near(const mpi_subdomain_t& neighbour, std::size_t level, long long margin) const
+    {
+        return samurai::are_near<dim>(m_subdomain_boxes, neighbour.boxes, level, margin);
+    }
+
+    template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::box_like()
     {
         modify_domain(
@@ -1001,6 +1037,7 @@ namespace samurai
         swap(m_cells, mesh.m_cells);
         swap(m_domain, mesh.m_domain);
         swap(m_subdomain, mesh.m_subdomain);
+        swap(m_subdomain_boxes, mesh.m_subdomain_boxes);
         swap(m_mpi_neighbourhood, mesh.m_mpi_neighbourhood);
         swap(m_union, mesh.m_union);
         swap(m_gravity_center, mesh.m_gravity_center);
@@ -1210,6 +1247,7 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh.m_subdomain);
+            neighbour.boxes         = level_bounding_boxes(neighbour.mesh.m_subdomain);
             neighbour.mesh.m_domain = m_domain;
             neighbour.mesh.clear_entry_tables(); // the subdomain was received in place
 #ifdef SAMURAI_WITH_PETSC
@@ -1356,6 +1394,9 @@ namespace samurai
         {
             m_subdomain = domain_pyramid();
         }
+#ifdef SAMURAI_WITH_MPI
+        m_subdomain_boxes = world.size() > 1 ? level_bounding_boxes(m_subdomain) : LevelBoundingBoxes{};
+#endif
     }
 
     // Materialises `reference` (a full-resolution LCA defined at its own
