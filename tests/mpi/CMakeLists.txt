@@ -40,6 +40,17 @@ add_mpi_gtest(test_lb_diffusion)
 add_mpi_gtest(test_lb_ghosts)
 add_mpi_gtest(test_entry_tables_neighbours)
 add_mpi_gtest(test_neighbourhood_exchanges)
+
+# A margin too small for the mesh makes the ranks abort with a message instead of waiting for each
+# other: this run forces it, and passes when the message is printed.
+add_test(NAME test_neighbourhood_exchanges_small_margin_np2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                 $<TARGET_FILE:test_neighbourhood_exchanges> ${MPIEXEC_POSTFLAGS}
+                 --gtest_filter=*a_margin_that_is_too_small_aborts_with_a_message)
+set_tests_properties(test_neighbourhood_exchanges_small_margin_np2 PROPERTIES
+                     PROCESSORS 2 TIMEOUT 120
+                     ENVIRONMENT "SAMURAI_TEST_FORCE_MARGIN=1"
+                     PASS_REGULAR_EXPRESSION "does not cover this mesh")
 add_mpi_gtest(test_lb_flux)
 add_mpi_gtest(test_local_save SINGLE_PROCESS)
 add_mpi_gtest(test_save_options SINGLE_PROCESS)
