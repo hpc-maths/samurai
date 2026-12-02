@@ -33,6 +33,9 @@
 // - from the set expressions of interface.hpp, in any dimension (record_general).
 // The first one gives up, for the whole direction, when the stencil or the mesh is
 // not one it handles, and the second one records the direction.
+// With MPI, the first one reads the interfaces inside the subdomain, and the second one adds the
+// interfaces with each neighbour subdomain, right after those of the same level and kind, in the
+// order of the iterators of interface.hpp.
 namespace samurai::detail
 {
     // Index of a cell that is not there: the side of a boundary interface without a cell.
@@ -101,6 +104,23 @@ namespace samurai::detail
     template <std::size_t S, std::size_t dim>
     class FluxRowsDirect2D;
 
+    // Which interfaces the set expressions record: all of them, or those of one level between this subdomain and its
+    // MPI neighbours (the interfaces between cells of a level, or the level jumps l | l+1 with the fine cells after
+    // the coarse ones or before). A rank that reads its own interfaces directly records these with the iterators.
+    struct GeneralPart
+    {
+        enum class Kind
+        {
+            everything,
+            same_level_neighbours,
+            jump_neighbours
+        };
+
+        Kind kind         = Kind::everything;
+        std::size_t level = 0;
+        bool fine_after   = true;
+    };
+
     /**
      * Key of the table of the flux rows of a direction: the table is a cache of the mesh, so the key
      * holds what the rows depend on besides the mesh. All its members are of one integer type.
@@ -140,9 +160,10 @@ namespace samurai::detail
         template <class Mesh>
         bool record_direct(const Mesh& mesh, std::vector<entry_type>& rows) const;
 
-        // Fills `rows` from the set expressions of the interface iterators.
+        // Fills `rows` from the set expressions of the interface iterators: all of them, or only the part given
+        // (see GeneralPart).
         template <class Mesh>
-        void record_general(const Mesh& mesh, std::vector<entry_type>& rows) const;
+        void record_general(const Mesh& mesh, std::vector<entry_type>& rows, const GeneralPart& part = {}) const;
     };
 
     template <std::size_t S, std::size_t dim>
@@ -169,7 +190,7 @@ namespace samurai::detail
 
     template <std::size_t S, std::size_t dim>
     template <class Mesh>
-    void FluxRowsKey<S, dim>::record_general(const Mesh& mesh, std::vector<entry_type>& rows) const
+    void FluxRowsKey<S, dim>::record_general(const Mesh& mesh, std::vector<entry_type>& rows, const GeneralPart& part) const
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
         using value_t   = typename Mesh::interval_t::value_t;
@@ -282,55 +303,86 @@ namespace samurai::detail
         };
 
         const auto levels = flux_levels(mesh);
+        const bool all    = part.kind == GeneralPart::Kind::everything;
 
-        // Interfaces between cells of the same level
-        for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)
+        // Interfaces between cells of the same level of `level`, of one scope
+        auto same_level = [&](std::size_t level, auto scope)
         {
             const double h = mesh.cell_length(level);
             const double f = flux_h_factor<dim>(h, h);
-            for_each_interior_interface__same_level<Run::Sequential, Get::Intervals>(mesh,
-                                                                                     level,
-                                                                                     direction,
-                                                                                     comput_stencil,
-                                                                                     [&](auto& interface_it, auto& stencil_it)
-                                                                                     {
-                                                                                         add_rows(interface_it, stencil_it, h, f, f, -1);
-                                                                                     });
-        }
+            for_each_interior_interface__same_level<Run::Sequential, Get::Intervals, true, decltype(scope)::value>(
+                mesh,
+                level,
+                direction,
+                comput_stencil,
+                [&](auto& interface_it, auto& stencil_it)
+                {
+                    add_rows(interface_it, stencil_it, h, f, f, -1);
+                });
+        };
 
-        // Level jumps (level -- level+1): the flux is computed at level+1
-        for (std::size_t level = levels.min_level; level < levels.jump_max_level; ++level)
+        // Level jumps (level -- level+1), the flux being computed at level+1
+        auto jumps = [&](std::size_t level, bool fine_after, auto scope)
         {
             const double h_l    = mesh.cell_length(level);
             const double h_lp1  = mesh.cell_length(level + 1);
             const double h_face = h_lp1;
+            if (fine_after)
+            {
+                //         |__|   l+1
+                //    |____|      l
+                //    --------->
+                for_each_interior_interface__level_jump_direction<Run::Sequential, Get::Intervals, true, decltype(scope)::value>(
+                    mesh,
+                    level,
+                    direction,
+                    comput_stencil,
+                    [&](auto& interface_it, auto& stencil_it)
+                    {
+                        add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_l), flux_h_factor<dim>(h_face, h_lp1), 0);
+                    });
+            }
+            else
+            {
+                //    |__|        l+1
+                //       |____|   l
+                //    --------->
+                for_each_interior_interface__level_jump_opposite_direction<Run::Sequential, Get::Intervals, true, decltype(scope)::value>(
+                    mesh,
+                    level,
+                    direction,
+                    comput_stencil,
+                    [&](auto& interface_it, auto& stencil_it)
+                    {
+                        add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_lp1), flux_h_factor<dim>(h_face, h_l), 1);
+                    });
+            }
+        };
 
-            //         |__|   l+1
-            //    |____|      l
-            //    --------->
-            for_each_interior_interface__level_jump_direction<Run::Sequential, Get::Intervals>(
-                mesh,
-                level,
-                direction,
-                comput_stencil,
-                [&](auto& interface_it, auto& stencil_it)
-                {
-                    add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_l), flux_h_factor<dim>(h_face, h_lp1), 0);
-                });
+        constexpr auto all_interfaces = std::integral_constant<InterfaceScope, InterfaceScope::all>{};
+        constexpr auto neighbours     = std::integral_constant<InterfaceScope, InterfaceScope::neighbours>{};
 
-            //    |__|        l+1
-            //       |____|   l
-            //    --------->
-            for_each_interior_interface__level_jump_opposite_direction<Run::Sequential, Get::Intervals>(
-                mesh,
-                level,
-                direction,
-                comput_stencil,
-                [&](auto& interface_it, auto& stencil_it)
-                {
-                    add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_lp1), flux_h_factor<dim>(h_face, h_l), 1);
-                });
+        if (part.kind == GeneralPart::Kind::same_level_neighbours)
+        {
+            same_level(part.level, neighbours);
+            return;
         }
+        if (part.kind == GeneralPart::Kind::jump_neighbours)
+        {
+            jumps(part.level, part.fine_after, neighbours);
+            return;
+        }
+
+        for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)
+        {
+            same_level(level, all_interfaces);
+        }
+        for (std::size_t level = levels.min_level; level < levels.jump_max_level; ++level)
+        {
+            jumps(level, true, all_interfaces);
+            jumps(level, false, all_interfaces);
+        }
+        (void)all;
 
         // Boundary of the domain
         if (include_boundary != 0 && !mesh.periodicity()[d])
@@ -490,10 +542,7 @@ namespace samurai::detail
             bool record()
             {
 #ifdef SAMURAI_WITH_MPI
-                if (!m_mesh.mpi_neighbourhood().empty())
-                {
-                    return false; // the interfaces with the neighbours go through the general path
-                }
+                m_has_neighbours = !m_mesh.mpi_neighbourhood().empty();
 #endif
                 if (m_d > 1 || !simple_stencil())
                 {
@@ -586,6 +635,24 @@ namespace samurai::detail
                 return true;
             }
 
+            // The interfaces with the neighbour subdomains come after those inside this one, as in the iterators of
+            // interface.hpp, and are recorded with them: through the set expressions.
+            void neighbours_same_level(std::size_t level)
+            {
+                if (m_has_neighbours)
+                {
+                    m_key.record_general(m_mesh, m_rows, GeneralPart{GeneralPart::Kind::same_level_neighbours, level, true});
+                }
+            }
+
+            void neighbours_jumps(std::size_t level, bool fine_after)
+            {
+                if (m_has_neighbours)
+                {
+                    m_key.record_general(m_mesh, m_rows, GeneralPart{GeneralPart::Kind::jump_neighbours, level, fine_after});
+                }
+            }
+
             bool simple_stencil()
             {
                 bool has_origin    = false;
@@ -624,6 +691,7 @@ namespace samurai::detail
                 {
                     if (m_cells[level].empty())
                     {
+                        neighbours_same_level(level);
                         continue;
                     }
                     const double h        = m_mesh.cell_length(level);
@@ -700,6 +768,7 @@ namespace samurai::detail
                             }
                         }
                     }
+                    neighbours_same_level(level);
                 }
                 return true;
             }
@@ -775,10 +844,12 @@ namespace samurai::detail
             {
                 for (std::size_t level = m_levels.min_level; level < m_levels.jump_max_level; ++level)
                 {
-                    if (level >= m_mesh.max_level() || m_cells[level].empty() || m_cells[level + 1].empty())
+                    if (level >= m_mesh.max_level())
                     {
                         continue;
                     }
+                    const bool own = !m_cells[level].empty() && !m_cells[level + 1].empty();
+                    const std::vector<Row> no_rows;
                     const double h_l           = m_mesh.cell_length(level);
                     const double h_lp1         = m_mesh.cell_length(level + 1);
                     const double coarse_factor = flux_h_factor<dim>(h_lp1, h_l);
@@ -788,7 +859,7 @@ namespace samurai::detail
                     // the fine cells after the coarse cells (A), then before (B)
                     for (const bool fine_after : {true, false})
                     {
-                        for (const auto& fine_row : rows_of(level + 1))
+                        for (const auto& fine_row : (own ? rows_of(level + 1) : no_rows))
                         {
                             if (m_d == 0)
                             {
@@ -841,6 +912,7 @@ namespace samurai::detail
                                 }
                             }
                         }
+                        neighbours_jumps(level, fine_after);
                     }
                 }
                 return true;
@@ -961,6 +1033,7 @@ namespace samurai::detail
             std::size_t m_d;
             std::vector<row_t>& m_rows;
             FluxLevels m_levels{};
+            bool m_has_neighbours = false;
             std::array<int, S> m_dx{};
             std::array<int, S> m_dy{};
             std::vector<std::vector<Row>> m_row_tables;
