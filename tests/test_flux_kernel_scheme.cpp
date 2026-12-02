@@ -516,4 +516,196 @@ namespace samurai
                                   EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
                               });
     }
+
+    namespace
+    {
+        // A bind_direction that returns its bound kernel instead of calling loop(bound)
+        template <std::size_t S, std::size_t n_comp>
+        struct ReturningBindKernel : TestKernel<S, n_comp>
+        {
+            template <class Loop>
+            auto bind_direction(std::size_t, Loop&&) const
+            {
+                return 1;
+            }
+        };
+
+        // A bind_direction that does call the loop, with a deduced return type
+        template <std::size_t S, std::size_t n_comp>
+        struct DeducedBindKernel : TestKernel<S, n_comp>
+        {
+            template <class Loop>
+            auto bind_direction(std::size_t, Loop&& loop) const
+            {
+                loop(static_cast<const TestKernel<S, n_comp>&>(*this));
+            }
+        };
+    }
+
+    // A bind_direction that does not return void is not a binding: the kernel is called as any other kernel, and gives its flux
+    // instead of a silent zero
+    TEST(flux_kernel_scheme, bind_direction_must_return_void)
+    {
+        static_assert(!direction_binding_flux_kernel<ReturningBindKernel<2, 2>>);
+        static_assert(direction_binding_flux_kernel<DeducedBindKernel<2, 2>>);
+
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_field<Field>(mesh, 0.55);
+
+                          auto reference = evaluate(kernel_scheme<Field, 2>(), input);
+                          EXPECT_EQ(evaluate(make_flux_based_scheme<cfg>(ReturningBindKernel<2, 2>{}), input), reference);
+                          EXPECT_EQ(evaluate(make_flux_based_scheme<cfg>(DeducedBindKernel<2, 2>{}), input), reference);
+                          bool non_zero = false;
+                          for (const double value : reference)
+                          {
+                              non_zero = non_zero || value != 0.;
+                          }
+                          EXPECT_TRUE(non_zero);
+                      });
+    }
+
+    // Two schemes with a kernel are added only if they read the same cells
+    TEST(flux_kernel_scheme, sum_needs_the_same_stencils)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_field<Field>(mesh, 0.3);
+
+                          auto first = kernel_scheme<Field, 2>();
+                          auto same  = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
+                          EXPECT_NO_THROW(first + same);
+
+                          // the stencil of a direction in another order
+                          FluxDefinition<cfg> reversed;
+                          static_for<0, 2>::apply(
+                              [&](auto _d)
+                              {
+                                  static constexpr std::size_t d = _d();
+                                  reversed[d].stencil            = line_stencil<2, d>(1, 0);
+                              });
+                          auto other = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{}, reversed);
+                          try
+                          {
+                              auto sum = first + other;
+                              FAIL() << "the schemes have different stencils";
+                          }
+                          catch (const std::invalid_argument& error)
+                          {
+                              EXPECT_NE(std::string(error.what()).find("stencils differ in the direction 0"), std::string::npos)
+                                  << error.what();
+                          }
+                          EXPECT_THROW(other + first, std::invalid_argument);
+
+                          // another direction of the flux
+                          FluxDefinition<cfg> turned;
+                          turned[1].direction(0) = 1;
+                          turned[1].direction(1) = 0;
+                          auto turned_scheme     = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{}, turned);
+                          EXPECT_THROW(first + turned_scheme, std::invalid_argument);
+
+                          // the sum of schemes of the same stencils reads them
+                          auto sum = first + same;
+                          auto v   = evaluate(sum, input);
+                          auto a   = evaluate(first, input);
+                          auto b   = evaluate(same, input);
+                          for (std::size_t k = 0; k < a.size(); ++k)
+                          {
+                              a[k] += b[k];
+                          }
+                          EXPECT_LT(max_relative_difference(v, a), relative_tolerance);
+                      });
+    }
+
+    // The tables are decided per direction: a periodic direction runs the legacy traversal, the others the tables
+    TEST(flux_kernel_scheme, tables_per_direction)
+    {
+        with_periodic_mesh({true, false},
+                           [&](auto& mesh)
+                           {
+                               using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                               auto input  = make_field<Field>(mesh, 0.45);
+                               auto legacy = make_test_scheme<Field, 2>();
+                               auto typed  = kernel_scheme<Field, 2>();
+                               EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+
+                               EXPECT_FALSE(typed.flux_tables_report(0).used);
+                               EXPECT_TRUE(typed.flux_tables_report(0).requested);
+                               EXPECT_FALSE(typed.flux_tables_report(0).applicable);
+                               EXPECT_EQ(typed.flux_tables_report(0).reason, FluxTablesFallback::periodic_direction);
+                               EXPECT_TRUE(typed.flux_tables_report(1).used);
+                               EXPECT_EQ(typed.flux_tables_report(1).reason, FluxTablesFallback::none);
+                           });
+    }
+
+    // The fallback is observable and can warn once
+    TEST(flux_kernel_scheme, fallback_report_and_warning)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input  = make_field<Field>(mesh, 0.15);
+
+                          auto typed               = kernel_scheme<Field, 2>();
+                          typed.finer_level_flux() = 1;
+                          typed.warn_on_flux_tables_fallback();
+                          testing::internal::CaptureStderr();
+                          evaluate(typed, input);
+                          evaluate(typed, input);
+                          const std::string warning = testing::internal::GetCapturedStderr();
+                          for (std::size_t d = 0; d < 2; ++d)
+                          {
+                              EXPECT_FALSE(typed.flux_tables_report(d).used);
+                              EXPECT_EQ(typed.flux_tables_report(d).reason, FluxTablesFallback::finer_level_flux);
+                          }
+                          // once per direction
+                          std::size_t n_warnings = 0;
+                          for (auto at = warning.find("runs without flux tables"); at != std::string::npos;
+                               at      = warning.find("runs without flux tables", at + 1))
+                          {
+                              ++n_warnings;
+                          }
+                          EXPECT_EQ(n_warnings, 2u) << warning;
+
+                          // no warning, and the tables used, without finer levels
+                          auto quiet = kernel_scheme<Field, 2>();
+                          quiet.warn_on_flux_tables_fallback();
+                          testing::internal::CaptureStderr();
+                          evaluate(quiet, input);
+                          EXPECT_TRUE(testing::internal::GetCapturedStderr().empty());
+                          EXPECT_TRUE(quiet.flux_tables_report(0).used);
+                      });
+    }
+
+    // The settings are the ones of the other schemes: the getter of enable_max_level_flux, copied by the compositions
+    TEST(flux_kernel_scheme, settings_are_shared_with_flux_based_scheme)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto typed  = kernel_scheme<Field, 2>();
+                          auto legacy = make_test_scheme<Field, 2>();
+                          EXPECT_FALSE(typed.enable_max_level_flux());
+                          typed.enable_max_level_flux(true);
+                          legacy.enable_max_level_flux(true);
+                          EXPECT_TRUE(typed.enable_max_level_flux());
+                          EXPECT_EQ(typed.finer_level_flux(), legacy.finer_level_flux());
+                          EXPECT_TRUE(typed.enable_finer_level_flux());
+                          typed.include_boundary_fluxes(false);
+                          auto scaled = 2. * typed;
+                          EXPECT_FALSE(scaled.include_boundary_fluxes());
+                          EXPECT_TRUE(scaled.enable_max_level_flux());
+                          auto erased = erase_flux_kernel(typed);
+                          EXPECT_FALSE(erased.include_boundary_fluxes());
+                          EXPECT_TRUE(erased.enable_max_level_flux());
+                      });
+    }
 }

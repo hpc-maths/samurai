@@ -269,4 +269,82 @@ namespace samurai
                           EXPECT_NE(&mesh.entry_tables().get(no_boundary, mesh), &first);
                       });
     }
+
+    // the tables are decided per direction: the periodicity or the flux of one direction does not take the tables away from
+    // the others, and the report says what each direction did
+    TEST(flux_tables, decided_per_direction)
+    {
+        with_periodic_mesh({true, false},
+                           [&](auto& mesh)
+                           {
+                               using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                               using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 0), FluxTablesFallback::periodic_direction);
+                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 1), FluxTablesFallback::none);
+                               EXPECT_FALSE(detail::flux_tables_applicable<cfg>(mesh, 0));
+                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, 1), FluxTablesFallback::finer_level_flux);
+
+                               auto input  = make_input<Field>(mesh, 0.5);
+                               auto legacy = make_test_scheme<Field, 2>();
+                               auto tables = make_test_scheme<Field, 2>();
+
+                               // not requested: applicable in the second direction, but not used
+                               expect_same_as_legacy(evaluate(tables, input), evaluate(legacy, input));
+                               EXPECT_FALSE(tables.flux_tables_report(1).requested);
+                               EXPECT_TRUE(tables.flux_tables_report(1).applicable);
+                               EXPECT_FALSE(tables.flux_tables_report(1).used);
+                               EXPECT_EQ(tables.flux_tables_report(1).reason, FluxTablesFallback::not_requested);
+
+                               tables.use_flux_tables();
+                               expect_same_as_legacy(evaluate(tables, input), evaluate(legacy, input));
+                               EXPECT_FALSE(tables.flux_tables_report(0).used);
+                               EXPECT_EQ(tables.flux_tables_report(0).reason, FluxTablesFallback::periodic_direction);
+                               EXPECT_TRUE(tables.flux_tables_report(1).requested);
+                               EXPECT_TRUE(tables.flux_tables_report(1).used);
+                               EXPECT_EQ(tables.flux_tables_report(1).reason, FluxTablesFallback::none);
+                           });
+
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input  = make_input<Field>(mesh, 0.25);
+
+                          // a non-conservative flux in the first direction only
+                          auto mixed = make_test_scheme<Field, 2>();
+                          mixed.use_flux_tables();
+                          mixed.flux_definition()[0].flux_function = mixed.flux_definition()[0].flux_function_as_conservative();
+                          auto reference                           = make_test_scheme<Field, 2>();
+                          expect_same_as_legacy(evaluate(mixed, input), evaluate(reference, input));
+                          EXPECT_EQ(mixed.flux_tables_report(0).reason, FluxTablesFallback::non_conservative_flux);
+                          EXPECT_FALSE(mixed.flux_tables_report(0).used);
+                          EXPECT_TRUE(mixed.flux_tables_report(1).used);
+
+                          // a missing flux function: nothing is computed in this direction
+                          auto missing = make_test_scheme<Field, 2>();
+                          missing.use_flux_tables();
+                          missing.flux_definition()[0].cons_flux_function = nullptr;
+                          evaluate(missing, input);
+                          EXPECT_EQ(missing.flux_tables_report(0).reason, FluxTablesFallback::no_flux_function);
+                          EXPECT_TRUE(missing.flux_tables_report(1).used);
+
+                          // the warning is printed once per direction and reason
+                          auto warning = make_test_scheme<Field, 2>();
+                          warning.use_flux_tables();
+                          warning.finer_level_flux() = 1;
+                          warning.warn_on_flux_tables_fallback();
+                          testing::internal::CaptureStderr();
+                          evaluate(warning, input);
+                          evaluate(warning, input);
+                          const std::string text = testing::internal::GetCapturedStderr();
+                          std::size_t count      = 0;
+                          for (auto at = text.find("runs without flux tables"); at != std::string::npos;
+                               at      = text.find("runs without flux tables", at + 1))
+                          {
+                              ++count;
+                          }
+                          EXPECT_EQ(count, 2u) << text;
+                          EXPECT_EQ(warning.flux_tables_report(0).reason, FluxTablesFallback::finer_level_flux);
+                      });
+    }
 }
