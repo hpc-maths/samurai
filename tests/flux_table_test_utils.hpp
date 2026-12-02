@@ -123,6 +123,26 @@ namespace samurai::test
         f(u.mesh());
     }
 
+    // 2D mesh of the unit square adapted around a blob, periodic in the directions given, with level jumps
+    template <class Func>
+    void with_periodic_mesh(const std::array<bool, 2>& periodic, Func&& f)
+    {
+        constexpr std::size_t dim = 2;
+        auto config = mesh_config<dim>().min_level(2).max_level(6).max_stencil_radius(1).periodic(periodic).disable_args_parse();
+        auto mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        auto u      = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          const double x = cell.center(0) - 0.4;
+                          const double y = cell.center(1) - 0.6;
+                          u[cell]        = std::tanh(40 * (std::sqrt(x * x + y * y) - 0.2));
+                      });
+        make_bc<Neumann<1>>(u, 0.);
+        make_MRAdapt(u)(mra_config().epsilon(1e-3));
+        f(u.mesh());
+    }
+
     template <std::size_t dim, class Func>
     void with_3d_mesh(Func&& f)
     {
