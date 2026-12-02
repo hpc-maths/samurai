@@ -48,7 +48,10 @@ These members belong to the specializations of `samurai::NormalFluxDefinition`, 
 :undoc-members:
 ```
 
-```{doxygenfunction} samurai::make_flux_based_scheme
+```{doxygenfunction} samurai::make_flux_based_scheme(const FluxDefinition<cfg> &flux_definition)
+```
+
+```{doxygenfunction} samurai::make_flux_based_scheme(const Kernel &kernel, const FluxDefinition<cfg> &flux_definition)
 ```
 
 ```{doxygenfunction} samurai::make_divergence(const FluxDefinition<cfg> &flux_definition)
