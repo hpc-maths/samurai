@@ -6,11 +6,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <type_traits>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 #include <samurai/bc.hpp>
 #include <samurai/domain_builder.hpp>
@@ -158,5 +161,22 @@ namespace samurai::test
         auto u = input;
         auto v = scheme(u);
         return std::vector<double>(v.data(), v.data() + v.array().size());
+    }
+
+    // The values of a scheme evaluated from the flux tables against the same scheme evaluated by the legacy
+    // application. Both add the fluxes of a cell in the same order, so the values are equal bit for bit, except
+    // with OpenMP: the legacy application then adds the contributions of the interfaces with atomic updates,
+    // in an order of its own (a difference of a few ulps), while the tables keep one order.
+    inline void expect_same_as_legacy(const std::vector<double>& values, const std::vector<double>& legacy)
+    {
+#ifdef SAMURAI_WITH_OPENMP
+        ASSERT_EQ(values.size(), legacy.size());
+        for (std::size_t i = 0; i < values.size(); ++i)
+        {
+            EXPECT_NEAR(values[i], legacy[i], 1e-11 * (1. + std::abs(legacy[i]))) << "at " << i;
+        }
+#else
+        EXPECT_EQ(values, legacy);
+#endif
     }
 }

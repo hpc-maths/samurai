@@ -269,7 +269,7 @@ namespace samurai
                               f[0] = 0.5 * (v[0][0] * v[0][0] + v[1][0] * v[1][0]) + static_cast<double>(d) * v[0][0];
                           };
                           auto typed = make_flux_based_scheme<cfg>(kernel);
-                          EXPECT_EQ(evaluate(typed, u), evaluate(legacy, u));
+                          expect_same_as_legacy(evaluate(typed, u), evaluate(legacy, u));
                       });
     }
 
