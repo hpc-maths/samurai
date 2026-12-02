@@ -77,7 +77,9 @@ namespace samurai
     // A kernel that can specialise itself for a direction known at run time, so that the loop over the interfaces of a table, which
     // has a single direction, calls a kernel whose direction the compiler knows (see the interface description above).
     template <class Kernel>
-    concept direction_binding_flux_kernel = requires(const Kernel& kernel, std::size_t d) { kernel.bind_direction(d, detail::direction_probe{}); };
+    concept direction_binding_flux_kernel = requires(const Kernel& kernel, std::size_t d) {
+        kernel.bind_direction(d, detail::direction_probe{});
+    };
 
     namespace detail
     {
