@@ -13,8 +13,16 @@ static constexpr std::size_t dim = 2;
 // Speed of the transport of u in each direction
 static constexpr std::array<double, dim> speed{1., 0.5};
 
-// Rusanov flux of the flux speed[D] * u^2 / 2, in the direction D known at
-// compile time
+// Rusanov flux of the flux speed[d] * u^2 / 2 between two cells, in the
+// direction d
+SAMURAI_ALWAYS_INLINE double rusanov(std::size_t d, double left, double right)
+{
+    return 0.5 * speed[d] * 0.5 * (left * left + right * right)
+         - 0.5 * speed[d] * std::max(std::abs(left), std::abs(right))
+               * (right - left);
+}
+
+// A flux kernel specialised for the direction D, known at compile time
 template <std::size_t D>
 struct BoundRusanov
 {
@@ -24,11 +32,7 @@ struct BoundRusanov
                     double /* h */,
                     double* flux) const
     {
-        const double left  = u[0][0];
-        const double right = u[1][0];
-        flux[0] = 0.5 * speed[D] * 0.5 * (left * left + right * right)
-                - 0.5 * speed[D] * std::max(std::abs(left), std::abs(right))
-                      * (right - left);
+        flux[0] = rusanov(D, u[0][0], u[1][0]);
     }
 };
 
@@ -37,21 +41,16 @@ struct Rusanov
 {
     void operator()(std::size_t d,
                     const std::array<const double*, 2>& u,
-                    double h,
+                    double /* h */,
                     double* flux) const
     {
-        const double left  = u[0][0];
-        const double right = u[1][0];
-        flux[0] = 0.5 * speed[d] * 0.5 * (left * left + right * right)
-                - 0.5 * speed[d] * std::max(std::abs(left), std::abs(right))
-                      * (right - left);
-        (void)h;
+        flux[0] = rusanov(d, u[0][0], u[1][0]);
     }
 
-    // Called once per direction and per mesh, before the loop over the faces.
-    // It must return void and call loop(bound) with a kernel specialised for d.
-    // static_for turns the direction known at run time into a template
-    // parameter.
+    // Called at each evaluation of the scheme, once per direction, even when
+    // the faces are recorded: keep it cheap. It must return void and call
+    // loop(bound) with a kernel specialised for d. static_for turns the
+    // direction known at run time into a template parameter.
     template <class Loop>
     void bind_direction(std::size_t d, Loop&& loop) const
     {
@@ -105,11 +104,7 @@ int main(int argc, char** argv)
                    const samurai::StencilData<cfg>&,
                    const samurai::StencilValues<cfg>& values)
             {
-                const double left  = values[0];
-                const double right = values[1];
-                flux = 0.5 * speed[d] * 0.5 * (left * left + right * right)
-                     - 0.5 * speed[d] * std::max(std::abs(left), std::abs(right))
-                           * (right - left);
+                flux = rusanov(d, values[0], values[1]);
             };
         });
     auto legacy = samurai::make_flux_based_scheme(definition);
