@@ -46,9 +46,10 @@
 //
 // which calls `loop(bound)` with a kernel `bound`, of any type satisfying the interface above (it ignores the `d` it is
 // given), that is specialised for the direction d: typically a type holding the direction as a template parameter, so that
-// its operator() does not branch on it at each interface. A table has one direction, hence one call per table. Declare its
-// return type `void`, not `auto`: a bind_direction that returns something is a compile error. The kernels of the algebra (scaled, sum) and
-// the erased kernel do not bind the direction themselves: an erased kernel binds the one of the kernel it holds.
+// its operator() does not branch on it at each interface. A table has one direction, hence one call per table.
+// bind_direction must return void, explicitly or through deduction, and call loop(bound). A non-void return type is rejected
+// at compile time. The kernels of the algebra (scaled, sum) and the erased kernel do not bind the direction themselves: an erased kernel
+// binds the one of the kernel it holds.
 //
 // The kernel is called from the table loop, which is a template on its type: the body is inlined.
 namespace samurai

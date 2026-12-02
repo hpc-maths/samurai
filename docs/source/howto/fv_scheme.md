@@ -294,7 +294,7 @@ auto du     = scheme(u);
 ```
 
 `scalar * scheme`, `-scheme` and `scheme1 + scheme2` keep the kernel type, and a scheme with a kernel can be one of the operators of `make_operator_sum`.
-The two schemes of a sum must have the same direction and the same stencil in every direction, because the sum reads the cells of one stencil: otherwise `scheme1 + scheme2` throws `std::invalid_argument`.
+The two schemes of a sum must have the same direction and the same stencil in every direction, because the sum reads the cells of one stencil, and the same `include_boundary_fluxes()` and `finer_level_flux()`, because the sum has one of each: otherwise `scheme1 + scheme2` throws `std::invalid_argument`.
 A scheme with a kernel has no Jacobian, so it cannot be solved implicitly.
 
 A kernel may also have `prepare(d, input, n_cells, buffer)`, which the scheme calls once per direction to fill `buffer` with what the kernel reads in place of the input, for each of the `n_cells` stored cells: the primitive variables of the conserved ones, for instance.
@@ -303,7 +303,8 @@ Kernels that prepare their values cannot be added to each other.
 A kernel whose formula depends on the direction can have it as a template parameter, so that the loop over the faces does not branch on the direction at each face.
 For that, give the kernel `template <class Loop> void bind_direction(std::size_t d, Loop&& loop) const`.
 The scheme calls it at each evaluation, once per direction, even when the tables are already recorded, so keep it cheap, and `bind_direction` calls `loop(bound)` with a kernel `bound` specialised for `d`.
-Declare its return type `void` and call `loop(bound)` inside it: the scheme ignores what `bind_direction` returns, and one that does not return `void` is not used as a binding.
+`bind_direction` must return `void`, explicitly or through deduction, and call `loop(bound)`.
+A non-void return type is rejected at compile time.
 `samurai::static_for` turns the direction known at run time into a template parameter.
 The complete example below compares the scheme with the same flux written as a `std::function`:
 
