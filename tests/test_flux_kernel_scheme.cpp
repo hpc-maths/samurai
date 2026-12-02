@@ -542,12 +542,15 @@ namespace samurai
         };
     }
 
-    // A bind_direction that does not return void is not a binding: the kernel is called as any other kernel, and gives its flux
-    // instead of a silent zero
+    // A bind_direction that does not return void is a compile error in a scheme, since its return value is ignored and
+    // the kernel would silently lose the specialisation: the concepts tell it apart
     TEST(flux_kernel_scheme, bind_direction_must_return_void)
     {
+        static_assert(has_bind_direction<ReturningBindKernel<2, 2>>);
         static_assert(!direction_binding_flux_kernel<ReturningBindKernel<2, 2>>);
+        static_assert(has_bind_direction<DeducedBindKernel<2, 2>>);
         static_assert(direction_binding_flux_kernel<DeducedBindKernel<2, 2>>);
+        static_assert(!has_bind_direction<TestKernel<2, 2>>);
 
         with_box_mesh(1,
                       [&](auto& mesh)
@@ -557,7 +560,6 @@ namespace samurai
                           auto input  = make_field<Field>(mesh, 0.55);
 
                           auto reference = evaluate(kernel_scheme<Field, 2>(), input);
-                          EXPECT_EQ(evaluate(make_flux_based_scheme<cfg>(ReturningBindKernel<2, 2>{}), input), reference);
                           EXPECT_EQ(evaluate(make_flux_based_scheme<cfg>(DeducedBindKernel<2, 2>{}), input), reference);
                           bool non_zero = false;
                           for (const double value : reference)
@@ -706,6 +708,203 @@ namespace samurai
                           auto erased = erase_flux_kernel(typed);
                           EXPECT_FALSE(erased.include_boundary_fluxes());
                           EXPECT_TRUE(erased.enable_max_level_flux());
+                      });
+    }
+
+    namespace
+    {
+        // The std::function scheme of the flux of the squared values plus one, as SquaringKernel and PreparedKernel compute it
+        template <class Field, std::size_t S>
+        auto make_squared_function_scheme()
+        {
+            using cfg                = FluxConfig<SchemeType::NonLinear, S, Field, Field>;
+            constexpr std::size_t nc = Field::n_comp;
+
+            FluxDefinition<cfg> flux;
+            static_for<0, Field::dim>::apply(
+                [&](auto integral_constant_d)
+                {
+                    static constexpr std::size_t d = decltype(integral_constant_d)::value;
+                    flux[d].cons_flux_function     = [](FluxValue<cfg>& f, const StencilData<cfg>& data, const StencilValues<cfg>& values)
+                    {
+                        std::array<std::array<double, nc>, S> u;
+                        for (std::size_t s = 0; s < S; ++s)
+                        {
+                            for (std::size_t c = 0; c < nc; ++c)
+                            {
+                                u[s][c] = values[s][c] * values[s][c] + 1.;
+                            }
+                        }
+                        std::array<double, nc> result;
+                        test_flux<S, nc>(d, u, data.cell_length, result);
+                        for (std::size_t c = 0; c < nc; ++c)
+                        {
+                            f[c] = result[c];
+                        }
+                    };
+                });
+            return make_flux_based_scheme(flux);
+        }
+
+        // The typed kernels on the legacy path with the fluxes at max_level (finer_level_flux() = -1), against the std::function
+        // schemes of the same fluxes, on a mesh with several level gaps
+        template <std::size_t S, class Mesh>
+        void expect_max_level_flux_same_as_function(Mesh& mesh, double seed)
+        {
+            using Field = VectorField<Mesh, double, 2>;
+            using cfg   = FluxConfig<SchemeType::NonLinear, S, Field, Field>;
+
+            const auto& cells = mesh[Mesh::mesh_id_t::cells];
+            // Several level gaps (a subdomain only holds part of the levels with MPI)
+#ifndef SAMURAI_WITH_MPI
+            EXPECT_GE(cells.max_level() - cells.min_level(), 2u);
+#else
+            EXPECT_GE(cells.max_level(), cells.min_level());
+#endif
+            auto input = make_field<Field>(mesh, seed);
+
+            auto legacy               = make_test_scheme<Field, S>();
+            auto typed                = kernel_scheme<Field, S>();
+            legacy.finer_level_flux() = -1;
+            typed.finer_level_flux()  = -1;
+            EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+            for (std::size_t d = 0; d < 2; ++d)
+            {
+                EXPECT_FALSE(typed.flux_tables_report(d).used);
+                EXPECT_EQ(typed.flux_tables_report(d).reason, FluxTablesFallback::finer_level_flux);
+            }
+
+            // a kernel that prepares its values: each stencil cell prepared after the prediction
+            std::size_t n_calls = 0;
+            std::size_t n_cells = 0;
+            PreparedKernel<S, 2> kernel{{}, &n_calls, &n_cells};
+            auto prepared                     = make_flux_based_scheme<cfg>(kernel);
+            auto squared_legacy               = make_squared_function_scheme<Field, S>();
+            prepared.finer_level_flux()       = -1;
+            squared_legacy.finer_level_flux() = -1;
+            EXPECT_LT(max_relative_difference(evaluate(prepared, input), evaluate(squared_legacy, input)), relative_tolerance);
+
+            // enable_max_level_flux(true) is the same setting
+            auto enabled = kernel_scheme<Field, S>();
+            enabled.enable_max_level_flux(true);
+            EXPECT_EQ(enabled.finer_level_flux(), -1);
+            EXPECT_LT(max_relative_difference(evaluate(enabled, input), evaluate(legacy, input)), relative_tolerance);
+        }
+    }
+
+    TEST(flux_kernel_scheme, max_level_flux_stencil_of_two_cells)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          expect_max_level_flux_same_as_function<2>(mesh, 0.35);
+                      });
+#ifndef SAMURAI_WITH_MPI // DomainBuilder is not implemented with MPI
+        with_hole_mesh(1,
+                       [&](auto& mesh)
+                       {
+                           expect_max_level_flux_same_as_function<2>(mesh, 0.45);
+                       });
+#endif
+    }
+
+    TEST(flux_kernel_scheme, max_level_flux_stencil_of_four_cells)
+    {
+        with_box_mesh(2,
+                      [&](auto& mesh)
+                      {
+                          expect_max_level_flux_same_as_function<4>(mesh, 0.65);
+                      });
+    }
+
+    // The fallback follows the geometry that the user changes between two applications of the same explicit application
+    TEST(flux_kernel_scheme, fallback_follows_the_geometry_changed_after_a_first_application)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_field<Field>(mesh, 0.6);
+
+                          auto apply = [&](auto& explicit_scheme)
+                          {
+                              auto u = input;
+                              auto v = explicit_scheme.apply_to(u);
+                              return std::vector<double>(v.data(), v.data() + v.array().size());
+                          };
+
+                          auto typed               = kernel_scheme<Field, 2>();
+                          typed.finer_level_flux() = 1; // the legacy traversal
+                          auto explicit_scheme     = make_explicit(typed);
+                          const auto first         = apply(explicit_scheme);
+
+                          // the same scheme on the stencils read in the other order
+                          FluxDefinition<cfg> reversed;
+                          static_for<0, 2>::apply(
+                              [&](auto _d)
+                              {
+                                  static constexpr std::size_t d     = _d();
+                                  typed.flux_definition()[d].stencil = line_stencil<2, d>(1, 0);
+                                  reversed[d].stencil                = line_stencil<2, d>(1, 0);
+                              });
+                          auto fresh               = make_flux_based_scheme<cfg>(TestKernel<2, 2>{}, reversed);
+                          fresh.finer_level_flux() = 1;
+                          const auto second        = apply(explicit_scheme);
+                          EXPECT_NE(first, second);
+                          expect_same_as_legacy(second, evaluate(fresh, input));
+
+                          // and the settings changed in between
+                          typed.include_boundary_fluxes(false);
+                          fresh.include_boundary_fluxes(false);
+                          expect_same_as_legacy(apply(explicit_scheme), evaluate(fresh, input));
+                      });
+    }
+
+    // The conversion to a FluxBasedScheme and the legacy adapter take every setting of the scheme
+    TEST(flux_kernel_scheme, settings_are_copied_to_the_flux_based_scheme)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto typed  = kernel_scheme<Field, 2>();
+                          typed.set_name("typed");
+                          typed.finer_level_flux() = 1;
+                          typed.include_boundary_fluxes(false);
+                          typed.warn_on_flux_tables_fallback();
+                          const auto converted = typed.to_flux_based_scheme();
+                          EXPECT_EQ(converted.name(), "typed");
+                          EXPECT_EQ(converted.finer_level_flux(), 1);
+                          EXPECT_FALSE(converted.include_boundary_fluxes());
+                          EXPECT_TRUE(converted.warns_on_flux_tables_fallback());
+                      });
+    }
+
+    // The sum has one include_boundary_fluxes() and one finer_level_flux(): schemes that differ in them are rejected
+    TEST(flux_kernel_scheme, sum_needs_the_same_evaluation_settings)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+
+                          auto first = kernel_scheme<Field, 2>();
+                          auto other = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
+                          EXPECT_NO_THROW(first + other);
+
+                          first.include_boundary_fluxes(false);
+                          EXPECT_THROW(first + other, std::invalid_argument);
+                          EXPECT_THROW(other + first, std::invalid_argument);
+                          other.include_boundary_fluxes(false);
+                          EXPECT_NO_THROW(first + other);
+
+                          first.finer_level_flux() = 1;
+                          EXPECT_THROW(first + other, std::invalid_argument);
+                          EXPECT_THROW(other + first, std::invalid_argument);
+                          other.finer_level_flux() = 1;
+                          EXPECT_NO_THROW(first + other);
                       });
     }
 }
