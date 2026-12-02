@@ -36,6 +36,7 @@ samurai_snippet_output(bc_custom)
 samurai_snippet_output(fv_laplacian)
 samurai_snippet_output(fv_gradient)
 samurai_snippet_output(fv_upwind)
+samurai_snippet_output(fv_flux_kernel)
 # The gap between the Jacobian and its finite differences is round-off: its
 # digits change with the processor, keep only its exponent
 samurai_snippet_output(fv_burgers

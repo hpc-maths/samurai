@@ -1,0 +1,1 @@
+same result as the std::function flux, up to round-off: true

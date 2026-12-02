@@ -253,20 +253,29 @@ Keep it for small functions called for every face, and time the scheme before an
 
 A conservative `SchemeType::NonLinear` flux is applied face by face through a `std::function`, and the faces are found by traversing set expressions at each application.
 Two options, which you can use one after the other, remove most of that cost.
-Both need a flux that does not read the coordinates or the level of its cells, and a scheme without fluxes at finer levels, periodic direction or parameter field: outside these conditions the scheme keeps the evaluation above, and gives the same result.
+They are decided for each direction: a direction where they do not apply (fluxes at finer levels, a periodic direction, a parameter field, a non-conservative flux function) keeps the evaluation above and gives the same result, while the other directions use them.
+`scheme.flux_tables_report(d)` tells, after an application, whether the direction `d` was requested, applicable and used, and the reason of a fallback; `scheme.warn_on_flux_tables_fallback()` prints that reason once on the standard error.
 
-**Flux tables.** Ask the scheme to record its faces once per mesh, as runs of consecutive faces, and to read them back at each application:
+**Flux tables.** Ask a scheme made from a `FluxDefinition` to record its faces once per mesh, as runs of consecutive faces, and to read them back at each application.
+
+```{warning}
+With the tables, the flux function is called with the `cells` of the `samurai::StencilData` left empty.
+A flux that reads the coordinates or the level of its cells from `data.cells` does not give the same result, and must not enable the option.
+`data.cell_length` stays valid.
+Prefer a flux kernel when you are not sure what your flux reads.
+```
 
 ```c++
 auto scheme = samurai::make_flux_based_scheme(flux);
 scheme.use_flux_tables();
 ```
 
-The flux function is still called through its `std::function`, with the `cells` of the `samurai::StencilData` left empty, and the result is the same, bit for bit.
+The flux function is still called through its `std::function`, and the result is the same, bit for bit.
 The tables follow the mesh: they are dropped when it adapts.
 
-**Flux kernels.** Give the flux as a functor instead of a `FluxDefinition`.
-The compiler then inlines it into the loop over the faces, and the result matches the `std::function` version up to round-off.
+**Flux kernels.** This is the safe path: give the flux as a functor instead of a `FluxDefinition`.
+The kernel receives the values of the stencil and the length of the cells, never their coordinates or level, so it cannot depend on what the tables leave out.
+The compiler inlines it into the loop over the faces, and the result matches the `std::function` version up to round-off.
 The kernel receives, for each cell of the stencil, a pointer to its components, then the length of the cells the flux is computed on, and assigns the components of the flux in the positive direction `d`:
 
 ```c++
@@ -285,14 +294,27 @@ auto du     = scheme(u);
 ```
 
 `scalar * scheme`, `-scheme` and `scheme1 + scheme2` keep the kernel type, and a scheme with a kernel can be one of the operators of `make_operator_sum`.
+The two schemes of a sum must have the same direction and the same stencil in every direction, because the sum reads the cells of one stencil: otherwise `scheme1 + scheme2` throws `std::invalid_argument`.
 A scheme with a kernel has no Jacobian, so it cannot be solved implicitly.
 
 A kernel may also have `prepare(d, input, n_cells, buffer)`, which the scheme calls once per direction to fill `buffer` with what the kernel reads in place of the input, for each of the `n_cells` stored cells: the primitive variables of the conserved ones, for instance.
 Kernels that prepare their values cannot be added to each other.
 
-A kernel whose formula depends on the direction through a template parameter can also have `template <class Loop> void bind_direction(std::size_t d, Loop&& loop) const`, declared with a `void` return type.
-The scheme calls it once per table, which has a single direction, and `bind_direction` calls `loop(bound)` with a kernel `bound` specialised for `d`, typically a type holding `d` as a template parameter.
-The loop over the interfaces then calls `bound` and the compiler inlines a formula that does not branch on the direction, which is faster than dispatching on `d` for each interface.
+A kernel whose formula depends on the direction can have it as a template parameter, so that the loop over the faces does not branch on the direction at each face.
+For that, give the kernel `template <class Loop> void bind_direction(std::size_t d, Loop&& loop) const`.
+The scheme calls it once per table, which has a single direction, and `bind_direction` calls `loop(bound)` with a kernel `bound` specialised for `d`.
+Declare its return type `void` and call `loop(bound)` inside it: the scheme ignores what `bind_direction` returns, and one that does not return `void` is not used as a binding.
+`samurai::static_for` turns the direction known at run time into a template parameter.
+The complete example below compares the scheme with the same flux written as a `std::function`:
+
+```{literalinclude} snippet/fv_scheme/fv_flux_kernel.cpp
+  :language: c++
+```
+
+```{literalinclude} snippet/fv_scheme/fv_flux_kernel_output.txt
+  :language: text
+```
+
 The scaled and summed kernels do not bind the direction; an erased kernel binds the direction of the kernel it holds.
 
 To hold schemes with different kernels in one container, or to choose a kernel at run time, hide the kernel type with `samurai::erase_flux_kernel(scheme)`: the scheme then calls its kernel through one indirect call per table of faces instead of one per face.
