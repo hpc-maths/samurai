@@ -3,9 +3,15 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cassert>
 #include <iomanip>
+#include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+
+#include <fmt/format.h>
 
 #include "../../explicit_scheme.hpp"
 #include "../FV_scheme.hpp"
@@ -25,41 +31,9 @@ namespace samurai
     template <class cfg, class Kernel>
     typename NormalFluxDefinition<cfg>::cons_flux_func make_cons_flux_function(const Kernel& kernel, std::size_t d)
     {
-        using traits = detail::flux_kernel_traits<cfg>;
-        using T      = typename traits::value_type;
-
         return [kernel, d](FluxValue<cfg>& flux, const StencilData<cfg>& data, const StencilValues<cfg>& values)
         {
-            std::array<std::array<T, traits::n_comp>, traits::stencil> raw;
-            std::array<const T*, traits::stencil> pointers;
-            for (std::size_t s = 0; s < traits::stencil; ++s)
-            {
-                for (std::size_t c = 0; c < traits::n_comp; ++c)
-                {
-                    if constexpr (cfg::input_field_t::is_scalar)
-                    {
-                        raw[s][c] = values[s];
-                    }
-                    else
-                    {
-                        raw[s][c] = values[s](c);
-                    }
-                }
-                pointers[s] = raw[s].data();
-            }
-            std::array<T, traits::out_n_comp> result;
-            detail::call_flux_kernel<traits::stencil, traits::n_comp>(kernel, d, pointers, data.cell_length, result.data());
-            for (std::size_t c = 0; c < traits::out_n_comp; ++c)
-            {
-                if constexpr (cfg::output_field_t::is_scalar)
-                {
-                    flux = result[c];
-                }
-                else
-                {
-                    flux(static_cast<flux_index_type>(c)) = result[c];
-                }
-            }
+            KernelFluxFunction<cfg, Kernel>(kernel, d).conservative(flux, data, values);
         };
     }
 
@@ -74,12 +48,18 @@ namespace samurai
      *
      * It is applied, composed (`scalar * scheme`, `scheme1 + scheme2`) and added to others as a FluxBasedScheme is, and
      * has no Jacobian: it cannot be assembled. The direction and the stencil of each direction come from the
-     * FluxDefinition it is given, whose functions are not used. When the flux tables do not apply (fluxes at finer levels,
-     * periodic direction, parameter field, fields in another container than xtensor's, a stencil larger than the
-     * ghost width of the mesh) it runs the kernel through the std::function of a FluxBasedScheme, see to_flux_based_scheme().
+     * FluxDefinition it is given, whose functions are not used.
+     *
+     * The tables are decided per direction: a direction where they do not apply (fluxes at finer levels, periodicity in this
+     * direction, parameter field, fields in another container than xtensor's, a stencil larger than the ghost width of the
+     * mesh) runs the kernel on the legacy traversal of the interfaces, called directly and not through a std::function,
+     * while the other directions use the tables. flux_tables_report(d) says what the last application did and why
+     * (see NonLinearFluxSettings), and warn_on_flux_tables_fallback() prints it once.
      */
     template <class cfg, class bdry_cfg, class Kernel>
-    class FluxKernelScheme : public FVScheme<FluxKernelScheme<cfg, bdry_cfg, Kernel>, cfg, bdry_cfg>
+    class FluxKernelScheme : public FVScheme<FluxKernelScheme<cfg, bdry_cfg, Kernel>, cfg, bdry_cfg>,
+                             public BoundaryFluxSettings,
+                             public NonLinearFluxSettings<cfg::dim, cfg::stencil_size>
     {
         static_assert(cfg::scheme_type == SchemeType::NonLinear, "A scheme with a flux kernel is a non-linear scheme.");
 
@@ -127,39 +107,10 @@ namespace samurai
             return m_geometry;
         }
 
-        void include_boundary_fluxes(bool include)
-        {
-            m_include_boundary_fluxes = include;
-        }
-
-        bool include_boundary_fluxes() const
-        {
-            return m_include_boundary_fluxes;
-        }
-
-        int finer_level_flux() const
-        {
-            return m_finer_level_flux;
-        }
-
-        int& finer_level_flux()
-        {
-            return m_finer_level_flux;
-        }
-
-        bool enable_finer_level_flux() const
-        {
-            return m_finer_level_flux != 0;
-        }
-
-        void enable_max_level_flux(bool enable)
-        {
-            m_finer_level_flux = enable ? -1 : 0;
-        }
-
         /**
          * The same scheme as a FluxBasedScheme whose flux function calls the kernel, with one call through a
-         * std::function per interface. This is what runs when the flux tables do not apply.
+         * std::function per interface. The scheme itself does not run it through the std::function when the flux tables
+         * do not apply: it keeps this scheme for its geometry and settings and calls the kernel directly.
          */
         FluxBasedScheme<cfg, bdry_cfg> to_flux_based_scheme() const
         {
@@ -183,8 +134,8 @@ namespace samurai
             this->set_name(other.name());
             this->is_symmetric(other.is_symmetric());
             this->is_spd(other.is_spd());
-            m_include_boundary_fluxes = other.include_boundary_fluxes();
-            m_finer_level_flux        = other.finer_level_flux();
+            this->include_boundary_fluxes(other.include_boundary_fluxes());
+            this->copy_nonlinear_settings_from(other);
         }
 
       private:
@@ -195,14 +146,12 @@ namespace samurai
             scheme.set_name(this->name());
             scheme.is_symmetric(this->is_symmetric());
             scheme.is_spd(this->is_spd());
-            scheme.include_boundary_fluxes(m_include_boundary_fluxes);
-            scheme.finer_level_flux() = m_finer_level_flux;
+            scheme.include_boundary_fluxes(this->include_boundary_fluxes());
+            scheme.finer_level_flux() = this->finer_level_flux();
         }
 
         Kernel m_kernel;
         FluxDefinition<cfg> m_geometry;
-        bool m_include_boundary_fluxes = true;
-        int m_finer_level_flux         = args::finer_level_flux;
     };
 
     /**
@@ -229,10 +178,14 @@ namespace samurai
 
         void apply(std::size_t d, output_field_t& output_field, input_field_t& input_field) override
         {
-            if (detail::flux_tables_applicable<cfg>(input_field.mesh(), scheme().finer_level_flux()))
+            scheme().apply_directional_bc(input_field, d);
+            assert(input_field.ghosts_updated());
+
+            const auto blocker = detail::flux_tables_fallback<cfg>(input_field.mesh(), scheme().finer_level_flux(), d);
+            scheme().record_flux_tables_report(d, detail::make_flux_tables_report(true, blocker), scheme().name());
+
+            if (blocker == FluxTablesFallback::none)
             {
-                scheme().apply_directional_bc(input_field, d);
-                assert(input_field.ghosts_updated());
                 detail::apply_flux_tables<cfg>(scheme().kernel(),
                                                scheme().flux_definition()[d].stencil,
                                                scheme().include_boundary_fluxes(),
@@ -242,10 +195,29 @@ namespace samurai
             }
             else
             {
-                auto flux_based_scheme = scheme().to_flux_based_scheme();
-                make_explicit(flux_based_scheme).apply(d, output_field, input_field);
+                // The legacy traversal, calling the kernel directly. Its scheme only carries the geometry and the settings of this one;
+                // it is built once, not at each directional application.
+                auto& legacy = legacy_scheme();
+                make_explicit(legacy).apply_legacy(d, output_field, input_field, KernelFluxFunction<cfg, Kernel>(scheme().kernel(), d));
             }
         }
+
+      private:
+
+        using legacy_scheme_t = FluxBasedScheme<cfg, bdry_cfg>;
+
+        // The scheme of the legacy traversal. Rebuilt only if a setting it copies changed since.
+        legacy_scheme_t& legacy_scheme()
+        {
+            if (!m_legacy || m_legacy->include_boundary_fluxes() != scheme().include_boundary_fluxes()
+                || m_legacy->finer_level_flux() != scheme().finer_level_flux())
+            {
+                m_legacy = std::make_shared<legacy_scheme_t>(scheme().to_flux_based_scheme());
+            }
+            return *m_legacy;
+        }
+
+        std::shared_ptr<legacy_scheme_t> m_legacy;
     };
 
     /**
@@ -312,9 +284,37 @@ namespace samurai
         return (-1) * scheme;
     }
 
+    namespace detail
+    {
+        // Throws if two flux definitions differ in the direction or in the stencil of some direction.
+        template <class cfg>
+        void check_same_flux_geometry(const FluxDefinition<cfg>& first, const FluxDefinition<cfg>& second)
+        {
+            for (std::size_t d = 0; d < cfg::dim; ++d)
+            {
+                if (!std::equal(first[d].direction.begin(), first[d].direction.end(), second[d].direction.begin()))
+                {
+                    throw std::invalid_argument(fmt::format("Cannot add two schemes with a flux kernel: their directions differ in the "
+                                                            "direction {}.",
+                                                            d));
+                }
+                const auto key_first  = make_flux_rows_key(d, first[d].stencil, true);
+                const auto key_second = make_flux_rows_key(d, second[d].stencil, true);
+                if (key_first.stencil != key_second.stencil)
+                {
+                    throw std::invalid_argument(fmt::format("Cannot add two schemes with a flux kernel: their stencils differ in the "
+                                                            "direction {}. The sum reads the cells of the stencil of the first scheme, so "
+                                                            "the second kernel would read the wrong values.",
+                                                            d));
+                }
+            }
+        }
+    }
+
     /**
-     * `scheme1 + scheme2`, of the same configuration: a scheme whose kernel is the sum of the kernels, on the
-     * stencils of scheme1. Kernels that prepare their values cannot be added.
+     * `scheme1 + scheme2`, of the same configuration: a scheme whose kernel is the sum of the kernels. Both schemes must have
+     * the same direction and the same stencil in every direction, since the sum reads the cells of one stencil and gives the
+     * same values to both kernels: otherwise it throws `std::invalid_argument`. Kernels that prepare their values cannot be added.
      */
     template <class cfg, class bdry_cfg, class Kernel1, class Kernel2>
     auto operator+(const FluxKernelScheme<cfg, bdry_cfg, Kernel1>& scheme1, const FluxKernelScheme<cfg, bdry_cfg, Kernel2>& scheme2)
@@ -323,6 +323,8 @@ namespace samurai
         static_assert(!preparing_flux_kernel<Kernel1, value_type> && !preparing_flux_kernel<Kernel2, value_type>,
                       "Flux kernels that prepare their values cannot be added: they would need one buffer each.");
         using sum = SumFluxKernel<Kernel1, Kernel2, cfg::output_field_t::n_comp>;
+
+        detail::check_same_flux_geometry<cfg>(scheme1.flux_definition(), scheme2.flux_definition());
 
         FluxKernelScheme<cfg, bdry_cfg, sum> result(sum(scheme1.kernel(), scheme2.kernel()), scheme1.flux_definition());
         result.copy_settings_from(scheme1);

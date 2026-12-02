@@ -29,7 +29,8 @@ namespace samurai
      */
     template <class cfg, class bdry_cfg>
     class FluxBasedScheme<cfg, bdry_cfg, std::enable_if_t<cfg::scheme_type == SchemeType::NonLinear>>
-        : public FluxBasedSchemeBase<cfg, bdry_cfg>
+        : public FluxBasedSchemeBase<cfg, bdry_cfg>,
+          public NonLinearFluxSettings<cfg::dim, cfg::stencil_size>
     {
       public:
 
@@ -58,8 +59,8 @@ namespace samurai
 
       private:
 
-        int m_finer_level_flux = args::finer_level_flux;
-        bool m_flux_tables     = false;
+        using NonLinearFluxSettings<cfg::dim, cfg::stencil_size>::m_finer_level_flux;
+        bool m_flux_tables = false;
 
       public:
 
@@ -81,36 +82,6 @@ namespace samurai
         bool flux_tables_requested() const
         {
             return m_flux_tables;
-        }
-
-        int finer_level_flux() const
-        {
-            return m_finer_level_flux;
-        }
-
-        int& finer_level_flux()
-        {
-            return m_finer_level_flux;
-        }
-
-        bool enable_finer_level_flux() const
-        {
-            return m_finer_level_flux != 0;
-        }
-
-        void enable_max_level_flux(bool enable)
-        {
-            if (enable && dim > 1 && stencil_size > 4 && !args::refine_boundary) // cppcheck-suppress knownConditionTrueFalse
-            {
-                std::cerr << "Warning: for stencils larger than 4, computing fluxes at max_level may cause issues close to the boundary."
-                          << std::endl;
-            }
-            m_finer_level_flux = enable ? -1 : 0;
-        }
-
-        bool enable_max_level_flux() const
-        {
-            return m_finer_level_flux == -1;
         }
 
       private:
@@ -394,6 +365,22 @@ namespace samurai
         template <Run run_type = Run::Sequential, bool enable_finer_level_flux, class Func>
         void for_each_interior_interface(std::size_t d, input_field_t& field, Func&& apply_contrib)
         {
+            const auto& flux_def = flux_definition()[d];
+            auto flux_function   = flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
+            if (!flux_function)
+            {
+                return;
+            }
+            for_each_interior_interface_with<run_type, enable_finer_level_flux>(d, field, flux_function, std::forward<Func>(apply_contrib));
+        }
+
+        /**
+         * The same with the flux function given, a callable of the signature of FluxDefinition::flux_func instead of the
+         * one of the flux definition: a flux kernel can be called here without a std::function.
+         */
+        template <Run run_type = Run::Sequential, bool enable_finer_level_flux, class FluxFunction, class Func>
+        void for_each_interior_interface_with(std::size_t d, input_field_t& field, const FluxFunction& flux_function, Func&& apply_contrib)
+        {
             auto& mesh = field.mesh();
 
             // The neighbor subdomain may have a finer level or a coarser level than the current subdomain.
@@ -403,12 +390,6 @@ namespace samurai
             auto max_level = std::min(mesh.max_level(), mesh[mesh_id_t::cells].max_level() + 1);
 
             auto& flux_def = flux_definition()[d];
-
-            auto flux_function = flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
-            if (!flux_function)
-            {
-                return;
-            }
 
             FluxParameters<enable_finer_level_flux> flux_params;
             flux_params.max_level        = mesh.max_level();
@@ -519,6 +500,21 @@ namespace samurai
         template <Run run_type = Run::Sequential, bool enable_finer_level_flux, class Func>
         void for_each_boundary_interface(std::size_t d, input_field_t& field, Func&& apply_contrib)
         {
+            const auto& flux_def = flux_definition()[d];
+            auto flux_function   = flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
+            if (!flux_function)
+            {
+                return;
+            }
+            for_each_boundary_interface_with<run_type, enable_finer_level_flux>(d, field, flux_function, std::forward<Func>(apply_contrib));
+        }
+
+        /**
+         * The same with the flux function given, see for_each_interior_interface_with().
+         */
+        template <Run run_type = Run::Sequential, bool enable_finer_level_flux, class FluxFunction, class Func>
+        void for_each_boundary_interface_with(std::size_t d, input_field_t& field, const FluxFunction& flux_function, Func&& apply_contrib)
+        {
             auto& mesh = field.mesh();
 
             if (mesh.periodicity()[d])
@@ -527,12 +523,6 @@ namespace samurai
             }
 
             auto& flux_def = flux_definition()[d];
-
-            auto flux_function = flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
-            if (!flux_function)
-            {
-                return;
-            }
 
             for_each_level(mesh,
                            [&](auto level)
