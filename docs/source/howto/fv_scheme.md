@@ -249,6 +249,49 @@ SAMURAI_ALWAYS_INLINE auto cons2prim(const State& q)
 The macro replaces the `inline` keyword and applies to functions and member functions, not to lambdas.
 Keep it for small functions called for every face, and time the scheme before and after: forced inlining grows the code and does not always pay.
 
+## Speed up a conservative flux
+
+A conservative `SchemeType::NonLinear` flux is applied face by face through a `std::function`, and the faces are found by traversing set expressions at each application.
+Two options, which you can use one after the other, remove most of that cost.
+Both need a flux that does not read the coordinates or the level of its cells, and a scheme without fluxes at finer levels, periodic direction or parameter field: outside these conditions the scheme keeps the evaluation above, and gives the same result.
+
+**Flux tables.** Ask the scheme to record its faces once per mesh, as runs of consecutive faces, and to read them back at each application:
+
+```c++
+auto scheme = samurai::make_flux_based_scheme(flux);
+scheme.use_flux_tables();
+```
+
+The flux function is still called through its `std::function`, with the `cells` of the `samurai::StencilData` left empty, and the result is the same, bit for bit.
+The tables follow the mesh: they are dropped when it adapts.
+
+**Flux kernels.** Give the flux as a functor instead of a `FluxDefinition`.
+The compiler then inlines it into the loop over the faces, and the result matches the `std::function` version up to round-off.
+The kernel receives, for each cell of the stencil, a pointer to its components, then the length of the cells the flux is computed on, and assigns the components of the flux in the positive direction `d`:
+
+```c++
+struct Rusanov
+{
+    void operator()(std::size_t d, const std::array<const double*, 2>& u, double h, double* flux) const
+    {
+        const double left = u[0][0], right = u[1][0];
+        flux[0] = 0.5 * (left * left + right * right) / 2 - 0.5 * std::max(std::abs(left), std::abs(right)) * (right - left);
+    }
+};
+
+using cfg   = samurai::FluxConfig<samurai::SchemeType::NonLinear, 2, Field, Field>;
+auto scheme = samurai::make_flux_based_scheme<cfg>(Rusanov{});
+auto du     = scheme(u);
+```
+
+`scalar * scheme`, `-scheme` and `scheme1 + scheme2` keep the kernel type, and a scheme with a kernel can be one of the operators of `make_operator_sum`.
+A scheme with a kernel has no Jacobian, so it cannot be solved implicitly.
+
+A kernel may also have `prepare(d, input, n_cells, buffer)`, which the scheme calls once per direction to fill `buffer` with what the kernel reads in place of the input, for each of the `n_cells` stored cells: the primitive variables of the conserved ones, for instance.
+Kernels that prepare their values cannot be added to each other.
+
+To hold schemes with different kernels in one container, or to choose a kernel at run time, hide the kernel type with `samurai::erase_flux_kernel(scheme)`: the scheme then calls its kernel through one indirect call per table of faces instead of one per face.
+
 ## Solve the scheme implicitly
 
 Pass the scheme, or a combination such as `id + dt * my_scheme`, to `samurai::petsc::make_solver`, as the [PETSc how-to guide](petsc.md) explains.
