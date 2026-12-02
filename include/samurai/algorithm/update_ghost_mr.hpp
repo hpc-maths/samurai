@@ -121,13 +121,34 @@ namespace samurai::detail
     }
 #endif // SAMURAI_WITH_MPI
 
+#ifdef SAMURAI_WITH_MPI
+    // Whether the ghost values of the fields are exchanged from the plan of the mesh: when the exchanges
+    // are restricted to the neighbourhood (the plan reads the cells of the neighbours that are near), the
+    // mesh keeps tables, all the fields hold doubles and share the mesh the plan is recorded on.
+    template <class Field, class... Fields>
+    bool exchanges_follow_plan(const Field& field, const Fields&... other_fields)
+    {
+        if constexpr (std::is_same_v<typename Field::value_type, double> && (std::is_same_v<typename Fields::value_type, double> && ...))
+        {
+            const auto& mesh = field.mesh();
+            return mesh.restricts_exchanges() && entry_tables_enabled() && ((&other_fields.mesh() == &mesh) && ...);
+        }
+        else
+        {
+            return false;
+        }
+    }
+#endif
+
     // Field-merged, non-blocking subdomain ghost exchange for
     // (level, field, other_fields...). One message per neighbour carries the
     // subdomain ghosts of every field, in pack order [field, other_fields...].
     // Result is identical to exchanging each field on its own.
     template <class Field, class... Fields>
-    void
-    exchange_subdomains_merged([[maybe_unused]] std::size_t level, [[maybe_unused]] Field& field, [[maybe_unused]] Fields&... other_fields)
+    void exchange_subdomains_merged([[maybe_unused]] PlanBuffers<double>& plan_buffers,
+                                    [[maybe_unused]] std::size_t level,
+                                    [[maybe_unused]] Field& field,
+                                    [[maybe_unused]] Fields&... other_fields)
     {
 #ifdef SAMURAI_WITH_MPI
         using value_t   = typename Field::value_type;
@@ -136,6 +157,55 @@ namespace samurai::detail
                       "aggregated ghost update requires all fields to share the same value_type");
 
         auto& mesh = field.mesh();
+        if (exchanges_follow_plan(field, other_fields...))
+        {
+            // The rows to exchange come from the plan of the level, recorded at the start of the update
+            constexpr std::size_t values = (Field::n_comp + ... + Fields::n_comp);
+            exchange_plan_rows<double>(
+                mesh,
+                level,
+                true,
+                plan_tag_fields,
+                values,
+                MPI_DOUBLE,
+                plan_buffers,
+                [&](const PlanRow* first, const PlanRow* last, double*& out)
+                {
+                    const auto pack = [&](const auto& f)
+                    {
+                        constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
+                        const auto* data             = f.data();
+                        for (const auto* row = first; row != last; ++row)
+                        {
+                            if (row->kind >= plan_sent_interface)
+                            {
+                                out = std::copy(data + row->at * n_comp, data + (row->at + row->len) * n_comp, out);
+                            }
+                        }
+                    };
+                    pack(field);
+                    (pack(other_fields), ...);
+                },
+                [&](const PlanRow* first, const PlanRow* last, const double*& in)
+                {
+                    const auto unpack = [&](auto& f)
+                    {
+                        constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
+                        auto* data                   = f.data();
+                        for (const auto* row = first; row != last; ++row)
+                        {
+                            if (row->kind < plan_sent_interface)
+                            {
+                                std::copy(in, in + row->len * n_comp, data + row->at * n_comp);
+                                in += row->len * n_comp;
+                            }
+                        }
+                    };
+                    unpack(field);
+                    (unpack(other_fields), ...);
+                });
+            return;
+        }
         mpi::communicator world;
         const auto& neighbourhood = mesh.mpi_neighbourhood();
         const std::size_t n       = neighbourhood.size();
@@ -236,9 +306,20 @@ namespace samurai::detail
         auto max_level        = mesh.max_level();
         std::size_t min_level = 0;
 
+#ifdef SAMURAI_WITH_MPI
+        // The buffers of the exchanges of the update, kept from one level to the next
+        PlanBuffers<double> plan_buffers;
+        if (exchanges_follow_plan(field, other_fields...))
+        {
+            record_exchange_plan(mesh);
+        }
+#else
+        PlanBuffers<double> plan_buffers;
+#endif
+
         for (std::size_t level = max_level + 1; level-- > min_level;)
         {
-            exchange_subdomains_merged(level, field, other_fields...);
+            exchange_subdomains_merged(plan_buffers, level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
             update_outer_ghosts(level, field, other_fields...);
             // Second subdomain sync, required for decomposition independence:
@@ -246,7 +327,7 @@ namespace samurai::detail
             // for non-stripe partitions the owner-computed outer values (see
             // outer_subdomain_corner) must still be redistributed to every rank
             // that references them.
-            exchange_subdomains_merged(level, field, other_fields...);
+            exchange_subdomains_merged(plan_buffers, level, field, other_fields...);
 #ifdef SAMURAI_WITH_MPI
             // update_outer_ghosts copied the corner ghosts of this level down to
             // level-1 and level-2 before this exchange; copy them again now that
@@ -266,7 +347,7 @@ namespace samurai::detail
         {
             predict(field, level);
             (predict(other_fields, level), ...);
-            exchange_subdomains_merged(level, field, other_fields...);
+            exchange_subdomains_merged(plan_buffers, level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
         }
 

@@ -5,6 +5,9 @@
 // meshes they send each other.
 
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,7 +18,10 @@
 #include <gtest/gtest.h>
 
 #include <samurai/algorithm/graduation.hpp>
+#include <samurai/algorithm/update.hpp>
+#include <samurai/bc.hpp>
 #include <samurai/box.hpp>
+#include <samurai/field.hpp>
 #include <samurai/mr/mesh.hpp>
 
 #include "mpi_test_utils.hpp"
@@ -324,5 +330,140 @@ namespace samurai
             // the cascade did cross a boundary: some cells were added
             EXPECT_TRUE(mpi::all_reduce(world, everything.nb_cells() > mesh[mesh_id_t::cells].nb_cells(), std::logical_or<bool>()));
         }
+    }
+
+    namespace
+    {
+        // A locally refined mesh with a field of two components and a scalar one, filled with values that
+        // differ from cell to cell, boundary conditions set
+        struct fields_on_a_mesh
+        {
+            using mesh_type = mesh_t;
+
+            mesh_type mesh;
+            ScalarField<mesh_type, double> u;
+            VectorField<mesh_type, double, 3> v;
+            ScalarField<mesh_type, std::uint8_t> tag;
+
+            fields_on_a_mesh(mesh_type&& m)
+                : mesh(std::move(m))
+                , u("u", mesh)
+                , v("v", mesh)
+                , tag("tag", mesh)
+            {
+                using mesh_id_t = mesh_type::mesh_id_t;
+                u.fill(0.);
+                v.fill(0.);
+                tag.fill(0);
+                for_each_cell(mesh[mesh_id_t::cells],
+                              [&](const auto& cell)
+                              {
+                                  const double x = cell.center(0);
+                                  const double y = cell.center(1);
+                                  u[cell]        = std::sin(7. * x) * std::cos(5. * y) + static_cast<double>(cell.level);
+                                  for (std::size_t c = 0; c < 3; ++c)
+                                  {
+                                      v[cell][c] = u[cell] * static_cast<double>(c + 1) + x * y;
+                                  }
+                                  tag[cell] = ((cell.indices[0] * 7 + cell.indices[1] * 3 + static_cast<int>(cell.level)) % 5 == 0)
+                                                ? std::uint8_t{1}
+                                                : std::uint8_t{0};
+                              });
+                make_bc<Dirichlet<1>>(u, 0.);
+                make_bc<Dirichlet<1>>(v, 0., 0., 0.);
+            }
+        };
+
+        // The values of a field at every cell of the reference mesh, ghosts included
+        template <class Field>
+        std::vector<typename Field::value_type> reference_values(const Field& f)
+        {
+            using mesh_id_t = mesh_t::mesh_id_t;
+            std::vector<typename Field::value_type> values;
+            for_each_cell(f.mesh()[mesh_id_t::reference],
+                          [&](const auto& cell)
+                          {
+                              if constexpr (Field::n_comp == 1)
+                              {
+                                  values.push_back(f[cell]);
+                              }
+                              else
+                              {
+                                  for (std::size_t c = 0; c < Field::n_comp; ++c)
+                                  {
+                                      values.push_back(f[cell][c]);
+                                  }
+                              }
+                          });
+            return values;
+        }
+
+        mesh_t refined_mesh()
+        {
+            return samurai_test::make_locally_refined_mesh<mesh_t>(Box<double, dim>({0., 0.}, {1., 1.}),
+                                                                   5,
+                                                                   [](const auto& cell)
+                                                                   {
+                                                                       return cell.center(0) < 0.6 && cell.center(1) < 0.4;
+                                                                   });
+        }
+    }
+
+    // The ghost values from the plan of the exchanges are those of the exchange that visits the subdomains
+    TEST_F(neighbourhood_exchanges, ghost_values_from_the_plan_are_the_same)
+    {
+        ASSERT_TRUE(entry_tables_enabled());
+        fields_on_a_mesh planned(refined_mesh());
+        fields_on_a_mesh visited(refined_mesh());
+        ASSERT_TRUE(planned.mesh.restricts_exchanges());
+
+        update_ghost_mr(planned.u, planned.v);
+        set_entry_tables_enabled(false);
+        update_ghost_mr(visited.u, visited.v);
+        set_entry_tables_enabled(true);
+
+        EXPECT_TRUE_ALL_RANKS(reference_values(planned.u) == reference_values(visited.u));
+        EXPECT_TRUE_ALL_RANKS(reference_values(planned.v) == reference_values(visited.v));
+
+        // again: the plan is kept, and the buffers are those of a new call
+        update_ghost_mr(planned.u);
+        EXPECT_TRUE_ALL_RANKS(reference_values(planned.u) == reference_values(visited.u));
+    }
+
+    // Same for the tags of the interface, assigned or merged
+    TEST_F(neighbourhood_exchanges, tags_from_the_plan_are_the_same)
+    {
+        for (const bool erase : {false, true})
+        {
+            fields_on_a_mesh planned(refined_mesh());
+            fields_on_a_mesh visited(refined_mesh());
+            for (std::size_t level = 1; level <= planned.mesh.max_level(); ++level)
+            {
+                update_tag_subdomains(level, planned.tag, erase);
+            }
+            set_entry_tables_enabled(false);
+            for (std::size_t level = 1; level <= visited.mesh.max_level(); ++level)
+            {
+                update_tag_subdomains(level, visited.tag, erase);
+            }
+            set_entry_tables_enabled(true);
+            EXPECT_TRUE_ALL_RANKS(reference_values(planned.tag) == reference_values(visited.tag));
+        }
+    }
+
+    // Too small a margin: the ranks do not hold the same cells, which the plan finds out when it is recorded
+    // and says so, in place of a wrong exchange or a wait for a message that does not come. The process
+    // aborts: this test runs when SAMURAI_TEST_FORCE_MARGIN is set, by a test of its own that expects the message.
+    TEST_F(neighbourhood_exchanges, a_margin_that_is_too_small_aborts_with_a_message)
+    {
+        if (std::getenv("SAMURAI_TEST_FORCE_MARGIN") == nullptr)
+        {
+            GTEST_SKIP() << "runs as the test that expects an abort";
+        }
+        detail::forced_neighbourhood_margin() = std::atoll(std::getenv("SAMURAI_TEST_FORCE_MARGIN"));
+        fields_on_a_mesh planned(refined_mesh());
+        update_ghost_mr(planned.u);
+        // not reached: the margin does not cover the ghosts of the mesh
+        FAIL() << "the exchange plan accepted a margin that is too small";
     }
 }

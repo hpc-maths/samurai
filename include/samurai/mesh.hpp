@@ -44,6 +44,17 @@ namespace samurai
     template <class Config>
     struct get_mesh_id;
 
+    namespace detail
+    {
+        // A margin of the exchanges restricted to the neighbourhood that replaces the one of the mesh,
+        // zero for none. For a test to make the margin too small.
+        inline long long& forced_neighbourhood_margin()
+        {
+            static long long margin = 0;
+            return margin;
+        }
+    }
+
     template <class Config>
     using get_mesh_id_t = typename get_mesh_id<Config>::type;
 
@@ -933,6 +944,10 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE long long Mesh_base<D, Config>::neighbourhood_margin() const
     {
+        if (detail::forced_neighbourhood_margin() > 0)
+        {
+            return detail::forced_neighbourhood_margin();
+        }
         const long long reach   = (2LL * max_stencil_radius()) + (4LL * config_t::prediction_stencil_radius) + 8;
         const long long grading = 2LL * (static_cast<long long>(graduation_width()) + 1);
         return std::max(reach, grading);
@@ -1275,6 +1290,7 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
+        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
 
 #ifdef SAMURAI_WITH_PETSC
         for (auto& neighbour : m_mpi_neighbourhood)
@@ -1325,6 +1341,7 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
+        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
 #endif
     }
 
@@ -1454,6 +1471,7 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
+        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
 #endif
     }
 
@@ -1513,7 +1531,8 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
-#endif // SAMURAI_WITH_MPI
+        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
+#endif                          // SAMURAI_WITH_MPI
     }
 
     template <class D, class Config>
