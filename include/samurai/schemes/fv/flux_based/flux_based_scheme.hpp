@@ -4,6 +4,7 @@
 #include "../../../reconstruction.hpp"
 #include "../../explicit_scheme.hpp"
 #include "../FV_scheme.hpp"
+#include "conservative_flux_settings.hpp"
 #include "flux_definition.hpp"
 #include "flux_h_factor.hpp"
 
@@ -24,7 +25,8 @@ namespace samurai
      * and visits the interior interfaces with the factors that turn a flux into cell contributions.
      */
     template <class cfg, class bdry_cfg>
-    class FluxBasedSchemeBase : public FVScheme<FluxBasedScheme<cfg, bdry_cfg>, cfg, bdry_cfg>
+    class FluxBasedSchemeBase : public FVScheme<FluxBasedScheme<cfg, bdry_cfg>, cfg, bdry_cfg>,
+                                public BoundaryFluxSettings
     {
       public:
 
@@ -41,7 +43,6 @@ namespace samurai
       private:
 
         FluxDefinition<cfg> m_flux_definition;
-        bool m_include_boundary_fluxes = true;
 
       public:
 
@@ -58,16 +59,6 @@ namespace samurai
         auto& flux_definition()
         {
             return m_flux_definition;
-        }
-
-        void include_boundary_fluxes(bool include)
-        {
-            m_include_boundary_fluxes = include;
-        }
-
-        bool include_boundary_fluxes() const
-        {
-            return m_include_boundary_fluxes;
         }
 
       protected:
