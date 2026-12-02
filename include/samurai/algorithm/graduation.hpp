@@ -516,14 +516,19 @@ namespace samurai
         // arrays). One tiny all_reduce (two ints) gives the TIGHT global range: this is
         // cheaper than the alternative of using the domain's full 0..max_level range,
         // which would make every rank exchange several empty coarse levels (extra
-        // latency-bound messages per call). Gated on world.size() (identical on every
-        // rank) so a neighbour-less rank still joins the collective and does not deadlock.
+        // latency-bound messages per call). The two bounds go through one collective: the
+        // maximum of the highest level and of the opposite of the lowest. Gated on
+        // world.size() (identical on every rank) so a neighbour-less rank still joins the
+        // collective and does not deadlock.
         {
             mpi::communicator world;
             if (world.size() > 1)
             {
-                max_level = mpi::all_reduce(world, max_level, mpi::maximum<size_t>());
-                min_level = mpi::all_reduce(world, min_level, mpi::minimum<size_t>());
+                const std::array<long long, 2> local{static_cast<long long>(max_level), -static_cast<long long>(min_level)};
+                std::array<long long, 2> global{};
+                mpi::all_reduce(world, local.data(), 2, global.data(), mpi::maximum<long long>());
+                max_level = static_cast<size_t>(global[0]);
+                min_level = static_cast<size_t>(-global[1]);
             }
         }
 #endif
@@ -579,11 +584,14 @@ namespace samurai
         };
 
         std::array<lca_t, max_size> F;
+        std::array<std::vector<lca_t>, max_size> neighbour_F;
 
+        // Settle the level l of the sweep: F[l] is complete, and the neighbours' F[l] are known.
+        //
         // Fold the boundary contiguity into the sweep at level l. The ENTIRE body is behind
         // `if constexpr (FoldBoundary)`, so for the interior-only instantiation (radius <= 1)
-        // this lambda is empty and its per-level calls cost nothing - the common case pays
-        // zero for the boundary machinery.
+        // there is nothing but the exchange of F[l] - the common case pays zero for the
+        // boundary machinery.
         //
         // When folding: case 2 runs FIRST (it can add boundary cells), then case 1 runs on
         // the UPDATED level-l cells, so it thickens the run case 2 just created - the
@@ -593,7 +601,7 @@ namespace samurai
         // taken from THIS rank AND every neighbour (per-level graded-cell exchange, tags
         // disjoint from the F[l] exchange and from each other), so the result is independent
         // of the MPI partition.
-        const auto extend_boundary = [&]([[maybe_unused]] size_t l)
+        const auto settle_level = [&](size_t l)
         {
             if constexpr (FoldBoundary)
             {
@@ -609,6 +617,10 @@ namespace samurai
                 const int n_contig = std::max(max_stencil_radius, 2 * (max_stencil_radius - 2));
                 if (max_stencil_radius <= 1 || domain.empty() || n_contig <= 1)
                 {
+                    if (has_neighbour)
+                    {
+                        neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
+                    }
                     return;
                 }
                 // The actual level-l cells (F[l] also carries everything required finer).
@@ -643,6 +655,50 @@ namespace samurai
                     return s;
                 };
 
+                // Radius 2: no case 2, so the cells that drive the boundary are those of the neighbours
+                // at level l alone, and the exchange of F[l] gives them: a neighbour's level-l cells are
+                // its F[l] without what it requires finer, which is the projection of its F[l + 1]
+                // that this rank holds from the level above. One exchange and one collective per turn,
+                // where the exchange of the level-l cells and that of F[l] after the last turn are two.
+                // The last turn changes F[l] on no rank: what it received is the final F[l] of the
+                // neighbours.
+                if (max_stencil_radius == 2)
+                {
+#ifdef SAMURAI_WITH_MPI
+                    mpi::communicator world_;
+#endif
+                    while (true)
+                    {
+                        std::vector<lca_t> exchanged;
+                        if (has_neighbour)
+                        {
+                            exchanged = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
+                        }
+                        std::vector<lca_t> nbr_fine;
+                        nbr_fine.reserve(exchanged.size());
+                        for (std::size_t k = 0; k < exchanged.size(); ++k)
+                        {
+                            nbr_fine.push_back(l < max_level ? lca_t(difference(exchanged[k], self(neighbour_F[l + 1][k]).on(l)))
+                                                             : exchanged[k]);
+                        }
+                        const lca_t before = F[l];
+                        grow_F(l, boundary_case1_cells(l, n_contig, domain, is_periodic, sources(graded_level(l), nbr_fine)));
+                        const bool changed     = !(F[l] == before);
+                        bool changed_somewhere = changed;
+#ifdef SAMURAI_WITH_MPI
+                        if (world_.size() > 1)
+                        {
+                            changed_somewhere = mpi::all_reduce(world_, changed, std::logical_or());
+                        }
+#endif
+                        if (!changed_somewhere)
+                        {
+                            neighbour_F[l] = std::move(exchanged);
+                            return;
+                        }
+                    }
+                }
+
                 // Corner coupling: extending the run along one boundary face can create
                 // cells that sit on a PERPENDICULAR face, which then need their own boundary
                 // extension. Repeat case2+case1 until F[l] stops growing (bounded, local to
@@ -673,15 +729,14 @@ namespace samurai
                     changed = !(F[l] == before);
                 }
             }
+            if (has_neighbour)
+            {
+                neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
+            }
         };
 
-        std::array<std::vector<lca_t>, max_size> neighbour_F;
         F[max_level] = ca[max_level];
-        extend_boundary(max_level);
-        if (has_neighbour)
-        {
-            neighbour_F[max_level] = exchange_level_mpi(F[max_level], mpi_neighbourhood, static_cast<int>(max_level), max_level, own_boxes, margin);
-        }
+        settle_level(max_level);
         for (size_t l = max_level; l-- > min_level;)
         {
             // Finer requirement driving grading at level l: this rank's F[l+1] plus the
@@ -713,11 +768,7 @@ namespace samurai
             lca_t req(union_(ca[l], expanded));
             // Round up to whole (l-1) parents (complete-tree invariant) then clip.
             F[l] = (l > min_level) ? clip(lca_t(self(req).on(l - 1).on(l)), l) : clip(std::move(req), l);
-            extend_boundary(l);
-            if (has_neighbour)
-            {
-                neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
-            }
+            settle_level(l);
         }
 
         ca_type graded_ca;
@@ -739,7 +790,7 @@ namespace samurai
     // Graduate `ca` in a SINGLE top-down sweep: interior 2:1 grading AND boundary contiguity
     // are folded into one pass (no outer fixed-point loop). At each level the boundary run is
     // extended BEFORE the next coarser level is graded, so the boundary->interior feedback is
-    // captured within the same pass (see graded_closure_single_pass / extend_boundary). Both
+    // captured within the same pass (see graded_closure_single_pass / settle_level). Both
     // boundary cases are handled - case 1 (jump l -> l-1, thicken the run inward) and case 2
     // (max_stencil_radius > 2, jump l-1 -> l, pull the fine level out to the boundary) - and
     // under MPI the boundary cells are gathered from the neighbours so the graded mesh is
