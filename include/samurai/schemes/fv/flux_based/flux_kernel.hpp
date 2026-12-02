@@ -47,8 +47,8 @@
 // which calls `loop(bound)` with a kernel `bound`, of any type satisfying the interface above (it ignores the `d` it is
 // given), that is specialised for the direction d: typically a type holding the direction as a template parameter, so that
 // its operator() does not branch on it at each interface. A table has one direction, hence one call per table. Declare its
-// return type `void`, not `auto`: a bind_direction that returns something is not used. The kernels of the algebra (scaled, sum) and the
-// erased kernel do not bind the direction themselves: an erased kernel binds the one of the kernel it holds.
+// return type `void`, not `auto`: a bind_direction that returns something is a compile error. The kernels of the algebra (scaled, sum) and
+// the erased kernel do not bind the direction themselves: an erased kernel binds the one of the kernel it holds.
 //
 // The kernel is called from the table loop, which is a template on its type: the body is inlined.
 namespace samurai
@@ -75,14 +75,17 @@ namespace samurai
         };
     }
 
+    // A kernel with a bind_direction of any signature the loop could call.
+    template <class Kernel>
+    concept has_bind_direction = requires(const Kernel& kernel, std::size_t d) { kernel.bind_direction(d, detail::direction_probe{}); };
+
     // A kernel that can specialise itself for a direction known at run time, so that the loop over the interfaces of a table, which
     // has a single direction, calls a kernel whose direction the compiler knows (see the interface description above).
     // bind_direction must return void: the loop runs inside `loop(bound)` and the scheme ignores the return value, so a
     // bind_direction that returned its bound kernel instead of calling `loop(bound)` would give a silent zero flux. A kernel
-    // whose bind_direction does not return void does not satisfy this concept, and the scheme calls its operator() as for
-    // any kernel.
+    // that has a bind_direction not returning void is rejected at compile time by the schemes (see FluxKernelScheme).
     template <class Kernel>
-    concept direction_binding_flux_kernel = requires(const Kernel& kernel, std::size_t d) {
+    concept direction_binding_flux_kernel = has_bind_direction<Kernel> && requires(const Kernel& kernel, std::size_t d) {
         { kernel.bind_direction(d, detail::direction_probe{}) } -> std::same_as<void>;
     };
 
