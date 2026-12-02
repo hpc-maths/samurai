@@ -533,22 +533,28 @@ namespace samurai
         project_corner_below(0, diagonal, u);
         EXPECT_TRUE(same_bits(u, before));
 
-        // a cartesian direction has no off-diagonal ghost
-        std::size_t n_offsets = 0;
-        detail::for_each_off_diagonal_offset<dim>(cartesian,
-                                                  2,
-                                                  [&](int, const auto&)
-                                                  {
-                                                      ++n_offsets;
-                                                  });
-        EXPECT_EQ(n_offsets, 0u);
-        detail::for_each_off_diagonal_offset<dim>(diagonal,
-                                                  2,
-                                                  [&](int, const auto&)
-                                                  {
-                                                      ++n_offsets;
-                                                  });
-        EXPECT_EQ(n_offsets, 2u); // one per layer
+        // a cartesian direction has no off-diagonal ghost, a diagonal one has one per layer in 2D
+        for (std::size_t layer = 1; layer <= 2; ++layer)
+        {
+            std::size_t n_cartesian = 0;
+            std::size_t n_diagonal  = 0;
+            detail::for_each_off_diagonal_offset<dim>(cartesian,
+                                                      2,
+                                                      layer,
+                                                      [&](const auto&)
+                                                      {
+                                                          ++n_cartesian;
+                                                      });
+            detail::for_each_off_diagonal_offset<dim>(diagonal,
+                                                      2,
+                                                      layer,
+                                                      [&](const auto&)
+                                                      {
+                                                          ++n_diagonal;
+                                                      });
+            EXPECT_EQ(n_cartesian, 0u);
+            EXPECT_EQ(n_diagonal, 1u);
+        }
     }
 
     // The NaN checks of project_bc and predict_bc name a cell by its level and

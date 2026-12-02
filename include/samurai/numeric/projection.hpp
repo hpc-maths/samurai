@@ -53,6 +53,50 @@ namespace samurai
                 dest[cell]     = sum * inv;
             }
         }
+
+        // The storage index of the first child of the first cell of each row
+        // of children of the interval `i` of `level`, in the order of
+        // static_nested_loop.
+        template <std::size_t dim, class Mesh, class Interval, class Index>
+        SAMURAI_INLINE auto first_children_of(const Mesh& mesh, std::size_t level, const Interval& i, const Index& index)
+        {
+            std::array<std::size_t, std::size_t{1} << (dim - 1)> first_children;
+            if constexpr (dim == 1)
+            {
+                first_children[0] = memory_offset(mesh, {level + 1, 2 * i.start});
+            }
+            else
+            {
+                std::size_t r = 0;
+                static_nested_loop<dim - 1, 0, 2>(
+                    [&](const auto& stencil)
+                    {
+                        first_children[r++] = memory_offset(mesh, {level + 1, 2 * i.start, 2 * index + stencil});
+                    });
+            }
+            return first_children;
+        }
+
+        // Field projection of `n_cells` consecutive cells from `first_cell`,
+        // whose first children are `first_children` (see first_children_of).
+        template <std::size_t dim, class Dest, class Src, std::size_t n_rows>
+        SAMURAI_INLINE void project_cells(Dest& dest,
+                                          std::size_t first_cell,
+                                          const Src& src,
+                                          const std::array<std::size_t, n_rows>& first_children,
+                                          std::size_t n_cells)
+        {
+            static_assert(Dest::n_comp == Src::n_comp, "Source and destination fields must have the same number of components");
+            for (std::size_t ii = 0; ii < n_cells; ++ii)
+            {
+                std::array<std::size_t, n_rows> children = first_children;
+                for (auto& c : children)
+                {
+                    c += 2 * ii;
+                }
+                project_cell<dim>(dest, CellRef{first_cell + ii}, src, children);
+            }
+        }
     }
 
     template <std::size_t dim, class TInterval>
@@ -65,34 +109,11 @@ namespace samurai
         template <class DEST, class SRC>
         SAMURAI_INLINE void operator()(Dim<dim>, DEST& dest, const SRC& src) const
         {
-            static_assert(DEST::n_comp == SRC::n_comp, "Source and destination fields must have the same number of components");
-            auto dst_offsets = memory_offset(dest.mesh(), {level, i.start, index});
-
-            std::array<std::size_t, 1ULL << (dim - 1)> src_offsets;
-            if constexpr (dim == 1)
-            {
-                src_offsets[0] = memory_offset(src.mesh(), {level + 1, 2 * i.start});
-            }
-            else
-            {
-                std::size_t ind = 0;
-                static_nested_loop<dim - 1, 0, 2>(
-                    [&](const auto& stencil)
-                    {
-                        auto new_index     = 2 * index + stencil;
-                        src_offsets[ind++] = memory_offset(src.mesh(), {level + 1, 2 * i.start, new_index});
-                    });
-            }
-
-            for (std::size_t ii = 0; ii < i.size(); ++ii)
-            {
-                std::array<std::size_t, std::size_t{1} << (dim - 1)> first_children;
-                for (std::size_t r = 0; r < first_children.size(); ++r)
-                {
-                    first_children[r] = src_offsets[r] + 2 * ii;
-                }
-                detail::project_cell<dim>(dest, CellRef{dst_offsets + ii}, src, first_children);
-            }
+            detail::project_cells<dim>(dest,
+                                       memory_offset(dest.mesh(), {level, i.start, index}),
+                                       src,
+                                       detail::first_children_of<dim>(src.mesh(), level, i, index),
+                                       static_cast<std::size_t>(i.size()));
         }
     };
 
@@ -153,61 +174,15 @@ namespace samurai
             }
         }
 
-        // Project one (dest, src) field pair over the current interval.
-        template <class Dest, class Src>
-        SAMURAI_INLINE void project_one(Dest& dest, const Src& src, const auto& off_d, const auto& off_s) const
-        {
-            static_assert(Dest::n_comp == Src::n_comp, "Source and destination fields must have the same number of components");
-
-            constexpr std::size_t nc = Dest::n_comp;
-            const std::size_t n      = static_cast<std::size_t>(i.size());
-
-            const auto* src_data = src.data();
-            auto* dest_data      = dest.data();
-            constexpr double inv = 1.0 / static_cast<double>(1ULL << dim);
-
-            for (std::size_t ii = 0, i_f = 0; ii < n; ++ii, i_f += 2)
-            {
-                std::array<double, nc> sum;
-                sum.fill(0);
-                for (std::size_t s = 0; s < off_s.size(); ++s)
-                {
-                    for (std::size_t c = 0; c < nc; ++c)
-                    {
-                        sum[c] += src_data[(off_s[s] + i_f) * nc + c] + src_data[(off_s[s] + i_f + 1) * nc + c];
-                    }
-                }
-                for (std::size_t c = 0; c < nc; ++c)
-                {
-                    dest_data[(off_d + ii) * nc + c] = sum[c] * inv;
-                }
-            }
-        }
-
         // nD entry point: walk the (dest, src) pairs inside the two tuples.
         // The first_field argument is only used as a type carrier for `dim`
         // and `mesh_t` by the enclosing field_operator_function.
         template <class Dsts, class Srcs, class FirstField>
         SAMURAI_INLINE void operator()(Dim<dim>, Dsts& dests, const Srcs& srcs, const FirstField&) const
         {
-            const std::size_t off_d = cell_offset(std::get<0>(dests).mesh());
-
-            std::array<std::size_t, 1ULL << (dim - 1)> off_s;
-            const auto& src_mesh = std::get<0>(srcs).mesh();
-            if constexpr (dim == 1)
-            {
-                off_s[0] = memory_offset(src_mesh, {level + 1, 2 * i.start});
-            }
-            else
-            {
-                std::size_t ind = 0;
-                static_nested_loop<dim - 1, 0, 2>(
-                    [&](const auto& stencil)
-                    {
-                        auto new_index = 2 * index + stencil;
-                        off_s[ind++]   = memory_offset(src_mesh, {level + 1, 2 * i.start, new_index});
-                    });
-            }
+            const std::size_t first_cell = cell_offset(std::get<0>(dests).mesh());
+            const auto first_children    = detail::first_children_of<dim>(std::get<0>(srcs).mesh(), level, i, index);
+            const auto n_cells           = static_cast<std::size_t>(i.size());
 
             std::apply(
                 [&](auto&... dest)
@@ -215,7 +190,7 @@ namespace samurai
                     std::apply(
                         [&](auto&... src)
                         {
-                            ((project_one(dest, src, off_d, off_s)), ...);
+                            (detail::project_cells<dim>(dest, first_cell, src, first_children, n_cells), ...);
                         },
                         srcs);
                 },

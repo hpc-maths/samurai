@@ -7,7 +7,6 @@
 #include <cassert>
 #include <cstddef>
 #include <type_traits>
-#include <utility>
 
 #include "../numeric/prediction.hpp"
 #include "../numeric/projection.hpp"
@@ -20,15 +19,6 @@
 // and of predict_rows.
 namespace samurai::detail
 {
-    // Calls kernel(row) on the rows of a table, as the family keeps them: for
-    // the kernels of the ghost update that work on whole rows.
-    template <class Mesh, class Key, class Kernel>
-        requires is_table_key<Key>
-    void for_each_table_row(const Mesh& mesh, const Key& key, Kernel&& kernel)
-    {
-        for_each_table_entry(mesh, key, std::forward<Kernel>(kernel));
-    }
-
     //////////////////////////////////////////////////////////////////////
     // Field projection
     //////////////////////////////////////////////////////////////////////
@@ -87,7 +77,8 @@ namespace samurai::detail
     // The ghosts at `level` predicted from level - 1: s[0] is the ghost, then
     // the first coarse column of each source row around its parent, x0 = x/2 - radius,
     // the last direction changing slowest as predict_rows reads them. The
-    // prediction is a row kernel: it reads the rows of the table.
+    // prediction is a row kernel: it reads the rows the table keeps, through
+    // for_each_table_entry, instead of one entry per cell.
     template <std::size_t dim, std::size_t radius>
     auto prediction_table()
     {

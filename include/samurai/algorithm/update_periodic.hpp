@@ -124,33 +124,20 @@ namespace samurai
             }
         };
 
-        // The cells of `level` whose periodic image in the direction d is a
-        // ghost of the neighbour-th neighbour, in the order it receives them.
-        struct periodic_sent_cells
+        // What a rank does with the rows of a periodic exchange.
+        enum class PeriodicExchange
         {
-            using entry_type = Rows<1>;
-
-            std::size_t level;
-            std::size_t d;
-            std::size_t neighbour;
-
-            template <class Mesh, class Emit>
-            void produce(const Mesh& mesh, Emit& emit) const
-            {
-                using mesh_id_t = typename Mesh::mesh_id_t;
-                const PeriodicBands<Mesh> bands(mesh, level, d);
-                bands.for_each_pair(mesh.mpi_neighbourhood()[neighbour].mesh[mesh_id_t::reference],
-                                    mesh[mesh_id_t::reference],
-                                    [&](const auto& i, const auto&, const auto& i_image, const auto& index_image)
-                                    {
-                                        emit(entry_type{i.size(), {memory_offset(mesh, {level, i_image.start, index_image})}});
-                                    });
-            }
+            send,
+            receive
         };
 
-        // The periodic ghosts of `level` in the direction d whose image belongs
-        // to the neighbour-th neighbour, in the order it sends them.
-        struct periodic_received_ghosts
+        // The rows of `level` that this rank exchanges with the neighbour-th
+        // neighbour for the periodic ghosts in the direction d, in the same
+        // order on both ranks: it sends its cells whose periodic image is a
+        // ghost of the neighbour, and receives its ghosts whose image is a
+        // cell of the neighbour.
+        template <PeriodicExchange role>
+        struct periodic_exchange_rows
         {
             using entry_type = Rows<1>;
 
@@ -161,13 +148,19 @@ namespace samurai
             template <class Mesh, class Emit>
             void produce(const Mesh& mesh, Emit& emit) const
             {
-                using mesh_id_t = typename Mesh::mesh_id_t;
+                using mesh_id_t            = typename Mesh::mesh_id_t;
+                const auto& own            = mesh[mesh_id_t::reference];
+                const auto& neighbour_mesh = mesh.mpi_neighbourhood()[neighbour].mesh[mesh_id_t::reference];
+                constexpr bool send        = role == PeriodicExchange::send;
                 const PeriodicBands<Mesh> bands(mesh, level, d);
-                bands.for_each_pair(mesh[mesh_id_t::reference],
-                                    mesh.mpi_neighbourhood()[neighbour].mesh[mesh_id_t::reference],
-                                    [&](const auto& i, const auto& index, const auto&, const auto&)
+                bands.for_each_pair(send ? neighbour_mesh : own,
+                                    send ? own : neighbour_mesh,
+                                    [&](const auto& i, const auto& index, const auto& i_image, const auto& index_image)
                                     {
-                                        emit(entry_type{i.size(), {memory_offset(mesh, {level, i.start, index})}});
+                                        // the row of this rank: the images it sends, or the ghosts it receives
+                                        const auto at = send ? memory_offset(mesh, {level, i_image.start, index_image})
+                                                             : memory_offset(mesh, {level, i.start, index});
+                                        emit(entry_type{i.size(), {at}});
                                     });
             }
         };
@@ -213,7 +206,7 @@ namespace samurai
             for (std::size_t k = 0; k < neighbours.size(); ++k)
             {
                 detail::for_each_table_entry(mesh,
-                                             detail::periodic_sent_cells{level, d, k},
+                                             detail::periodic_exchange_rows<detail::PeriodicExchange::send>{level, d, k},
                                              [&](const auto& rows)
                                              {
                                                  out[k].insert(out[k].end(), data + rows.at[0] * nc, data + (rows.at[0] + rows.len) * nc);
@@ -226,7 +219,7 @@ namespace samurai
                 world.recv(neighbours[k].rank, world.rank(), in);
                 auto it = in.cbegin();
                 detail::for_each_table_entry(mesh,
-                                             detail::periodic_received_ghosts{level, d, k},
+                                             detail::periodic_exchange_rows<detail::PeriodicExchange::receive>{level, d, k},
                                              [&](const auto& rows)
                                              {
                                                  const auto n = static_cast<std::ptrdiff_t>(rows.len * nc);
