@@ -109,4 +109,61 @@ namespace samurai
             EXPECT_EQ(other.subdomain_boxes()[level].hi, boxes_of_a[level].hi);
         }
     }
+
+    namespace
+    {
+        // The ranks of the neighbourhood and the boxes of the neighbours of a mesh
+        std::vector<long long> neighbourhood_summary(const mesh_t& mesh)
+        {
+            std::vector<long long> summary;
+            for (const auto& neighbour : mesh.mpi_neighbourhood())
+            {
+                summary.push_back(neighbour.rank);
+                for (const auto& box : neighbour.boxes)
+                {
+                    summary.insert(summary.end(), box.lo.begin(), box.lo.end());
+                    summary.insert(summary.end(), box.hi.begin(), box.hi.end());
+                }
+            }
+            return summary;
+        }
+    }
+
+    // A mesh adapted from a reference mesh whose subdomains did not change keeps its neighbourhood
+    TEST_F(neighbourhood_exchanges, neighbourhood_kept_when_the_subdomains_do_not_change)
+    {
+        auto config      = mesh_config<dim>().min_level(3).max_level(5).disable_args_parse();
+        auto ref         = make_mesh(3, 5);
+        const auto cells = ref[mesh_t::mesh_id_t::cells];
+
+        const mesh_t kept(cells, ref);
+        const auto fresh = mra::make_mesh(cells, config);
+
+        EXPECT_EQ(neighbourhood_summary(kept), neighbourhood_summary(ref));
+        EXPECT_EQ(neighbourhood_summary(kept), neighbourhood_summary(fresh));
+        EXPECT_TRUE(kept == ref);
+    }
+
+    // Cells that moved to another rank: the neighbourhood is found again, as a mesh built from them would
+    TEST_F(neighbourhood_exchanges, neighbourhood_found_again_when_a_subdomain_changes)
+    {
+        mpi::communicator world;
+        auto config = mesh_config<dim>().min_level(3).max_level(5).disable_args_parse();
+        auto ref    = make_mesh(3, 5);
+
+        // every rank takes the cells of the next one
+        using ca_t = mesh_t::ca_type;
+        ca_t moved;
+        const auto next   = (world.rank() + 1) % world.size();
+        const auto prev   = (world.rank() + world.size() - 1) % world.size();
+        mpi::request send = world.isend(prev, 0, ref[mesh_t::mesh_id_t::cells]);
+        world.recv(next, 0, moved);
+        send.wait();
+
+        const mesh_t rediscovered(moved, ref);
+        const auto fresh = mra::make_mesh(moved, config);
+
+        EXPECT_EQ(neighbourhood_summary(rediscovered), neighbourhood_summary(fresh));
+        EXPECT_TRUE(rediscovered == fresh);
+    }
 }
