@@ -294,17 +294,23 @@ namespace samurai
         auto config     = mesh_config<dim>().min_level(5).max_level(8).disable_args_parse();
         const auto mesh = mra::make_mesh(cl, config);
 
-        for (const std::size_t width : {1U, 2U})
+        // radius 2 takes the exchange of the boundary contiguity that gives the neighbours' cells from their F
+        for (const auto [width, radius] : {
+                 std::pair{1U, 1},
+                 std::pair{2U, 1},
+                 std::pair{1U, 2},
+                 std::pair{2U, 2}
+        })
         {
             ca_t everything = mesh[mesh_id_t::cells];
             ca_t restricted = mesh[mesh_id_t::cells];
-            make_graduation(everything, mesh.domain_pyramid(), mesh.mpi_neighbourhood(), mesh.periodicity(), width);
+            make_graduation(everything, mesh.domain_pyramid(), mesh.mpi_neighbourhood(), mesh.periodicity(), width, radius);
             make_graduation(restricted,
                             mesh.domain_pyramid(),
                             mesh.mpi_neighbourhood(),
                             mesh.periodicity(),
                             width,
-                            1,
+                            radius,
                             &mesh.subdomain_boxes(),
                             2 * (static_cast<long long>(width) + 1));
 
@@ -313,7 +319,7 @@ namespace samurai
             {
                 same = same && same_cells(everything[level], restricted[level]);
             }
-            SCOPED_TRACE("graduation width " + std::to_string(width));
+            SCOPED_TRACE("graduation width " + std::to_string(width) + ", radius " + std::to_string(radius));
             EXPECT_TRUE_ALL_RANKS(same);
             // the cascade did cross a boundary: some cells were added
             EXPECT_TRUE(mpi::all_reduce(world, everything.nb_cells() > mesh[mesh_id_t::cells].nb_cells(), std::logical_or<bool>()));
