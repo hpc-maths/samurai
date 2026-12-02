@@ -91,28 +91,28 @@ namespace samurai
         {
             std::array<T, output_n_comp> flux;
             std::array<const T*, S> values;
-            for (const auto& row : rows)
+            for (const auto& run : rows)
             {
                 for (std::size_t s = 0; s < S; ++s)
                 {
-                    values[s] = prepared + row.stencil[s] * n_comp;
+                    values[s] = prepared + run.stencil[s] * n_comp;
                 }
                 // Whether a side receives a flux, and where: tested once per row, not once per interface.
-                const bool receives0 = row.cell[0] != no_flux_cell;
-                const bool receives1 = row.cell[1] != no_flux_cell;
-                if (row.mode[0] == 0 && row.mode[1] == 0)
+                const bool receives0 = run.cell[0] != no_flux_cell;
+                const bool receives1 = run.cell[1] != no_flux_cell;
+                if (run.mode[0] == 0 && run.mode[1] == 0)
                 {
                     // Equal levels: the receiving cells are consecutive, the pointers just advance.
-                    T* cell0 = receives0 ? output + row.cell[0] * output_n_comp : nullptr;
-                    T* cell1 = receives1 ? output + row.cell[1] * output_n_comp : nullptr;
-                    for (std::size_t ii = 0; ii < row.len; ++ii)
+                    T* cell0 = receives0 ? output + run.cell[0] * output_n_comp : nullptr;
+                    T* cell1 = receives1 ? output + run.cell[1] * output_n_comp : nullptr;
+                    for (std::size_t ii = 0; ii < run.len; ++ii)
                     {
-                        kernel(d, values, row.h, flux.data());
+                        kernel(d, values, run.h, flux.data());
                         if (receives0)
                         {
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell0[c] += row.factor[0] * flux[c];
+                                cell0[c] += run.factor[0] * flux[c];
                             }
                             cell0 += output_n_comp;
                         }
@@ -120,40 +120,40 @@ namespace samurai
                         {
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell1[c] -= row.factor[1] * flux[c];
+                                cell1[c] -= run.factor[1] * flux[c];
                             }
                             cell1 += output_n_comp;
                         }
                         for (auto& v : values)
                         {
-                            v += n_comp;
+                            v += n_comp; // cppcheck-suppress useStlAlgorithm
                         }
                     }
                 }
                 else
                 {
-                    for (std::size_t ii = 0; ii < row.len; ++ii)
+                    for (std::size_t ii = 0; ii < run.len; ++ii)
                     {
-                        kernel(d, values, row.h, flux.data());
+                        kernel(d, values, run.h, flux.data());
                         if (receives0)
                         {
-                            T* cell = output + (row.cell[0] + flux_row_step(row.mode[0], ii)) * output_n_comp;
+                            T* cell = output + (run.cell[0] + flux_row_step(run.mode[0], ii)) * output_n_comp;
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell[c] += row.factor[0] * flux[c];
+                                cell[c] += run.factor[0] * flux[c];
                             }
                         }
                         if (receives1)
                         {
-                            T* cell = output + (row.cell[1] + flux_row_step(row.mode[1], ii)) * output_n_comp;
+                            T* cell = output + (run.cell[1] + flux_row_step(run.mode[1], ii)) * output_n_comp;
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell[c] -= row.factor[1] * flux[c];
+                                cell[c] -= run.factor[1] * flux[c];
                             }
                         }
                         for (auto& v : values)
                         {
-                            v += n_comp;
+                            v += n_comp; // cppcheck-suppress useStlAlgorithm
                         }
                     }
                 }

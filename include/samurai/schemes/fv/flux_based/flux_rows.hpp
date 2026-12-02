@@ -149,9 +149,9 @@ namespace samurai::detail
                 rows.clear();
                 record_general(mesh, rows);
             }
-            for (const auto& row : rows)
+            for (const auto& item : rows)
             {
-                emit(row);
+                emit(item);
             }
         }
 
@@ -572,17 +572,17 @@ namespace samurai::detail
                 if (!m_row_known[level])
                 {
                     m_row_known[level] = true;
-                    auto& table        = m_row_tables[level];
                     const auto& lca    = m_cells[level];
                     if (!lca.empty())
                     {
+                        auto& y_table       = m_row_tables[level];
                         const auto& offsets = lca.offsets(1);
                         for (const auto& yi : lca[1])
                         {
                             for (value_t y = yi.start; y < yi.end; ++y)
                             {
                                 const auto slot = static_cast<std::size_t>(yi.index + y);
-                                table.push_back({y, offsets[slot], offsets[slot + 1]});
+                                y_table.push_back({y, offsets[slot], offsets[slot + 1]});
                             }
                         }
                     }
@@ -592,15 +592,15 @@ namespace samurai::detail
 
             const Row* find_row(std::size_t level, value_t y)
             {
-                const auto& table = rows_of(level);
-                const auto it     = std::lower_bound(table.begin(),
-                                                 table.end(),
+                const auto& y_table = rows_of(level);
+                const auto it       = std::lower_bound(y_table.begin(),
+                                                 y_table.end(),
                                                  y,
                                                  [](const Row& row, value_t v)
                                                  {
                                                      return row.y < v;
                                                  });
-                return it != table.end() && it->y == y ? &*it : nullptr;
+                return it != y_table.end() && it->y == y ? &*it : nullptr;
             }
 
             // Whether the cell x of the row is a cell of the mesh (not a ghost)
@@ -675,13 +675,13 @@ namespace samurai::detail
 
             row_t make_row(std::size_t len, double h, double factor_0, double factor_1) const
             {
-                row_t row{};
-                row.len    = len;
-                row.h      = h;
-                row.factor = {factor_0, factor_1};
-                row.cell   = {no_flux_cell, no_flux_cell};
-                row.mode   = {0, 0};
-                return row;
+                row_t made{};
+                made.len    = len;
+                made.h      = h;
+                made.factor = {factor_0, factor_1};
+                made.cell   = {no_flux_cell, no_flux_cell};
+                made.mode   = {0, 0};
+                return made;
             }
 
             // Interfaces between cells of the same level
@@ -698,12 +698,12 @@ namespace samurai::detail
                     const double f        = flux_h_factor<dim>(h, h);
                     const auto& intervals = m_cells[level][0];
 
-                    for (const auto& row : rows_of(level))
+                    for (const auto& y_row : rows_of(level))
                     {
                         if (m_d == 0)
                         {
-                            auto here = lookup(level, row.y);
-                            for (std::size_t k = row.first; k < row.last; ++k)
+                            auto here = lookup(level, y_row.y);
+                            for (std::size_t k = y_row.first; k < y_row.last; ++k)
                             {
                                 const value_t a = intervals[k].start;
                                 const value_t b = intervals[k].end;
@@ -729,15 +729,15 @@ namespace samurai::detail
                         }
                         else
                         {
-                            const Row* above = find_row(level, row.y + 1);
+                            const Row* above = find_row(level, y_row.y + 1);
                             if (above == nullptr)
                             {
                                 continue;
                             }
-                            std::array<lookup_t, 2> rows_ref{lookup(level, row.y), lookup(level, row.y + 1)};
-                            std::size_t a = row.first;
+                            std::array<lookup_t, 2> rows_ref{lookup(level, y_row.y), lookup(level, y_row.y + 1)};
+                            std::size_t a = y_row.first;
                             std::size_t b = above->first;
-                            while (a < row.last && b < above->last)
+                            while (a < y_row.last && b < above->last)
                             {
                                 const value_t lo = std::max(intervals[a].start, intervals[b].start);
                                 const value_t hi = std::min(intervals[a].end, intervals[b].end);
@@ -995,12 +995,12 @@ namespace samurai::detail
                     if (m_d == 0)
                     {
                         const value_t edge = after ? hi[0] - 1 : lo[0];
-                        for (const auto& row : rows_of(level))
+                        for (const auto& y_row : rows_of(level))
                         {
-                            const auto& cell_interval = after ? intervals[row.last - 1] : intervals[row.first];
+                            const auto& cell_interval = after ? intervals[y_row.last - 1] : intervals[y_row.first];
                             if (after ? cell_interval.end - 1 == edge : cell_interval.start == edge)
                             {
-                                if (!add(row.y, edge, edge))
+                                if (!add(y_row.y, edge, edge))
                                 {
                                     return false;
                                 }
@@ -1010,10 +1010,10 @@ namespace samurai::detail
                     else
                     {
                         const value_t edge = after ? hi[1] - 1 : lo[1];
-                        const Row* row     = find_row(level, edge);
-                        if (row != nullptr)
+                        const Row* y_row   = find_row(level, edge);
+                        if (y_row != nullptr)
                         {
-                            for (std::size_t k = row->first; k < row->last; ++k)
+                            for (std::size_t k = y_row->first; k < y_row->last; ++k)
                             {
                                 if (!add(edge, intervals[k].start, intervals[k].end - 1))
                                 {
