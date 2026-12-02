@@ -302,14 +302,18 @@ Kernels that prepare their values cannot be added to each other.
 
 A kernel whose formula depends on the direction can have it as a template parameter, so that the loop over the faces does not branch on the direction at each face.
 For that, give the kernel `template <class Loop> void bind_direction(std::size_t d, Loop&& loop) const`.
-The scheme calls it once per table, which has a single direction, and `bind_direction` calls `loop(bound)` with a kernel `bound` specialised for `d`.
+The scheme calls it at each evaluation, once per direction, even when the tables are already recorded, so keep it cheap, and `bind_direction` calls `loop(bound)` with a kernel `bound` specialised for `d`.
 Declare its return type `void` and call `loop(bound)` inside it: the scheme ignores what `bind_direction` returns, and one that does not return `void` is not used as a binding.
 `samurai::static_for` turns the direction known at run time into a template parameter.
 The complete example below compares the scheme with the same flux written as a `std::function`:
 
 ```{literalinclude} snippet/fv_scheme/fv_flux_kernel.cpp
   :language: c++
+  :start-at: // Speed of the transport
+  :end-before: int main
 ```
+
+The rest of the program builds the same scheme from a `FluxDefinition` and checks that both give the same result.
 
 ```{literalinclude} snippet/fv_scheme/fv_flux_kernel_output.txt
   :language: text
