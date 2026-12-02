@@ -60,8 +60,29 @@ namespace samurai
       private:
 
         int m_finer_level_flux = args::finer_level_flux;
+        bool m_flux_tables     = false;
 
       public:
+
+        /**
+         * Evaluates the fluxes of this scheme from flux tables, recorded once per mesh, instead of traversing the set
+         * expressions of the interfaces at each call. The result is the same, bit for bit.
+         *
+         * The flux function is called through its std::function with the values of the stencil, and the cells
+         * of the StencilData left empty: a flux that reads the coordinates or the level of its cells cannot use
+         * the tables, which is why the scheme must ask for them. They are not used, even if asked for, when the
+         * scheme has a non-conservative flux function, a parameter field, fluxes at finer levels or a periodic
+         * direction; a mesh whose fields are not stored by cells in xtensor containers does not use them either.
+         */
+        void use_flux_tables(bool use = true)
+        {
+            m_flux_tables = use;
+        }
+
+        bool flux_tables_requested() const
+        {
+            return m_flux_tables;
+        }
 
         int finer_level_flux() const
         {

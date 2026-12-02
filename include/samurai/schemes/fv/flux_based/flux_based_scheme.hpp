@@ -5,6 +5,7 @@
 #include "../../explicit_scheme.hpp"
 #include "../FV_scheme.hpp"
 #include "flux_definition.hpp"
+#include "flux_rows.hpp"
 
 namespace samurai
 {
@@ -75,9 +76,7 @@ namespace samurai
         // (GCC 12 and 13 crash on that capture through a dependent base).
         static SAMURAI_INLINE auto h_factor(double h_face, double h_cell)
         {
-            double face_measure = std::pow(h_face, dim - 1);
-            double cell_measure = std::pow(h_cell, dim);
-            return face_measure / cell_measure;
+            return detail::flux_h_factor<dim>(h_face, h_cell);
         }
 
         /**

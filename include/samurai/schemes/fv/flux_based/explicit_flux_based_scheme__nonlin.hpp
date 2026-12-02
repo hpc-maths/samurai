@@ -1,6 +1,7 @@
 #pragma once
 #include "../explicit_FV_scheme.hpp"
 #include "flux_based_scheme__nonlin.hpp"
+#include "flux_function_kernel.hpp"
 
 #include <stdexcept>
 
@@ -81,11 +82,42 @@ namespace samurai
             }
         }
 
+        // Whether the flux tables evaluate the fluxes of this scheme: the scheme asks for them and the
+        // conditions of use hold for all its directions (see FluxBasedScheme::use_flux_tables()).
+        bool flux_tables_apply(const input_field_t& input_field) const
+        {
+            if (!scheme().flux_tables_requested() || !detail::flux_tables_applicable<cfg>(input_field.mesh(), scheme().finer_level_flux()))
+            {
+                return false;
+            }
+            for (std::size_t d = 0; d < scheme_t::dim; ++d)
+            {
+                const auto& flux_def = scheme().flux_definition()[d];
+                if (!flux_def.cons_flux_function || flux_def.flux_function)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
       public:
 
         void apply(std::size_t d, output_field_t& output_field, input_field_t& input_field) override
         {
             scheme().apply_directional_bc(input_field, d);
+
+            if constexpr (detail::flux_tables_supported<cfg>())
+            {
+                if (flux_tables_apply(input_field))
+                {
+                    assert(input_field.ghosts_updated());
+                    const auto& flux_def = scheme().flux_definition()[d];
+                    const FunctionFluxKernel<cfg> kernel(flux_def.cons_flux_function);
+                    detail::apply_flux_tables<cfg>(kernel, flux_def.stencil, scheme().include_boundary_fluxes(), d, input_field, output_field);
+                    return;
+                }
+            }
 
             if (args::finer_level_flux != 0 || scheme().enable_finer_level_flux()) // cppcheck-suppress knownConditionTrueFalse
             {
