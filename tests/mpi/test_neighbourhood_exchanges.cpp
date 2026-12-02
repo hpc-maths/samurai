@@ -4,6 +4,8 @@
 // The exchanges restricted to the neighbourhood: the boxes the ranks decide from, and the
 // meshes they send each other.
 
+#include <array>
+#include <utility>
 #include <vector>
 
 #include <boost/mpi.hpp>
@@ -165,5 +167,58 @@ namespace samurai
 
         EXPECT_EQ(neighbourhood_summary(rediscovered), neighbourhood_summary(fresh));
         EXPECT_TRUE(rediscovered == fresh);
+    }
+
+    namespace
+    {
+        template <class A, class B>
+        bool same_cells(const A& a, const B& b)
+        {
+            return difference(a, b).empty() && difference(b, a).empty();
+        }
+    }
+
+    // A rank holds, of the mesh of a neighbour, the cells within the margin of its own subdomain, at
+    // the levels where the subdomains are less than twice the margin apart.
+    TEST_F(neighbourhood_exchanges, a_neighbour_is_known_by_the_cells_near_this_rank)
+    {
+        using mesh_id_t = mesh_t::mesh_id_t;
+        using ca_t      = mesh_t::ca_type;
+        mpi::communicator world;
+
+        // wide enough for a rank to hold cells further than the margin from its neighbour
+        auto mesh = make_mesh(3, 8);
+        ASSERT_TRUE(mesh.restricts_exchanges());
+
+        std::array<std::vector<ca_t>, 3> everyone;
+        const std::array ids{mesh_id_t::cells, mesh_id_t::cells_and_ghosts, mesh_id_t::reference};
+        for (std::size_t k = 0; k < ids.size(); ++k)
+        {
+            mpi::all_gather(world, mesh[ids[k]], everyone[k]);
+        }
+
+        const auto margin  = mesh.neighbourhood_margin();
+        bool cut_something = false;
+        for (const auto& neighbour : mesh.mpi_neighbourhood())
+        {
+            for (std::size_t k = 0; k < ids.size(); ++k)
+            {
+                const auto& theirs = everyone[k][static_cast<std::size_t>(neighbour.rank)];
+                for (std::size_t level = 0; level <= ca_t::max_size; ++level)
+                {
+                    // what the neighbour sent: the cells of its level within the margin of this rank, when near
+                    // (the neighbour decides from the same two boxes)
+                    mesh_t::lca_type sent(level);
+                    if (!theirs[level].empty() && are_near<dim>(neighbour.boxes, mesh.subdomain_boxes(), level, 2 * margin))
+                    {
+                        sent = clip(theirs[level], mesh.subdomain_boxes()[level], margin);
+                    }
+                    EXPECT_TRUE(same_cells(neighbour.mesh[ids[k]][level], sent)) << "level " << level << " of array " << k;
+                    cut_something = cut_something || sent.nb_cells() < theirs[level].nb_cells();
+                }
+            }
+        }
+        // the test is not empty: some rank cut something
+        EXPECT_TRUE(mpi::all_reduce(world, cut_something, std::logical_or<bool>()));
     }
 }
