@@ -83,11 +83,18 @@ namespace samurai
                     n_boundary += (row.cell[0] == detail::no_flux_cell || row.cell[1] == detail::no_flux_cell);
                 }
                 // the meshes of these tests have runs of level jumps along y, and boundaries when asked for
-                if (d == 1 && expect_jump_runs)
+                if (d == 1 && expect_jump_runs && test::nb_processes() == 1)
                 {
                     EXPECT_GT(n_coarse_modes, 0u);
                 }
-                EXPECT_EQ(n_boundary > 0, include_boundary);
+                if (!include_boundary)
+                {
+                    EXPECT_EQ(n_boundary, 0u);
+                }
+                else if (test::nb_processes() == 1) // a subdomain may not touch the boundary
+                {
+                    EXPECT_GT(n_boundary, 0u);
+                }
                 for (std::size_t k = 0; k < direct.size(); ++k)
                 {
                     const auto& a = direct[k];
@@ -164,13 +171,11 @@ namespace samurai
 
     TEST(flux_tables, direct_rows_same_as_general_rows)
     {
-        // with neighbour subdomains, the interfaces between subdomains go through the general path
-        const bool direct_in_mpi = test::nb_processes() == 1;
         with_box_mesh(1,
                       [&](auto& mesh)
                       {
-                          expect_direct_rows_same_as_general<2>(mesh, true, direct_in_mpi);
-                          expect_direct_rows_same_as_general<2>(mesh, false, direct_in_mpi);
+                          expect_direct_rows_same_as_general<2>(mesh, true, true);
+                          expect_direct_rows_same_as_general<2>(mesh, false, true);
                       });
         // for a stencil of 4 cells, only the direction x is simple
         with_box_mesh(2,
@@ -181,7 +186,7 @@ namespace samurai
                           const auto key_x = detail::make_flux_rows_key(0, scheme.flux_definition()[0].stencil, true);
                           const auto key_y = detail::make_flux_rows_key(1, scheme.flux_definition()[1].stencil, true);
                           std::vector<detail::FluxRow<4>> rows;
-                          EXPECT_EQ(key_x.record_direct(mesh, rows), direct_in_mpi);
+                          EXPECT_TRUE(key_x.record_direct(mesh, rows));
                           EXPECT_FALSE(key_y.record_direct(mesh, rows));
                       });
     }
