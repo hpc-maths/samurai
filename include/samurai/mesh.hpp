@@ -15,6 +15,7 @@
 
 #include <stdexcept>
 
+#include "arguments.hpp"
 #include "cell_array.hpp"
 #include "cell_list.hpp"
 #include "domain_builder.hpp"
@@ -194,6 +195,14 @@ namespace samurai
         // ranks of a pair give the same answer.
         bool is_near(const mpi_subdomain_t& neighbour, std::size_t level, long long margin) const;
 
+        // Whether the exchanges with the neighbours are restricted to what lies near them: a rank
+        // then holds, of the mesh of a neighbour, the cells within neighbourhood_margin() of its own
+        // subdomain, and exchanges ghost values and tags with the neighbours that are near it at a level.
+        // Not with a periodic direction (the boxes ignore periodicity), with PETSc (it reads the
+        // storage indices of the cells of the neighbours) or when load balancing is requested.
+        // The same on every rank.
+        bool restricts_exchanges() const;
+
         void box_like();
 
         const ca_type& get_union() const;
@@ -295,6 +304,8 @@ namespace samurai
         // under MPI+PETSc, the gravity-center computation).
         void exchange_neighbour_meshes();
         void exchange_neighbour_meshes(const self_type& ref_mesh);
+        void exchange_neighbour_cells(std::size_t included, bool with_config);
+        void exchange_missing_neighbour_cells();
         void finalize_mesh(const coords_t& origin_point, double scaling_factor);
 
         void partition_mesh(std::size_t start_level, const Box<double, dim>& global_box);
@@ -315,6 +326,10 @@ namespace samurai
         std::vector<lca_type> m_corners;
         std::vector<mpi_subdomain_t> m_mpi_neighbourhood;
         coords_t m_gravity_center;
+
+        // The cell arrays (as a bit mask of mesh ids) that the neighbours hold of this mesh while it is
+        // finalized, so that the last exchange does not send them again. Zero outside of it.
+        std::size_t m_neighbours_hold = 0;
 
         config_t m_config;
 
@@ -521,6 +536,7 @@ namespace samurai
     {
         // The cells are built here: no table recorded before may stay.
         m_entry_tables.clear();
+        m_neighbours_hold = 0;
         construct_union();
         update_meshid_neighbour(mesh_id_t::cells);
         update_sub_mesh();
@@ -528,7 +544,14 @@ namespace samurai
         renumbering();
         set_origin_point(origin_point);
         set_scaling_factor(scaling_factor);
-        update_mesh_neighbour();
+        if (restricts_exchanges())
+        {
+            exchange_missing_neighbour_cells();
+        }
+        else
+        {
+            update_mesh_neighbour();
+        }
 #if defined(SAMURAI_WITH_MPI) && defined(SAMURAI_WITH_PETSC)
         compute_gravity_center();
 #endif
@@ -898,6 +921,16 @@ namespace samurai
     SAMURAI_INLINE bool Mesh_base<D, Config>::is_near(const mpi_subdomain_t& neighbour, std::size_t level, long long margin) const
     {
         return samurai::are_near<dim>(m_subdomain_boxes, neighbour.boxes, level, margin);
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE bool Mesh_base<D, Config>::restricts_exchanges() const
+    {
+#if defined(SAMURAI_WITH_MPI) && !defined(SAMURAI_WITH_PETSC)
+        return !is_periodic() && args::load_balancing_at == 0;
+#else
+        return false;
+#endif
     }
 
     template <class D, class Config>
@@ -1324,6 +1357,146 @@ namespace samurai
 #endif
     }
 
+    namespace detail
+    {
+        // The levels of a cell array that hold cells, with the level of each: what a rank sends of a cell
+        // array to a neighbour that is far at the other levels.
+        template <class Archive, class CellArray>
+        void write_levels(Archive& ar, const std::vector<std::size_t>& levels, const std::vector<typename CellArray::lca_type>& parts)
+        {
+            const std::size_t count = levels.size();
+            ar << count;
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                ar << levels[k];
+                ar << parts[k];
+            }
+        }
+
+        // The cell array a neighbour sent: the levels that came, and no cell at the others.
+        template <class Archive, class CellArray>
+        void read_levels(Archive& ar, CellArray& cells)
+        {
+            using lca_type = typename CellArray::lca_type;
+            for (std::size_t level = 0; level <= CellArray::max_size; ++level)
+            {
+                cells[level] = lca_type{level};
+            }
+            std::size_t count = 0;
+            ar >> count;
+            std::size_t first = CellArray::max_size + 1;
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                std::size_t level = 0;
+                ar >> level;
+                ar >> cells[level];
+                first = std::min(first, level);
+            }
+            if (first <= CellArray::max_size)
+            {
+                const auto origin  = cells[first].origin_point();
+                const auto scaling = cells[first].scaling_factor();
+                cells.set_origin_point(origin);
+                cells.set_scaling_factor(scaling);
+            }
+        }
+    }
+
+    // Sends each neighbour, of the cell arrays whose mesh id is in the bit mask `included`, the cells
+    // that lie near its subdomain, and receives the same from each neighbour. The message is the mask,
+    // then for each array the levels where this rank and the neighbour are close, with their cells cut
+    // to the margin around the subdomain of the neighbour, and the configuration if asked. The
+    // domain and the subdomain are not sent, nor the union cells that no reader of a neighbour mesh needs.
+    //
+    // A level is sent when the subdomains are less than twice the margin apart, which is more than
+    // what is cut: the cut is what the receiver needs, the test is what keeps the decision
+    // independent of the cells.
+    template <class D, class Config>
+    SAMURAI_INLINE void
+    Mesh_base<D, Config>::exchange_neighbour_cells([[maybe_unused]] std::size_t included, [[maybe_unused]] bool with_config)
+    {
+#ifdef SAMURAI_WITH_MPI
+        if (m_mpi_neighbourhood.empty())
+        {
+            return;
+        }
+        mpi::communicator world;
+        const long long margin = neighbourhood_margin();
+
+        std::vector<boost::mpi::packed_oarchive::buffer_type> buffers(m_mpi_neighbourhood.size());
+        std::vector<mpi::request> req;
+        req.reserve(m_mpi_neighbourhood.size());
+        for (std::size_t k = 0; k < m_mpi_neighbourhood.size(); ++k)
+        {
+            const auto& neighbour = m_mpi_neighbourhood[k];
+            boost::mpi::packed_oarchive oa(world, buffers[k]);
+            oa << included;
+            for (std::size_t id = 0; id < mesh_t::size; ++id)
+            {
+                if (((included >> id) & 1U) == 0)
+                {
+                    continue;
+                }
+                std::vector<std::size_t> levels;
+                std::vector<lca_type> parts;
+                for (std::size_t level = 0; level <= ca_type::max_size; ++level)
+                {
+                    const auto& cells = m_cells[id][level];
+                    if (!cells.empty() && samurai::are_near<dim>(m_subdomain_boxes, neighbour.boxes, level, 2 * margin))
+                    {
+                        auto part = clip(cells, neighbour.boxes[level], margin);
+                        if (!part.empty())
+                        {
+                            levels.push_back(level);
+                            parts.push_back(std::move(part));
+                        }
+                    }
+                }
+                detail::write_levels<boost::mpi::packed_oarchive, ca_type>(oa, levels, parts);
+            }
+            if (with_config)
+            {
+                oa << m_config;
+            }
+            req.push_back(world.isend(neighbour.rank, neighbour.rank, buffers[k]));
+        }
+
+        for (auto& neighbour : m_mpi_neighbourhood)
+        {
+            boost::mpi::packed_oarchive::buffer_type received;
+            world.recv(neighbour.rank, world.rank(), received);
+            boost::mpi::packed_iarchive ia(world, received);
+            std::size_t sent = 0;
+            ia >> sent;
+            for (std::size_t id = 0; id < mesh_t::size; ++id)
+            {
+                if (((sent >> id) & 1U) != 0)
+                {
+                    detail::read_levels(ia, neighbour.mesh.m_cells[id]);
+                }
+            }
+            if (with_config)
+            {
+                ia >> neighbour.mesh.m_config;
+            }
+            neighbour.mesh.clear_entry_tables(); // the cells were received in place
+        }
+
+        mpi::wait_all(req.begin(), req.end());
+#endif
+    }
+
+    // The last exchange of the construction of a mesh: what the neighbours miss of it, that is
+    // the cell arrays that they were not sent while it was finalized.
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::exchange_missing_neighbour_cells()
+    {
+        ScopedTimer timer("update_mesh_neighbour");
+        constexpr std::size_t all = (std::size_t{1} << mesh_t::size) - 1;
+        exchange_neighbour_cells(all & ~m_neighbours_hold, true);
+        m_neighbours_hold = 0;
+    }
+
     // Modified function definition
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::update_meshid_neighbour([[maybe_unused]] const mesh_id_t& mesh_id)
@@ -1334,6 +1507,17 @@ namespace samurai
         // Return before serializing the mesh id, which is otherwise pure waste.
         if (m_mpi_neighbourhood.empty())
         {
+            return;
+        }
+        if (restricts_exchanges())
+        {
+            exchange_neighbour_cells(std::size_t{1} << static_cast<std::size_t>(mesh_id), false);
+            // The reference is completed after it is sent (see complete_reference_from_neighbours):
+            // it has to be sent again.
+            if (mesh_id != mesh_id_t::reference)
+            {
+                m_neighbours_hold |= std::size_t{1} << static_cast<std::size_t>(mesh_id);
+            }
             return;
         }
         mpi::communicator world;

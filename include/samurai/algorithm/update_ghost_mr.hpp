@@ -142,9 +142,17 @@ namespace samurai::detail
 
         // Symmetric guard: both ranks of a pair evaluate the identical
         // predicate, so they agree on whether a message is exchanged (no
-        // deadlock, no mismatch).
-        auto active = [&](const auto& neighbour)
+        // deadlock, no mismatch). A rank holds a part of the mesh of a
+        // neighbour when the exchanges are restricted to the neighbourhood,
+        // so what it holds of it does not tell: the distance between the
+        // subdomains does.
+        const bool restricted = mesh.restricts_exchanges();
+        auto active           = [&](const auto& neighbour)
         {
+            if (restricted)
+            {
+                return mesh.is_near(neighbour, level, mesh.neighbourhood_margin());
+            }
             return !mesh[mesh_id_t::reference][level].empty() && !neighbour.mesh[mesh_id_t::reference][level].empty();
         };
 
