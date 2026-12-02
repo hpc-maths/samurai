@@ -87,32 +87,32 @@ namespace samurai
         // its side 0 and subtracted from the cell on its side 1, each scaled by its factor. `prepared` is what the
         // kernel reads: the input data, or what its prepare() wrote.
         template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel>
-        void apply_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> rows, std::size_t d, const T* prepared, T* output)
+        void apply_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> flux_rows, std::size_t d, const T* prepared, T* output)
         {
             std::array<T, output_n_comp> flux;
             std::array<const T*, S> values;
-            for (const auto& run : rows)
+            for (const auto& flux_row : flux_rows)
             {
                 for (std::size_t s = 0; s < S; ++s)
                 {
-                    values[s] = prepared + run.stencil[s] * n_comp;
+                    values[s] = prepared + flux_row.stencil[s] * n_comp;
                 }
                 // Whether a side receives a flux, and where: tested once per row, not once per interface.
-                const bool receives0 = run.cell[0] != no_flux_cell;
-                const bool receives1 = run.cell[1] != no_flux_cell;
-                if (run.mode[0] == 0 && run.mode[1] == 0)
+                const bool receives0 = flux_row.cell[0] != no_flux_cell;
+                const bool receives1 = flux_row.cell[1] != no_flux_cell;
+                if (flux_row.mode[0] == 0 && flux_row.mode[1] == 0)
                 {
                     // Equal levels: the receiving cells are consecutive, the pointers just advance.
-                    T* cell0 = receives0 ? output + run.cell[0] * output_n_comp : nullptr;
-                    T* cell1 = receives1 ? output + run.cell[1] * output_n_comp : nullptr;
-                    for (std::size_t ii = 0; ii < run.len; ++ii)
+                    T* cell0 = receives0 ? output + flux_row.cell[0] * output_n_comp : nullptr;
+                    T* cell1 = receives1 ? output + flux_row.cell[1] * output_n_comp : nullptr;
+                    for (std::size_t ii = 0; ii < flux_row.len; ++ii)
                     {
-                        kernel(d, values, run.h, flux.data());
+                        kernel(d, values, flux_row.h, flux.data());
                         if (receives0)
                         {
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell0[c] += run.factor[0] * flux[c];
+                                cell0[c] += flux_row.factor[0] * flux[c];
                             }
                             cell0 += output_n_comp;
                         }
@@ -120,7 +120,7 @@ namespace samurai
                         {
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell1[c] -= run.factor[1] * flux[c];
+                                cell1[c] -= flux_row.factor[1] * flux[c];
                             }
                             cell1 += output_n_comp;
                         }
@@ -132,23 +132,23 @@ namespace samurai
                 }
                 else
                 {
-                    for (std::size_t ii = 0; ii < run.len; ++ii)
+                    for (std::size_t ii = 0; ii < flux_row.len; ++ii)
                     {
-                        kernel(d, values, run.h, flux.data());
+                        kernel(d, values, flux_row.h, flux.data());
                         if (receives0)
                         {
-                            T* cell = output + (run.cell[0] + flux_row_step(run.mode[0], ii)) * output_n_comp;
+                            T* cell = output + (flux_row.cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp;
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell[c] += run.factor[0] * flux[c];
+                                cell[c] += flux_row.factor[0] * flux[c];
                             }
                         }
                         if (receives1)
                         {
-                            T* cell = output + (run.cell[1] + flux_row_step(run.mode[1], ii)) * output_n_comp;
+                            T* cell = output + (flux_row.cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp;
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell[c] -= run.factor[1] * flux[c];
+                                cell[c] -= flux_row.factor[1] * flux[c];
                             }
                         }
                         for (auto& v : values)
@@ -164,7 +164,7 @@ namespace samurai
         // number of stored cells of the input.
         template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel>
         void
-        run_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> rows, std::size_t d, const T* input, std::size_t n_cells, T* output)
+        run_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> flux_rows, std::size_t d, const T* input, std::size_t n_cells, T* output)
         {
             // Uninitialised: prepare() writes every value.
             std::unique_ptr<T[]> buffer;
@@ -180,12 +180,12 @@ namespace samurai
                 kernel.bind_direction(d,
                                       [&](const auto& bound)
                                       {
-                                          apply_flux_rows<S, n_comp, output_n_comp>(bound, rows, d, prepared, output);
+                                          apply_flux_rows<S, n_comp, output_n_comp>(bound, flux_rows, d, prepared, output);
                                       });
             }
             else
             {
-                apply_flux_rows<S, n_comp, output_n_comp>(kernel, rows, d, prepared, output);
+                apply_flux_rows<S, n_comp, output_n_comp>(kernel, flux_rows, d, prepared, output);
             }
         }
 
@@ -217,24 +217,24 @@ namespace samurai
         // A kernel that runs the whole loop over the rows of a table itself: an erased kernel.
         template <class Kernel, std::size_t S, class T>
         concept table_running_flux_kernel = requires(const Kernel& kernel,
-                                                     std::span<const FluxRow<S>> rows,
+                                                     std::span<const FluxRow<S>> flux_rows,
                                                      std::size_t d,
                                                      const T* input,
                                                      std::size_t n_cells,
-                                                     T* output) { kernel.run(rows, d, input, n_cells, output); };
+                                                     T* output) { kernel.run(flux_rows, d, input, n_cells, output); };
 
         // The table loop of any kernel: through its own type, or the indirect call of a kernel that runs it itself.
         template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel>
         void
-        dispatch_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> rows, std::size_t d, const T* input, std::size_t n_cells, T* output)
+        dispatch_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> flux_rows, std::size_t d, const T* input, std::size_t n_cells, T* output)
         {
             if constexpr (table_running_flux_kernel<Kernel, S, T>)
             {
-                kernel.run(rows, d, input, n_cells, output);
+                kernel.run(flux_rows, d, input, n_cells, output);
             }
             else
             {
-                run_flux_rows<S, n_comp, output_n_comp>(kernel, rows, d, input, n_cells, output);
+                run_flux_rows<S, n_comp, output_n_comp>(kernel, flux_rows, d, input, n_cells, output);
             }
         }
     }

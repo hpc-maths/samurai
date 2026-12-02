@@ -152,11 +152,11 @@ namespace samurai
             const auto key   = make_flux_rows_key(d, stencil, include_boundary_fluxes);
             with_flux_rows(mesh,
                            key,
-                           [&](std::span<const FluxRow<traits::stencil>> rows)
+                           [&](std::span<const FluxRow<traits::stencil>> flux_rows)
                            {
                                dispatch_flux_rows<traits::stencil, traits::n_comp, traits::out_n_comp>(
                                    kernel,
-                                   rows,
+                                   flux_rows,
                                    d,
                                    static_cast<const typename traits::value_type*>(input.data()),
                                    stored_cells(input),

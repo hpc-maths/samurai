@@ -143,27 +143,27 @@ namespace samurai::detail
         template <class Mesh, class Emit>
         void produce(const Mesh& mesh, Emit& emit) const
         {
-            std::vector<entry_type> rows;
-            if (general_only != 0 || !record_direct(mesh, rows))
+            std::vector<entry_type> flux_rows;
+            if (general_only != 0 || !record_direct(mesh, flux_rows))
             {
-                rows.clear();
-                record_general(mesh, rows);
+                flux_rows.clear();
+                record_general(mesh, flux_rows);
             }
-            for (const auto& item : rows)
+            for (const auto& flux_row : flux_rows)
             {
-                emit(item);
+                emit(flux_row);
             }
         }
 
         // Fills `rows` from the intervals of the mesh. Returns false, and `rows` is then meaningless,
         // when the table cannot be read from the intervals.
         template <class Mesh>
-        bool record_direct(const Mesh& mesh, std::vector<entry_type>& rows) const;
+        bool record_direct(const Mesh& mesh, std::vector<entry_type>& flux_rows) const;
 
         // Fills `rows` from the set expressions of the interface iterators: all of them, or only the part given
         // (see GeneralPart).
         template <class Mesh>
-        void record_general(const Mesh& mesh, std::vector<entry_type>& rows, const GeneralPart& part = {}) const;
+        void record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows, const GeneralPart& part = {}) const;
     };
 
     template <std::size_t S, std::size_t dim>
@@ -190,7 +190,7 @@ namespace samurai::detail
 
     template <std::size_t S, std::size_t dim>
     template <class Mesh>
-    void FluxRowsKey<S, dim>::record_general(const Mesh& mesh, std::vector<entry_type>& rows, const GeneralPart& part) const
+    void FluxRowsKey<S, dim>::record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows, const GeneralPart& part) const
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
         using value_t   = typename Mesh::interval_t::value_t;
@@ -271,34 +271,34 @@ namespace samurai::detail
                 whole = stored_consecutively(interface_cells[side], flux_row_step(mode[side], n - 1));
             }
 
-            entry_type row{};
-            row.h      = h;
-            row.factor = {factor_0, factor_1};
+            entry_type new_row{};
+            new_row.h      = h;
+            new_row.factor = {factor_0, factor_1};
             if (whole)
             {
-                row.len  = n;
-                row.mode = mode;
+                new_row.len  = n;
+                new_row.mode = mode;
                 for (std::size_t s = 0; s < S; ++s)
                 {
-                    row.stencil[s] = static_cast<std::size_t>(stencil_cells[s].index);
+                    new_row.stencil[s] = static_cast<std::size_t>(stencil_cells[s].index);
                 }
-                row.cell = {static_cast<std::size_t>(interface_cells[0].index), static_cast<std::size_t>(interface_cells[1].index)};
-                rows.push_back(row);
+                new_row.cell = {static_cast<std::size_t>(interface_cells[0].index), static_cast<std::size_t>(interface_cells[1].index)};
+                flux_rows.push_back(new_row);
                 return;
             }
-            row.len  = 1;
-            row.mode = {0, 0};
+            new_row.len  = 1;
+            new_row.mode = {0, 0};
             for (std::size_t ii = 0; ii < n; ++ii)
             {
                 for (std::size_t s = 0; s < S; ++s)
                 {
-                    row.stencil[s] = index_at(stencil_cells[s], ii);
+                    new_row.stencil[s] = index_at(stencil_cells[s], ii);
                 }
                 for (std::size_t side = 0; side < 2; ++side)
                 {
-                    row.cell[side] = index_at(interface_cells[side], flux_row_step(mode[side], ii));
+                    new_row.cell[side] = index_at(interface_cells[side], flux_row_step(mode[side], ii));
                 }
-                rows.push_back(row);
+                flux_rows.push_back(new_row);
             }
         };
 
@@ -408,34 +408,34 @@ namespace samurai::detail
                                        }
                                        const auto& stencil_cells = stencil_it.cells();
                                        const auto& cell          = interface_it.cells()[0];
-                                       entry_type row{};
-                                       row.h      = h;
-                                       row.factor = {f, 0.};
-                                       row.mode   = {0, 0};
-                                       bool whole = stored_consecutively(cell, n - 1);
+                                       entry_type new_row{};
+                                       new_row.h      = h;
+                                       new_row.factor = {f, 0.};
+                                       new_row.mode   = {0, 0};
+                                       bool whole     = stored_consecutively(cell, n - 1);
                                        for (std::size_t s = 0; s < S && whole; ++s)
                                        {
                                            whole = stored_consecutively(stencil_cells[s], n - 1);
                                        }
-                                       row.len  = whole ? n : 1;
-                                       row.cell = {static_cast<std::size_t>(cell.index), no_flux_cell};
+                                       new_row.len  = whole ? n : 1;
+                                       new_row.cell = {static_cast<std::size_t>(cell.index), no_flux_cell};
                                        for (std::size_t s = 0; s < S; ++s)
                                        {
-                                           row.stencil[s] = static_cast<std::size_t>(stencil_cells[s].index);
+                                           new_row.stencil[s] = static_cast<std::size_t>(stencil_cells[s].index);
                                        }
                                        if (whole)
                                        {
-                                           rows.push_back(row);
+                                           flux_rows.push_back(new_row);
                                            return;
                                        }
                                        for (std::size_t ii = 0; ii < n; ++ii)
                                        {
-                                           row.cell[0] = index_at(cell, ii);
+                                           new_row.cell[0] = index_at(cell, ii);
                                            for (std::size_t s = 0; s < S; ++s)
                                            {
-                                               row.stencil[s] = index_at(stencil_cells[s], ii);
+                                               new_row.stencil[s] = index_at(stencil_cells[s], ii);
                                            }
-                                           rows.push_back(row);
+                                           flux_rows.push_back(new_row);
                                        }
                                    });
 
@@ -453,34 +453,34 @@ namespace samurai::detail
                                        }
                                        const auto& stencil_cells = stencil_it.cells();
                                        const auto& cell          = interface_it.cells()[0];
-                                       entry_type row{};
-                                       row.h      = h;
-                                       row.factor = {0., f};
-                                       row.mode   = {0, 0};
-                                       bool whole = stored_consecutively(cell, n - 1);
+                                       entry_type new_row{};
+                                       new_row.h      = h;
+                                       new_row.factor = {0., f};
+                                       new_row.mode   = {0, 0};
+                                       bool whole     = stored_consecutively(cell, n - 1);
                                        for (std::size_t s = 0; s < S && whole; ++s)
                                        {
                                            whole = stored_consecutively(stencil_cells[s], n - 1);
                                        }
-                                       row.len  = whole ? n : 1;
-                                       row.cell = {no_flux_cell, static_cast<std::size_t>(cell.index)};
+                                       new_row.len  = whole ? n : 1;
+                                       new_row.cell = {no_flux_cell, static_cast<std::size_t>(cell.index)};
                                        for (std::size_t s = 0; s < S; ++s)
                                        {
-                                           row.stencil[s] = static_cast<std::size_t>(stencil_cells[s].index);
+                                           new_row.stencil[s] = static_cast<std::size_t>(stencil_cells[s].index);
                                        }
                                        if (whole)
                                        {
-                                           rows.push_back(row);
+                                           flux_rows.push_back(new_row);
                                            return;
                                        }
                                        for (std::size_t ii = 0; ii < n; ++ii)
                                        {
-                                           row.cell[1] = index_at(cell, ii);
+                                           new_row.cell[1] = index_at(cell, ii);
                                            for (std::size_t s = 0; s < S; ++s)
                                            {
-                                               row.stencil[s] = index_at(stencil_cells[s], ii);
+                                               new_row.stencil[s] = index_at(stencil_cells[s], ii);
                                            }
-                                           rows.push_back(row);
+                                           flux_rows.push_back(new_row);
                                        }
                                    });
                            });
@@ -510,9 +510,9 @@ namespace samurai::detail
         using row_t = FluxRow<S>;
 
         template <class Mesh>
-        static bool record(const Mesh& mesh, const key_t& key, std::vector<row_t>& rows)
+        static bool record(const Mesh& mesh, const key_t& key, std::vector<row_t>& flux_rows)
         {
-            Recorder<Mesh> recorder(mesh, key, rows);
+            Recorder<Mesh> recorder(mesh, key, flux_rows);
             return recorder.record();
         }
 
@@ -529,13 +529,13 @@ namespace samurai::detail
             using interval_t = typename Mesh::interval_t;
             using lookup_t   = RowLookup<lca_t>;
 
-            Recorder(const Mesh& mesh, const key_t& key, std::vector<row_t>& rows)
+            Recorder(const Mesh& mesh, const key_t& key, std::vector<row_t>& flux_rows)
                 : m_mesh(mesh)
                 , m_cells(mesh[mesh_id_t::cells])
                 , m_reference(mesh[mesh_id_t::reference])
                 , m_key(key)
                 , m_d(key.d)
-                , m_rows(rows)
+                , m_rows(flux_rows)
             {
             }
 
@@ -555,18 +555,18 @@ namespace samurai::detail
           private:
 
             // The cells of a level, row by row
-            struct Row
+            struct MeshRow
             {
                 value_t y;
                 std::size_t first; // the intervals of the row are cells[level][0][first, last)
                 std::size_t last;
             };
 
-            const std::vector<Row>& rows_of(std::size_t level)
+            const std::vector<MeshRow>& mesh_rows_of(std::size_t level)
             {
-                if (m_row_tables.size() <= level)
+                if (m_level_rows.size() <= level)
                 {
-                    m_row_tables.resize(level + 1);
+                    m_level_rows.resize(level + 1);
                     m_row_known.resize(level + 1, false);
                 }
                 if (!m_row_known[level])
@@ -575,40 +575,40 @@ namespace samurai::detail
                     const auto& lca    = m_cells[level];
                     if (!lca.empty())
                     {
-                        auto& y_table       = m_row_tables[level];
+                        auto& level_rows    = m_level_rows[level];
                         const auto& offsets = lca.offsets(1);
                         for (const auto& yi : lca[1])
                         {
                             for (value_t y = yi.start; y < yi.end; ++y)
                             {
                                 const auto slot = static_cast<std::size_t>(yi.index + y);
-                                y_table.push_back({y, offsets[slot], offsets[slot + 1]});
+                                level_rows.push_back({y, offsets[slot], offsets[slot + 1]});
                             }
                         }
                     }
                 }
-                return m_row_tables[level];
+                return m_level_rows[level];
             }
 
-            const Row* find_row(std::size_t level, value_t y)
+            const MeshRow* find_mesh_row(std::size_t level, value_t y)
             {
-                const auto& y_table = rows_of(level);
-                const auto it       = std::lower_bound(y_table.begin(),
-                                                 y_table.end(),
+                const auto& level_rows = mesh_rows_of(level);
+                const auto it          = std::lower_bound(level_rows.begin(),
+                                                 level_rows.end(),
                                                  y,
-                                                 [](const Row& row, value_t v)
+                                                 [](const MeshRow& mesh_row, value_t v)
                                                  {
-                                                     return row.y < v;
+                                                     return mesh_row.y < v;
                                                  });
-                return it != y_table.end() && it->y == y ? &*it : nullptr;
+                return it != level_rows.end() && it->y == y ? &*it : nullptr;
             }
 
             // Whether the cell x of the row is a cell of the mesh (not a ghost)
-            bool has_cell(std::size_t level, const Row& row, value_t x) const
+            bool has_cell(std::size_t level, const MeshRow& mesh_row, value_t x) const
             {
                 const auto& intervals = m_cells[level][0];
-                const auto first      = intervals.begin() + static_cast<std::ptrdiff_t>(row.first);
-                const auto last       = intervals.begin() + static_cast<std::ptrdiff_t>(row.last);
+                const auto first      = intervals.begin() + static_cast<std::ptrdiff_t>(mesh_row.first);
+                const auto last       = intervals.begin() + static_cast<std::ptrdiff_t>(mesh_row.last);
                 const auto it         = std::partition_point(first,
                                                      last,
                                                      [x](const interval_t& interval)
@@ -624,9 +624,9 @@ namespace samurai::detail
             }
 
             // The storage index of the first of the cells x0..x1 of a row, when they are one after the other
-            static bool run(lookup_t& row, value_t x0, value_t x1, std::size_t& first)
+            static bool run(lookup_t& row_lookup, value_t x0, value_t x1, std::size_t& first)
             {
-                const auto* interval = row.interval_of(x0);
+                const auto* interval = row_lookup.interval_of(x0);
                 if (interval == nullptr || !interval->contains(x1))
                 {
                     return false;
@@ -675,13 +675,13 @@ namespace samurai::detail
 
             row_t make_row(std::size_t len, double h, double factor_0, double factor_1) const
             {
-                row_t made{};
-                made.len    = len;
-                made.h      = h;
-                made.factor = {factor_0, factor_1};
-                made.cell   = {no_flux_cell, no_flux_cell};
-                made.mode   = {0, 0};
-                return made;
+                row_t new_row{};
+                new_row.len    = len;
+                new_row.h      = h;
+                new_row.factor = {factor_0, factor_1};
+                new_row.cell   = {no_flux_cell, no_flux_cell};
+                new_row.mode   = {0, 0};
+                return new_row;
             }
 
             // Interfaces between cells of the same level
@@ -698,12 +698,12 @@ namespace samurai::detail
                     const double f        = flux_h_factor<dim>(h, h);
                     const auto& intervals = m_cells[level][0];
 
-                    for (const auto& y_row : rows_of(level))
+                    for (const auto& mesh_row : mesh_rows_of(level))
                     {
                         if (m_d == 0)
                         {
-                            auto here = lookup(level, y_row.y);
-                            for (std::size_t k = y_row.first; k < y_row.last; ++k)
+                            auto here = lookup(level, mesh_row.y);
+                            for (std::size_t k = mesh_row.first; k < mesh_row.last; ++k)
                             {
                                 const value_t a = intervals[k].start;
                                 const value_t b = intervals[k].end;
@@ -729,15 +729,15 @@ namespace samurai::detail
                         }
                         else
                         {
-                            const Row* above = find_row(level, y_row.y + 1);
+                            const MeshRow* above = find_mesh_row(level, mesh_row.y + 1);
                             if (above == nullptr)
                             {
                                 continue;
                             }
-                            std::array<lookup_t, 2> rows_ref{lookup(level, y_row.y), lookup(level, y_row.y + 1)};
-                            std::size_t a = y_row.first;
+                            std::array<lookup_t, 2> rows_ref{lookup(level, mesh_row.y), lookup(level, mesh_row.y + 1)};
+                            std::size_t a = mesh_row.first;
                             std::size_t b = above->first;
-                            while (a < y_row.last && b < above->last)
+                            while (a < mesh_row.last && b < above->last)
                             {
                                 const value_t lo = std::max(intervals[a].start, intervals[b].start);
                                 const value_t hi = std::min(intervals[a].end, intervals[b].end);
@@ -849,7 +849,7 @@ namespace samurai::detail
                         continue;
                     }
                     const bool own = !m_cells[level].empty() && !m_cells[level + 1].empty();
-                    const std::vector<Row> no_rows;
+                    const std::vector<MeshRow> no_rows;
                     const double h_l           = m_mesh.cell_length(level);
                     const double h_lp1         = m_mesh.cell_length(level + 1);
                     const double coarse_factor = flux_h_factor<dim>(h_lp1, h_l);
@@ -859,12 +859,12 @@ namespace samurai::detail
                     // the fine cells after the coarse cells (A), then before (B)
                     for (const bool fine_after : {true, false})
                     {
-                        for (const auto& fine_row : (own ? rows_of(level + 1) : no_rows))
+                        for (const auto& fine_row : (own ? mesh_rows_of(level + 1) : no_rows))
                         {
                             if (m_d == 0)
                             {
                                 // the row of the positions is the row of the fine cells; the coarse cell is next to the end of a run
-                                const Row* coarse_row = find_row(level, fine_row.y >> 1);
+                                const MeshRow* coarse_row = find_mesh_row(level, fine_row.y >> 1);
                                 if (coarse_row == nullptr)
                                 {
                                     continue;
@@ -883,7 +883,7 @@ namespace samurai::detail
                             else
                             {
                                 const value_t position_row = fine_after ? fine_row.y - 1 : fine_row.y + 1;
-                                const Row* coarse_row      = find_row(level, position_row >> 1);
+                                const MeshRow* coarse_row  = find_mesh_row(level, position_row >> 1);
                                 if (coarse_row == nullptr)
                                 {
                                     continue;
@@ -995,12 +995,12 @@ namespace samurai::detail
                     if (m_d == 0)
                     {
                         const value_t edge = after ? hi[0] - 1 : lo[0];
-                        for (const auto& y_row : rows_of(level))
+                        for (const auto& mesh_row : mesh_rows_of(level))
                         {
-                            const auto& cell_interval = after ? intervals[y_row.last - 1] : intervals[y_row.first];
+                            const auto& cell_interval = after ? intervals[mesh_row.last - 1] : intervals[mesh_row.first];
                             if (after ? cell_interval.end - 1 == edge : cell_interval.start == edge)
                             {
-                                if (!add(y_row.y, edge, edge))
+                                if (!add(mesh_row.y, edge, edge))
                                 {
                                     return false;
                                 }
@@ -1009,11 +1009,11 @@ namespace samurai::detail
                     }
                     else
                     {
-                        const value_t edge = after ? hi[1] - 1 : lo[1];
-                        const Row* y_row   = find_row(level, edge);
-                        if (y_row != nullptr)
+                        const value_t edge      = after ? hi[1] - 1 : lo[1];
+                        const MeshRow* mesh_row = find_mesh_row(level, edge);
+                        if (mesh_row != nullptr)
                         {
-                            for (std::size_t k = y_row->first; k < y_row->last; ++k)
+                            for (std::size_t k = mesh_row->first; k < mesh_row->last; ++k)
                             {
                                 if (!add(edge, intervals[k].start, intervals[k].end - 1))
                                 {
@@ -1036,18 +1036,18 @@ namespace samurai::detail
             bool m_has_neighbours = false;
             std::array<int, S> m_dx{};
             std::array<int, S> m_dy{};
-            std::vector<std::vector<Row>> m_row_tables;
+            std::vector<std::vector<MeshRow>> m_level_rows;
             std::vector<bool> m_row_known;
         };
     };
 
     template <std::size_t S, std::size_t dim>
     template <class Mesh>
-    bool FluxRowsKey<S, dim>::record_direct(const Mesh& mesh, std::vector<entry_type>& rows) const
+    bool FluxRowsKey<S, dim>::record_direct(const Mesh& mesh, std::vector<entry_type>& flux_rows) const
     {
         if constexpr (dim == 2)
         {
-            return FluxRowsDirect2D<S, dim>::record(mesh, *this, rows);
+            return FluxRowsDirect2D<S, dim>::record(mesh, *this, flux_rows);
         }
         else
         {
