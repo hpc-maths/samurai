@@ -302,6 +302,7 @@ namespace samurai
         // renumbering, origin/scaling propagation, ghost exchange and,
         // under MPI+PETSc, the gravity-center computation).
         void exchange_neighbour_meshes();
+        void exchange_neighbour_meshes(const self_type& ref_mesh);
         void finalize_mesh(const coords_t& origin_point, double scaling_factor);
 
         void partition_mesh(std::size_t start_level, const Box<double, dim>& global_box);
@@ -461,13 +462,12 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE Mesh_base<D, Config>::Mesh_base(const ca_type& ca, const self_type& ref_mesh)
         : m_domain(ref_mesh.m_domain)
-        , m_mpi_neighbourhood(ref_mesh.m_mpi_neighbourhood)
         , m_config(ref_mesh.m_config)
     {
         m_cells[mesh_id_t::cells] = ca;
 
         construct_subdomain();
-        exchange_neighbour_meshes();
+        exchange_neighbour_meshes(ref_mesh);
         finalize_mesh(ref_mesh.origin_point(), ref_mesh.scaling_factor());
     }
 
@@ -484,6 +484,42 @@ namespace samurai
 #ifdef SAMURAI_WITH_MPI
         find_neighbourhood();
         update_neighbour_subdomain();
+#endif
+    }
+
+    // The mesh of the cells `ca` adapted from ref_mesh: the neighbourhood is that of ref_mesh when
+    // no subdomain changed, as it is without load balancing (the adaptation never moves a cell
+    // from a rank to another), and found again otherwise.
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::exchange_neighbour_meshes([[maybe_unused]] const self_type& ref_mesh)
+    {
+#ifdef SAMURAI_WITH_MPI
+        mpi::communicator world;
+        bool unchanged = true;
+        if (world.size() > 1)
+        {
+            // The ghost reach is part of what decides who the neighbours are, and it can change with
+            // the subdomain unchanged: the coarsening of cells that exposes a coarser level enlarges it.
+            const bool same_here = m_subdomain[max_level()] == ref_mesh.m_subdomain[max_level()]
+                                && ghost_physical_reach() == ref_mesh.ghost_physical_reach();
+            unchanged = mpi::all_reduce(world, same_here, std::logical_and<bool>());
+        }
+        if (!unchanged)
+        {
+            exchange_neighbour_meshes();
+            return;
+        }
+        // The cells of the neighbours are received again while the mesh is finalized: what is kept is
+        // what tells who they are and where they are.
+        m_mpi_neighbourhood.reserve(ref_mesh.m_mpi_neighbourhood.size());
+        for (const auto& neighbour : ref_mesh.m_mpi_neighbourhood)
+        {
+            auto& kept            = m_mpi_neighbourhood.emplace_back(neighbour.rank);
+            kept.boxes            = neighbour.boxes;
+            kept.mesh.m_subdomain = neighbour.mesh.m_subdomain;
+            kept.mesh.m_domain    = m_domain;
+            kept.mesh.m_config    = neighbour.mesh.m_config;
+        }
 #endif
     }
 
