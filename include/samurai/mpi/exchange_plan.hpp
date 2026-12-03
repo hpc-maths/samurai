@@ -113,6 +113,12 @@ namespace samurai
             return std::span<const StorageRun>(m_runs).subspan(range.first, range.last - range.first);
         }
 
+        /// Whether the plan was recorded, for a mesh: it then has the levels of the mesh.
+        bool recorded() const
+        {
+            return !m_levels.empty();
+        }
+
         bool operator==(const NeighbourExchangePlan&) const = default;
 
         template <class Mesh, std::size_t dim>

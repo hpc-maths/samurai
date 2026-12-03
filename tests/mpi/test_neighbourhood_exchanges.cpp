@@ -26,6 +26,10 @@
 #include <samurai/bc.hpp>
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
+#include <samurai/load_balancing/graph.hpp>
+#include <samurai/load_balancing/load_balancer.hpp>
+#include <samurai/load_balancing/strategies/diffusion.hpp>
+#include <samurai/load_balancing/weight.hpp>
 #include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
 #include <samurai/stencil_field.hpp>
@@ -334,26 +338,30 @@ namespace samurai
             mpi::all_gather(world, mesh[ids[k]], everyone[k]);
         }
 
-        bool cut_something = false;
-        for (const auto& neighbour : mesh.mpi_neighbourhood())
+        bool cut_something      = false;
+        const auto expect_halos = [&]()
         {
-            // what the neighbour sent, decided from its own scope
-            const auto theirs_scope = NeighbourhoodScope<dim>::restricted(neighbour.boxes, mesh.neighbourhood_margin());
-            for (std::size_t k = 0; k < ids.size(); ++k)
+            for (const auto& neighbour : mesh.mpi_neighbourhood())
             {
-                const auto& theirs = everyone[k][static_cast<std::size_t>(neighbour.rank)];
-                for (std::size_t level = 0; level <= ca_t::max_size; ++level)
+                // what the neighbour sent, decided from its own scope
+                const auto theirs_scope = NeighbourhoodScope<dim>::restricted(neighbour.boxes, mesh.neighbourhood_margin());
+                for (std::size_t k = 0; k < ids.size(); ++k)
                 {
-                    mesh_t::lca_type sent(level);
-                    if (!theirs[level].empty() && theirs_scope.shares_cells_with(mesh.subdomain_boxes(), level))
+                    const auto& theirs = everyone[k][static_cast<std::size_t>(neighbour.rank)];
+                    for (std::size_t level = 0; level <= ca_t::max_size; ++level)
                     {
-                        sent = theirs_scope.cut_for(theirs[level], mesh.subdomain_boxes(), level);
+                        mesh_t::lca_type sent(level);
+                        if (!theirs[level].empty() && theirs_scope.shares_cells_with(mesh.subdomain_boxes(), level))
+                        {
+                            sent = theirs_scope.cut_for(theirs[level], mesh.subdomain_boxes(), level);
+                        }
+                        EXPECT_TRUE(same_cells(neighbour.mesh[ids[k]][level], sent)) << "level " << level << " of array " << k;
+                        cut_something = cut_something || sent.nb_cells() < theirs[level].nb_cells();
                     }
-                    EXPECT_TRUE(same_cells(neighbour.mesh[ids[k]][level], sent)) << "level " << level << " of array " << k;
-                    cut_something = cut_something || sent.nb_cells() < theirs[level].nb_cells();
                 }
             }
-        }
+        };
+        expect_halos();
         // the test is not empty: some rank cut something
         EXPECT_TRUE(mpi::all_reduce(world, cut_something, std::logical_or<bool>()));
 
@@ -371,6 +379,11 @@ namespace samurai
                 }
             }
         }
+
+        // and back to the halos received with the mesh, without communication
+        mesh.release_full_neighbour_meshes();
+        EXPECT_TRUE_ALL_RANKS(mesh.mpi_neighbourhood().empty() || mesh.neighbour_meshes_extent() == NeighbourMeshExtent::halo);
+        expect_halos();
     }
 
     // The cell containers are plain values for boost: no class information, no tracking, and the intervals
@@ -761,5 +774,118 @@ namespace samurai
             }
         }
         EXPECT_TRUE(mpi::all_reduce(world, moved, std::logical_or<bool>()));
+    }
+
+    namespace
+    {
+        // Rank 0 owns a band of cells far from all the others, which share the rest of the domain: it has
+        // no neighbour and holds its (empty) neighbourhood in full, while the others hold halos.
+        mesh_t mesh_with_an_isolated_rank()
+        {
+            mpi::communicator world;
+            constexpr int level = 5;
+            mesh_t::cl_type cl;
+            if (world.rank() == 0)
+            {
+                for (int y = 0; y < 32; ++y)
+                {
+                    cl[level][{y}].add_interval({0, 2});
+                }
+            }
+            else
+            {
+                const int others = world.size() - 1;
+                const int r      = world.rank() - 1;
+                for (int y = 32 * r / others; y < 32 * (r + 1) / others; ++y)
+                {
+                    cl[level][{y}].add_interval({24, 32});
+                }
+            }
+            return mra::make_mesh(cl, mesh_config<dim>().min_level(level).max_level(level).disable_args_parse());
+        }
+    }
+
+    // The readers of the full neighbour meshes get them themselves: called directly, on a rank without
+    // neighbour and on ranks that hold halos, they neither throw on some ranks nor leave the others
+    // waiting in a collective.
+    TEST_F(neighbourhood_exchanges, readers_of_full_meshes_get_them_on_every_rank)
+    {
+        namespace lb = samurai::load_balancing;
+        mpi::communicator world;
+        {
+            auto mesh = mesh_with_an_isolated_rank();
+            if (world.rank() == 0)
+            {
+                ASSERT_TRUE(mesh.mpi_neighbourhood().empty());
+            }
+            const auto graph = lb::build_cell_graph<int>(mesh, lb::weight::uniform());
+            EXPECT_EQ(static_cast<std::size_t>(graph.vtxdist.back()), mpi::all_reduce(world, mesh.nb_cells(mesh_id_t::cells), std::plus<>()));
+            EXPECT_EQ(mesh.neighbour_meshes_extent(), NeighbourMeshExtent::full);
+        }
+        {
+            auto mesh  = mesh_with_an_isolated_rank();
+            auto flags = lb::Diffusion{}.partition(mesh, lb::weight::uniform());
+            EXPECT_EQ(flags.mesh().nb_cells(mesh_id_t::cells), mesh.nb_cells(mesh_id_t::cells));
+        }
+    }
+
+    namespace
+    {
+        // A strategy written without the halos in mind: it records what it holds of its neighbours and
+        // keeps every cell where it is, so that the load balancing moves nothing.
+        struct strategy_that_reads_its_neighbours
+        {
+            NeighbourMeshExtent* seen;
+
+            template <class Mesh, class Weight>
+            auto partition(Mesh& mesh, const Weight&) const
+            {
+                *seen = mesh.neighbour_meshes_extent();
+                mpi::communicator world;
+                auto flags = make_scalar_field<int>("lb_flags", mesh);
+                flags.fill(world.rank());
+                return flags;
+            }
+
+            std::string name() const
+            {
+                return "reads-its-neighbours";
+            }
+        };
+
+        // The same that says it partitions with the halos
+        struct strategy_with_halos : strategy_that_reads_its_neighbours
+        {
+            static constexpr bool supports_neighbour_halos = true;
+        };
+    }
+
+    // A strategy that does not say it works with the halos gets the full meshes of the neighbours, as before
+    // them, and the mesh holds the halos again when no cell moved
+    TEST_F(neighbourhood_exchanges, load_balancing_gives_full_meshes_unless_halos_are_supported)
+    {
+        namespace lb = samurai::load_balancing;
+        fields_on_a_mesh<double> f(refined_mesh());
+        const bool has_neighbours = !f.mesh.mpi_neighbourhood().empty();
+        const auto plan           = f.mesh.exchange_plan();
+        const auto before         = reference_values(f.u);
+
+        auto seen     = NeighbourMeshExtent::halo;
+        auto balancer = lb::make_load_balancer(lb::LoadBalanceConfig{}, strategy_that_reads_its_neighbours{&seen});
+        balancer.load_balance(lb::weight::uniform(), f.u);
+        EXPECT_EQ(seen, NeighbourMeshExtent::full);
+        EXPECT_TRUE_ALL_RANKS(!has_neighbours || f.mesh.neighbour_meshes_extent() == NeighbourMeshExtent::halo);
+        EXPECT_TRUE(f.mesh.exchange_plan() == plan);
+        EXPECT_TRUE_ALL_RANKS(close(reference_values(f.u), before, 0.));
+
+        seen            = NeighbourMeshExtent::full;
+        auto with_halos = lb::make_load_balancer(lb::LoadBalanceConfig{}, strategy_with_halos{{&seen}});
+        with_halos.load_balance(lb::weight::uniform(), f.u);
+        EXPECT_TRUE_ALL_RANKS(!has_neighbours || seen == NeighbourMeshExtent::halo);
+
+        // full meshes the caller asked for stay full
+        f.mesh.ensure_full_neighbour_meshes();
+        balancer.load_balance(lb::weight::uniform(), f.u);
+        EXPECT_EQ(f.mesh.neighbour_meshes_extent(), NeighbourMeshExtent::full);
     }
 }

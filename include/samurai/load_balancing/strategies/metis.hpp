@@ -74,9 +74,6 @@ namespace samurai::load_balancing
         {
         }
 
-        /// The cell graph reads the cells of the meshes of the neighbours.
-        static constexpr bool reads_neighbour_meshes = true;
-
         /// Returns `"metis"`, or `"metis-adaptive"` with adaptive
         /// repartitioning.
         std::string name() const

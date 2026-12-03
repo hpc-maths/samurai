@@ -38,10 +38,12 @@ namespace samurai::load_balancing
      * collected statistics. A strategy never communicates field data and never
      * modifies the mesh.
      *
-     * A strategy that reads the cells of the meshes of the MPI neighbours
-     * declares `static constexpr bool reads_neighbour_meshes = true;`: the
-     * driver then makes each rank hold their full meshes before it partitions,
-     * as a rank holds only their cells near its subdomain otherwise.
+     * A rank holds, of the meshes of its MPI neighbours, only the cells near
+     * its subdomain (see `Mesh_base::neighbour_meshes_extent()`). A strategy
+     * that partitions with them declares `static constexpr bool
+     * supports_neighbour_halos = true;`, as `SFC` and `Void` do. For any other
+     * strategy the driver receives the full meshes of the neighbours before
+     * `partition()`, and cuts them back to their halo when no cell moved.
      *
      * A strategy that can fail to shed the load it computed may also provide
      * `double last_unmet_flux() const`: `LoadBalancer::load_balance_with_stats()`
@@ -293,7 +295,10 @@ namespace samurai::load_balancing
                 return;
             }
 
-            if constexpr (detail::reads_neighbour_meshes<Strategy>())
+            // The full meshes of the neighbours, for the strategy only: a mesh that held their halo gets it
+            // back when no cell moves, and a migration builds a new mesh, with halos.
+            const bool held_full = field.mesh().neighbour_meshes_extent() == NeighbourMeshExtent::full;
+            if constexpr (!detail::supports_neighbour_halos<Strategy>())
             {
                 field.mesh().ensure_full_neighbour_meshes();
             }
@@ -304,6 +309,10 @@ namespace samurai::load_balancing
             times::timers.start("migration");
             const auto counts = migrate(flags, field, other_fields...);
             times::timers.stop("migration");
+            if (!held_full)
+            {
+                field.mesh().release_full_neighbour_meshes();
+            }
 
             if (stats != nullptr)
             {
