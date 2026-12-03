@@ -358,4 +358,42 @@ namespace samurai
         update_outer_ghosts(level, field);
         update_outer_ghosts(level, fields...);
     }
+
+    namespace detail
+    {
+        // Adds to `recording` the tables of the outer ghosts of `field` that update_outer_ghosts asks the mesh for and that can
+        // be recorded ahead: those of the ghosts extrapolated past the B.C. layers and those of the B.C. ghosts predicted to the
+        // next level. A mesh has a few hundreds of them, small and recorded by traversals of the boundary: recorded one by one
+        // as the levels ask for them, they cost more than the B.C. do. Each is a single chunk.
+        template <class Mesh, class Field>
+        void add_outer_ghost_tables(TableRecording<Mesh>& recording, const Field& field)
+        {
+            const auto& mesh = field.mesh();
+            for_each_outer_ghost_level(mesh,
+                                       [&](std::size_t level)
+                                       {
+                                           for_each_outer_ghost_step<Field::dim>(
+                                               mesh,
+                                               level,
+                                               [&](OuterGhostStep step, const auto& direction)
+                                               {
+                                                   const DirectionVector<Field::dim> dir(direction);
+                                                   if (step == OuterGhostStep::predict_bc)
+                                                   {
+                                                       recording.add(bc_prediction_key(field, level + 1, dir), 1);
+                                                   }
+                                                   else if (step == OuterGhostStep::extrapolate_further)
+                                                   {
+                                                       for_each_further_ghost_table_key(field,
+                                                                                        level,
+                                                                                        dir,
+                                                                                        [&](const auto& key)
+                                                                                        {
+                                                                                            recording.add(key, 1);
+                                                                                        });
+                                                   }
+                                               });
+                                       });
+        }
+    }
 }

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <shared_mutex>
 #include <span>
@@ -20,6 +21,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "../row_chunks.hpp"
 
 // The engine of the entry tables: the store of a mesh, the keys, and the two
 // paths of for_each_table_entry, from the table of the mesh or from a traversal
@@ -30,6 +33,9 @@
 // are the same when their bytes are), and produces its entries:
 //     template <class Mesh, class Emit>
 //     void produce(const Mesh& mesh, Emit& emit) const; // emit(entry)
+// A row separable key (static constexpr bool row_separable = true, see table.hpp)
+// also produces the entries of a chunk of the rows of its traversal:
+//     void produce(const Mesh& mesh, Emit& emit, RowChunk rows) const;
 namespace samurai
 {
     // `count` storage indices from `first` in the pool of a table: the cells
@@ -226,6 +232,10 @@ namespace samurai
             }
         };
 
+        // The tables of the keys of one type, by key.
+        template <class Key>
+        using key_tables_t = std::unordered_map<Key, EntryTable<typename Key::entry_type>, KeyBytesHash, KeyBytesEqual>;
+
         // The entries of `key` on `mesh`, from its set expression.
         template <class Mesh, class Key>
         auto record_entries(const Mesh& mesh, const Key& key)
@@ -305,29 +315,36 @@ namespace samurai
             template <class Key, class Mesh>
             const EntryTable<typename Key::entry_type>& get(const Key& key, const Mesh& mesh) const
             {
-                using tables_t   = std::unordered_map<Key, EntryTable<typename Key::entry_type>, KeyBytesHash, KeyBytesEqual>;
-                const void* type = &table_type_tag<Key>;
                 {
                     const std::shared_lock lock(m_mutex);
-                    if (const auto slot = m_tables.find(type); slot != m_tables.end() && slot->second.has_value())
+                    if (const auto* found = find_table(key))
                     {
-                        const auto& tables = std::any_cast<const tables_t&>(slot->second);
-                        if (const auto found = tables.find(key); found != tables.end())
-                        {
-                            return found->second;
-                        }
+                        return *found;
                     }
                 }
                 // Recorded outside the lock: a producer may read other tables. When
                 // two threads record the same table, the first one kept wins.
                 auto recorded = record_entries(mesh, key);
                 const std::unique_lock lock(m_mutex);
-                auto& slot = m_tables[type];
-                if (!slot.has_value())
-                {
-                    slot.emplace<tables_t>();
-                }
-                return std::any_cast<tables_t&>(slot).try_emplace(key, std::move(recorded)).first->second;
+                return emplace_table(key, std::move(recorded));
+            }
+
+            // Whether the table of `key` is recorded.
+            template <class Key>
+            bool has(const Key& key) const
+            {
+                const std::shared_lock lock(m_mutex);
+                return find_table(key) != nullptr;
+            }
+
+            // Keeps `table`, recorded elsewhere, as the table of `key`: what get()
+            // would have recorded. When the table of `key` is already there, the
+            // first one is kept.
+            template <class Key>
+            void insert(const Key& key, EntryTable<typename Key::entry_type>&& table) const
+            {
+                const std::unique_lock lock(m_mutex);
+                emplace_table(key, std::move(table));
             }
 
           private:
@@ -344,6 +361,33 @@ namespace samurai
 
             // The tables of the keys of each type, by type.
             mutable std::unordered_map<const void*, std::any> m_tables;
+
+            // The table of `key`, or null. The caller holds the lock.
+            template <class Key>
+            const EntryTable<typename Key::entry_type>* find_table(const Key& key) const
+            {
+                const auto slot = m_tables.find(&table_type_tag<Key>);
+                if (slot == m_tables.end() || !slot->second.has_value())
+                {
+                    return nullptr;
+                }
+                const auto& tables = std::any_cast<const key_tables_t<Key>&>(slot->second);
+                const auto found   = tables.find(key);
+                return found == tables.end() ? nullptr : &found->second;
+            }
+
+            // Keeps `table` for `key`, unless a table is already there, and returns
+            // the one kept. The caller holds the lock exclusively.
+            template <class Key>
+            const EntryTable<typename Key::entry_type>& emplace_table(const Key& key, EntryTable<typename Key::entry_type>&& table) const
+            {
+                auto& slot = m_tables[&table_type_tag<Key>];
+                if (!slot.has_value())
+                {
+                    slot.template emplace<key_tables_t<Key>>();
+                }
+                return std::any_cast<key_tables_t<Key>&>(slot).try_emplace(key, std::move(table)).first->second;
+            }
         };
 
         template <class Mesh>
@@ -377,6 +421,166 @@ namespace samurai
             std::vector<std::size_t> pool;
             EntryForwarder<typename Key::entry_type, std::remove_reference_t<Kernel>> forwarder(kernel, pool);
             key.produce(mesh, forwarder);
+        }
+    }
+
+    namespace detail
+    {
+        template <class Key>
+        concept row_separable_key = requires { requires Key::row_separable; };
+
+        // What the produce() of a row separable key emits to when its table is recorded by
+        // chunks of rows: the entries only. A row separable family has no pool (see table.hpp),
+        // and one that would use it does not compile here.
+        template <class Entry>
+        struct ChunkRecorder
+        {
+            std::vector<Entry>& entries;
+
+            void operator()(const Entry& entry)
+            {
+                entries.push_back(entry);
+            }
+        };
+
+        // The tables of several row separable keys recorded in a single parallel region, ahead of
+        // the first call of for_each_entry that would have recorded them one by one. The table of a
+        // key is cut in chunks of rows by weight, the chunks of all the tables are shared out
+        // between the threads, the heaviest first, and the chunks of a table are put end to end in
+        // the order of their rows: the table is the one that a sequential recording gives, entry for
+        // entry (the traversal of a key visits its rows in increasing order). Without OpenMP, with one
+        // thread, or when the tables are disabled, nothing is recorded: the tables are then recorded
+        // one by one when asked for.
+        //
+        // Call it outside any parallel region.
+        template <class Mesh>
+        class TableRecording
+        {
+          public:
+
+            explicit TableRecording(const Mesh& mesh)
+                : m_mesh(mesh)
+                , m_threads(available_threads())
+            {
+            }
+
+            // Adds the table of `key`, whose set expression has `weight` intervals to traverse, unless
+            // the mesh has it already.
+            template <class Key>
+            void add(const Key& key, std::size_t weight)
+            {
+                static_assert(row_separable_key<Key>, "only the tables of row separable keys are recorded ahead");
+                check_entry_table_key<Key>();
+                if (m_mesh.entry_tables().has(key))
+                {
+                    return;
+                }
+                using entry_t = typename Key::entry_type;
+                // the chunks of the table, at most one per thread
+                std::vector<std::vector<entry_t>> chunks(static_cast<std::size_t>(m_threads));
+                m_jobs.push_back({weight,
+                                  [&mesh = m_mesh, key, chunks = std::move(chunks)](Step step, RowChunk rows) mutable
+                                  {
+                                      if (step == Step::record)
+                                      {
+                                          ChunkRecorder<entry_t> recorder{chunks[static_cast<std::size_t>(rows.index)]};
+                                          key.produce(mesh, recorder, rows);
+                                          return;
+                                      }
+                                      EntryTable<entry_t> table;
+                                      table.entries = std::move(chunks.front());
+                                      for (std::size_t c = 1; c < static_cast<std::size_t>(rows.count); ++c)
+                                      {
+                                          table.entries.insert(table.entries.end(), chunks[c].begin(), chunks[c].end());
+                                      }
+                                      mesh.entry_tables().insert(key, std::move(table));
+                                  }});
+            }
+
+            // Records the tables and gives them to the store of the mesh.
+            void run()
+            {
+                if (!m_jobs.empty() && m_threads > 1 && entry_tables_enabled())
+                {
+                    const auto tasks = plan_row_chunks<Mesh::dim>(
+                        m_jobs.size(),
+                        [&](std::size_t job)
+                        {
+                            return m_jobs[job].weight;
+                        },
+                        m_threads,
+                        RowCut::by_weight,
+                        ChunkOrder::heaviest_first);
+                    std::vector<int> counts(m_jobs.size(), 1);
+                    for (const auto& task : tasks)
+                    {
+                        counts[task.job] = task.rows.count;
+                    }
+                    run_row_chunk_tasks(
+                        tasks,
+                        [&](const RowChunkTask& task)
+                        {
+                            m_jobs[task.job].run(Step::record, task.rows);
+                        },
+                        m_jobs.size(),
+                        [&](std::size_t job)
+                        {
+                            m_jobs[job].run(Step::store, {0, counts[job]});
+                        });
+                }
+                m_jobs.clear();
+            }
+
+          private:
+
+            enum class Step
+            {
+                record, // records the chunk `rows` of the table
+                store   // puts the `rows.count` chunks end to end and gives the table to the store
+            };
+
+            struct Job
+            {
+                std::size_t weight;
+                std::function<void(Step, RowChunk)> run;
+            };
+
+            const Mesh& m_mesh;
+            int m_threads; // those of the region, fixed when the recording starts
+            std::vector<Job> m_jobs;
+        };
+
+        // Same as for_each_table_entry, for kernels whose entries are independent: no entry reads or
+        // writes a cell that another entry of the table writes. The entries of a table of at least
+        // thread_tuning().parallel_replay_min_entries are shared out between the threads, in blocks.
+        // The kernel must not throw. With one thread, in a parallel region, without tables, or for a
+        // smaller table, it is for_each_table_entry.
+        template <class Mesh, class Key, class Kernel>
+        void for_each_table_entry_parallel(const Mesh& mesh, const Key& key, Kernel&& kernel)
+        {
+            check_entry_table_key<Key>();
+            if constexpr (has_entry_tables<Mesh>)
+            {
+                if (entry_tables_enabled() && available_threads() > 1)
+                {
+                    const auto& kept = mesh.entry_tables().get(key, mesh);
+                    const auto n     = static_cast<long>(kept.entries.size());
+                    if (static_cast<std::size_t>(n) >= thread_tuning().parallel_replay_min_entries)
+                    {
+                        const std::span<const std::size_t> pool(kept.pool);
+                        const auto* entries = kept.entries.data();
+#ifdef SAMURAI_WITH_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                        for (long k = 0; k < n; ++k)
+                        {
+                            call_kernel(kernel, entries[k], pool);
+                        }
+                        return;
+                    }
+                }
+            }
+            for_each_table_entry(mesh, key, std::forward<Kernel>(kernel));
         }
     }
 }

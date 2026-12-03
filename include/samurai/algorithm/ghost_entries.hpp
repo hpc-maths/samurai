@@ -155,4 +155,25 @@ namespace samurai::detail
             (lo >> 1) - static_cast<std::ptrdiff_t>(radius)};
         predict_rows_from<1, radius, Field::n_comp, dim>(data, {row.at[0]}, stencil_rows, lo, hi, {}, parity);
     }
+
+    //////////////////////////////////////////////////////////////////////
+    // Recording ahead
+    //////////////////////////////////////////////////////////////////////
+
+    // Adds to `recording` the tables that update_ghost_mr asks the mesh for: the field projection
+    // tables of the levels 0 to max_level - 1 and the prediction tables of the levels 1 to
+    // max_level, with the number of intervals their set expression traverses as weight.
+    template <std::size_t dim, std::size_t radius, class Mesh>
+    void add_ghost_tables(TableRecording<Mesh>& recording, const Mesh& mesh)
+    {
+        using mesh_id_t = typename Mesh::mesh_id_t;
+
+        const auto projected_ghosts = field_projection_table<dim>();
+        const auto predicted_ghosts = prediction_table<dim, radius>();
+        for (std::size_t level = mesh.max_level(); level > 0; --level)
+        {
+            recording.add(projected_ghosts(level - 1), mesh[mesh_id_t::proj_cells][level - 1].nb_intervals());
+            recording.add(predicted_ghosts(level), mesh[mesh_id_t::all_cells][level].nb_intervals());
+        }
+    }
 }
