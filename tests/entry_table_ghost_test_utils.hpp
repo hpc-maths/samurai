@@ -81,7 +81,7 @@ namespace samurai::test
                             .on(level)
                             .apply_op(variadic_prediction<radius, false>(s_ref, v_ref));
                         detail::for_each_table_entry(mesh,
-                                                     detail::prediction_table<dim, radius>()(level),
+                                                     detail::field_prediction_table<dim, radius>()(level),
                                                      [&](const auto& row)
                                                      {
                                                          detail::predict_row<radius>(s_new, level, row);

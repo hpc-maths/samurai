@@ -45,7 +45,7 @@
 #include "../numeric/projection.hpp"
 #include "../timers.hpp"
 
-#include "ghost_entries.hpp"      // projection_table, prediction_table
+#include "ghost_entries.hpp"      // field_projection_table, field_prediction_table
 #include "update_outer_ghost.hpp" // update_outer_ghosts
 #include "update_periodic.hpp"    // update_ghost_periodic
 #include "update_subdomain.hpp"   // outer_subdomain_corner
@@ -200,7 +200,7 @@ namespace samurai::detail
         constexpr std::size_t dim        = Field::dim;
         constexpr std::size_t pred_order = Field::mesh_t::config_t::prediction_stencil_radius;
         const auto projected_ghosts      = field_projection_table<dim>();
-        const auto predicted_ghosts      = prediction_table<dim, pred_order>();
+        const auto predicted_ghosts      = field_prediction_table<dim, pred_order>();
 
         // Field by field, each on the tables of its own mesh: the fields need
         // not share a mesh.

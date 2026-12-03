@@ -80,7 +80,7 @@ namespace samurai::detail
     // prediction is a row kernel: it reads the rows the table keeps, through
     // for_each_table_entry, instead of one entry per cell.
     template <std::size_t dim, std::size_t radius>
-    auto prediction_table()
+    auto field_prediction_table()
     {
         constexpr std::size_t n_src = ce_pow(2 * radius + 1, dim - 1);
         LevelStencil<1 + n_src, dim> stencil{};
