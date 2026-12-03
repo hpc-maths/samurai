@@ -324,6 +324,25 @@ The scaled and summed kernels do not bind the direction; an erased kernel binds 
 
 To hold schemes with different kernels in one container, or to choose a kernel at run time, hide the kernel type with `samurai::erase_flux_kernel(scheme)`: the scheme then calls its kernel through one indirect call per table of faces instead of one per face.
 
+**Flux kernels and OpenMP threads.** With OpenMP, the loop over the faces of a table can use the threads, with the result of one thread to the last bit, whatever their number: the threads share out the cells, not the faces, and each cell receives its fluxes in the order of one thread.
+The library does it only for a kernel that says it may be called by several threads at once:
+
+```c++
+struct Rusanov
+{
+    static constexpr bool thread_safe = true; // no state written by operator() or prepare()
+    // ...
+};
+```
+
+Declare it only when `operator()`, and `prepare()` if there is one, write nothing but their output: no counter, no cache, no shared buffer.
+A kernel without the flag, as any kernel holding a `std::function`, is called by one thread, as before.
+The flag of `scalar * scheme` is the one of its kernel, and the flag of `scheme1 + scheme2` is set when both kernels set it.
+The threads are used from a few thousand stored cells, and never inside a parallel region of your own.
+
+A thread safe kernel with `prepare` still has it called once per direction, on all the stored cells, by one thread: `prepare` may read the whole input, to compute a mean for instance.
+When the prepared values of a cell depend on that cell only, add `static constexpr bool cellwise_prepare = true;`: the scheme then calls `prepare` on blocks of cells, by several threads at once, each with its own `input`, `n_cells` and `buffer`.
+
 ## Solve the scheme implicitly
 
 Pass the scheme, or a combination such as `id + dt * my_scheme`, to `samurai::petsc::make_solver`, as the [PETSc how-to guide](petsc.md) explains.

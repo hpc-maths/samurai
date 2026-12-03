@@ -65,7 +65,7 @@ Each one is `OFF` by default.
 | --- | --- | --- |
 | `SAMURAI_WITH_MPI` | Distributed-memory parallelism with MPI. | Boost.MPI and Boost.Serialization, and an HDF5 built with MPI support. |
 | `SAMURAI_WITH_PETSC` | PETSc solvers for implicit schemes. | PETSc, found through `pkg-config`: the directory that holds `PETSc.pc` must be in `PKG_CONFIG_PATH`. |
-| `SAMURAI_WITH_OPENMP` | Shared-memory parallelism with OpenMP: the multiresolution adaptation (details, tags, field transfer) and the update of the ghosts use the threads, with the same result for any number of threads. | A compiler with OpenMP support. |
+| `SAMURAI_WITH_OPENMP` | Shared-memory parallelism with OpenMP: the multiresolution adaptation (details, tags, field transfer), the update of the ghosts, the assignment of field expressions and the flux tables of thread safe flux kernels use the threads, with the same result for any number of threads. | A compiler with OpenMP support. |
 | `SAMURAI_CHECK_NAN` | Debug mode: floating-point fields are filled with NaN at creation, and samurai prints `NaN detected in ...` on the error output when it reads a NaN value. | Nothing. Turn it off for production runs: the checks slow the program down. |
 
 For example, to build with MPI and PETSc:
