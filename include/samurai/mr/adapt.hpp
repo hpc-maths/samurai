@@ -372,7 +372,8 @@ namespace samurai
                         mesh.mpi_neighbourhood(),
                         mesh.periodicity(),
                         mesh.graduation_width(),
-                        mesh.max_stencil_radius());
+                        mesh.max_stencil_radius(),
+                        mesh.neighbourhood_scope());
 
         // Fixed-point detection BEFORE constructing the new mesh: the
         // construction builds every derived mesh id and, with MPI, exchanges

@@ -35,6 +35,11 @@ The module separates two concerns:
 Adding a strategy means adding one header with a class that implements `partition()` and `name()`.
 A strategy that can fail to shed the load it computed may also expose `double last_unmet_flux() const`: the driver copies it into the statistics.
 
+Without a periodic direction or PETSc, a rank holds of the mesh of each MPI neighbour only the cells near its own subdomain (`Mesh_base::neighbour_meshes_extent()` returns `NeighbourMeshExtent::halo`).
+A strategy that partitions with these halos declares `static constexpr bool supports_neighbour_halos = true;`, as `SFC` and `Void` do.
+For any other strategy, `Metis`, `Scotch` and `Diffusion` included, the driver calls `mesh.ensure_full_neighbour_meshes()` before `partition()`, which receives the full meshes of the neighbours, and cuts them back to their halo with `mesh.release_full_neighbour_meshes()` when no cell moved; a strategy written before the halos keeps working unchanged.
+`build_cell_graph` and `Diffusion::partition` receive the full meshes themselves when they are called without the driver.
+
 ### Migration
 
 One call to the driver runs these steps on every rank:
@@ -46,7 +51,7 @@ One call to the driver runs these steps on every rank:
    If none does, the call returns and the mesh and fields are left untouched.
 4. Each rank sends one message per destination with the cells and the values of every field, and receives one message from each rank that announced cells.
 5. A new mesh is built from the kept and received cells.
-   Its constructor discovers the new MPI neighbourhood.
+   Its constructor discovers the new MPI neighbourhood, then receives the cells of the neighbours near the new subdomain and records the plan of the ghost exchanges.
 6. Each field is rebuilt on the new mesh: kept values are copied, received values are inserted, and the data arrays are swapped into the caller's field objects.
    The caller's mesh object then holds the new mesh, so every field still refers to it.
 
