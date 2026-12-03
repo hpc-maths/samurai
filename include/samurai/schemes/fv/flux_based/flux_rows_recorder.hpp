@@ -16,13 +16,13 @@
 #include "flux_h_factor.hpp"
 #include "flux_rows.hpp"
 
-// The general recorder of the flux tables: the rows of any mesh, in any dimension, from the set expressions of the
+// The recorder of the flux tables: the rows of any mesh, in any dimension, from the set expressions of the
 // interface iterators of interface.hpp. See flux_rows.hpp for the rows and their key.
 namespace samurai::detail
 {
     template <std::size_t S, std::size_t dim>
     template <class Mesh>
-    void FluxRowsKey<S, dim>::record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows) const
+    void FluxRowsKey<S, dim>::record(const Mesh& mesh, std::vector<entry_type>& flux_rows) const
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
         using value_t   = typename Mesh::interval_t::value_t;
