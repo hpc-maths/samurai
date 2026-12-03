@@ -33,9 +33,11 @@ namespace samurai
     // References and cv-qualifiers are ignored. A type without a valid is_scalar is neither.
     namespace detail
     {
+        // std::is_same_v and not std::same_as: clang 22 reuses the satisfaction of a nested
+        // std::same_as<decltype(...)> across types, and accepts or rejects them all alike.
         template <class T>
         concept has_field_layout = requires {
-            requires std::same_as<std::remove_cv_t<decltype(std::remove_cvref_t<T>::is_scalar)>, bool>;
+            requires std::is_same_v<std::remove_cv_t<decltype(std::remove_cvref_t<T>::is_scalar)>, bool>;
             typename std::bool_constant<std::remove_cvref_t<T>::is_scalar>;
         };
     }
