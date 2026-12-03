@@ -221,6 +221,10 @@ namespace samurai
         // neighbourhoods. The exchange plan does not change: it reads the cells of the halo only.
         void ensure_full_neighbour_meshes();
 
+        // Cuts the full meshes of the neighbours back to the halo that the construction of the mesh
+        // leaves, without communication, when the scope is restricted. Does nothing otherwise.
+        void release_full_neighbour_meshes();
+
         // The plan of the exchanges of ghost values and tags with the neighbours, recorded when the
         // mesh is built and checked by every rank (see mpi/exchange_plan.hpp). Empty without MPI.
         const NeighbourExchangePlan& exchange_plan() const;
@@ -273,6 +277,15 @@ namespace samurai
         template <class E>
         cell_t get_cell(std::size_t level, const xt::xexpression<E>& coord) const;
 
+        // Receive again the copies that this rank holds of the meshes of its neighbours: all of them,
+        // full (update_mesh_neighbour), their subdomains, or one cell array, cut to the halo when the
+        // scope is restricted (update_meshid_neighbour). Collective over the neighbourhoods.
+        //
+        // They refresh copies of the same geometry: the cells and the subdomains of every rank are those
+        // the mesh was built with. The plan of the exchanges and the entry tables that read the copies
+        // of the neighbours (the periodic exchanges) are therefore kept; a debug build checks that the
+        // plan read from the copies received is unchanged. Other cells make another mesh: build it, and
+        // its constructor finds the neighbourhood, receives the copies and records the plan again.
         void update_mesh_neighbour();
         void update_neighbour_subdomain();
         void update_meshid_neighbour(const mesh_id_t& mesh_id);
@@ -333,6 +346,7 @@ namespace samurai
         void exchange_neighbour_cells(std::size_t included, bool with_config);
         void exchange_missing_neighbour_cells();
         void record_exchange_plan();
+        void check_neighbour_geometry_kept() const;
         bool restricts_exchanges() const;
         void finalize_mesh(const coords_t& origin_point, double scaling_factor);
 
@@ -563,8 +577,9 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::finalize_mesh(const coords_t& origin_point, double scaling_factor)
     {
-        // The cells are built here: no table recorded before may stay.
+        // The cells are built here: no table and no plan recorded before may stay.
         m_entry_tables.clear();
+        m_exchange_plan   = {};
         m_neighbours_hold = 0;
         construct_union();
         update_meshid_neighbour(mesh_id_t::cells);
@@ -1016,9 +1031,50 @@ namespace samurai
     }
 
     template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::release_full_neighbour_meshes()
+    {
+        if (!restricts_exchanges() || m_mpi_neighbourhood.empty() || m_neighbour_meshes != NeighbourMeshExtent::full)
+        {
+            return;
+        }
+        // What each neighbour sends of its cells when the mesh is built (see exchange_neighbour_cells),
+        // decided from its own scope, which this rank holds: its boxes and the same margin.
+        for (auto& neighbour : m_mpi_neighbourhood)
+        {
+            const auto theirs = NeighbourhoodScope<dim>::restricted(neighbour.boxes, neighbourhood_margin());
+            for (std::size_t id = 0; id < mesh_t::size; ++id)
+            {
+                auto& cells = neighbour.mesh.m_cells[id];
+                for (std::size_t level = 0; level <= ca_type::max_size; ++level)
+                {
+                    cells[level] = theirs.shares_cells_with(m_subdomain_boxes, level)
+                                     ? theirs.cut_for(cells[level], m_subdomain_boxes, level)
+                                     : lca_type(level, cells[level].origin_point(), cells[level].scaling_factor());
+                }
+            }
+            neighbour.mesh.clear_entry_tables(); // the cells were changed in place
+        }
+        m_neighbour_meshes = NeighbourMeshExtent::halo;
+    }
+
+    template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::exchange_plan() const -> const NeighbourExchangePlan&
     {
         return m_exchange_plan;
+    }
+
+    // The contract of the updates of the neighbour copies: once the plan is recorded, the copies they
+    // receive give the same plan. Debug builds only: it records the plan again.
+    template <class D, class Config>
+    void Mesh_base<D, Config>::check_neighbour_geometry_kept() const
+    {
+#if defined(SAMURAI_WITH_MPI) && !defined(NDEBUG)
+        if (m_exchange_plan.recorded())
+        {
+            assert(make_exchange_plan(derived_cast(), neighbourhood_scope()) == m_exchange_plan
+                   && "an update of the neighbour meshes received another geometry: build a new mesh instead");
+        }
+#endif
     }
 
     template <class D, class Config>
@@ -1353,6 +1409,7 @@ namespace samurai
         }
 #endif
 #endif
+        check_neighbour_geometry_kept();
     }
 
     // TODO : find a clever way to factorize the two next functions. For new, I have to duplicate the code 2 times.
@@ -1396,6 +1453,7 @@ namespace samurai
 
         mpi::wait_all(req.begin(), req.end());
 #endif
+        check_neighbour_geometry_kept();
     }
 
     namespace detail
@@ -1556,6 +1614,7 @@ namespace samurai
             {
                 m_neighbours_hold |= std::size_t{1} << static_cast<std::size_t>(mesh_id);
             }
+            check_neighbour_geometry_kept();
             return;
         }
         mpi::communicator world;
@@ -1581,6 +1640,7 @@ namespace samurai
 
         mpi::wait_all(req.begin(), req.end());
 #endif // SAMURAI_WITH_MPI
+        check_neighbour_geometry_kept();
     }
 
     template <class D, class Config>

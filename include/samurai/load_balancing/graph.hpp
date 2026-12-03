@@ -121,9 +121,8 @@ namespace samurai::load_balancing
      * neighbour's own numbering because the copy of the neighbour mesh is
      * full and for_each_cell is deterministic).
      *
-     * The rank must hold the full meshes of its neighbours (see
-     * `Mesh_base::ensure_full_neighbour_meshes()`, which `LoadBalancer` calls
-     * for the strategies built on this graph); it throws otherwise.
+     * It receives the full meshes of the neighbours when the rank holds their
+     * halo only (see `Mesh_base::ensure_full_neighbour_meshes()`).
      *
      * Edge weights are 1: in a Cartesian AMR grid two cells share at most one
      * face, and a coarse cell facing several fine cells yields one distinct
@@ -141,7 +140,9 @@ namespace samurai::load_balancing
         boost::mpi::communicator world;
         const int rank = world.rank();
         const int size = world.size();
-        detail::require_full_neighbour_meshes(mesh, "build_cell_graph");
+        // every cell of the neighbours is numbered below: collective over the
+        // neighbourhoods, free when LoadBalancer already received them
+        mesh.ensure_full_neighbour_meshes();
 
         const idx_t n_local = static_cast<idx_t>(mesh.nb_cells(mesh_id_t::cells));
 
