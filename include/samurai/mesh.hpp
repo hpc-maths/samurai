@@ -1048,6 +1048,8 @@ namespace samurai
                                             : lca_type(level, copy_of_level.origin_point(), copy_of_level.scaling_factor());
                 }
             }
+            // the halo has no union cells (exchange_neighbour_cells does not send them)
+            neighbour.mesh.m_union = ca_type{};
             neighbour.mesh.clear_entry_tables(); // the cells were changed in place
         }
         m_neighbour_meshes = NeighbourMeshExtent::halo;
