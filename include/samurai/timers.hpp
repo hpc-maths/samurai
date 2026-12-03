@@ -21,6 +21,10 @@
 
 #include "assert_log_trace.hpp"
 
+#ifdef SAMURAI_WITH_OPENMP
+#include <omp.h>
+#endif
+
 #ifdef SAMURAI_WITH_MPI
 #include <boost/mpi.hpp>
 // required by the gather of std::vector<double> in print_timers()
@@ -155,7 +159,7 @@ namespace samurai
          */
         void start(const std::string& tname)
         {
-            if (!_enabled)
+            if (!_enabled || _in_parallel_region())
             {
                 return;
             }
@@ -190,7 +194,7 @@ namespace samurai
          */
         void stop(const std::string& tname, uint64_t nb_cells)
         {
-            if (!_enabled)
+            if (!_enabled || _in_parallel_region())
             {
                 return;
             }
@@ -684,6 +688,16 @@ namespace samurai
         // Data
         // -----------------------------------------------------------------
 
+        /// Timers are not thread safe: the ones started inside an OpenMP parallel region are ignored.
+        static bool _in_parallel_region() noexcept
+        {
+#ifdef SAMURAI_WITH_OPENMP
+            return omp_in_parallel() != 0;
+#else
+            return false;
+#endif
+        }
+
         /// When false, start() and stop() are no-ops. Default: false (disabled).
         bool _enabled{false};
 
@@ -1019,7 +1033,7 @@ namespace samurai
         // stop() terminates when the timer is not running. That happens when the
         // timers are enabled, or disabled and enabled again, while this guard is
         // alive, and then there is nothing to record.
-        if (m_timers.is_enabled())
+        if (m_timers.is_enabled() && !Timers::_in_parallel_region())
         {
             m_timers._stop_active(m_name, m_cells);
         }

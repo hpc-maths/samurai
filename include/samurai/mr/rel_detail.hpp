@@ -8,47 +8,66 @@
 
 #include <xtensor/containers/xadapt.hpp>
 
+#include "../thread_blocks.hpp"
+
 namespace samurai
 {
     namespace detail
     {
-        // Per-component max of |field| over the leaf cells. Iterated per interval
-        // over the raw field data (the interval's index is the flat cell offset,
-        // as used by field[cell]) rather than per cell with for_each_cell, which
-        // would build a Cell object for every cell and dominate the cost. max is
-        // order-independent, so the result is the same as with a per-cell loop.
+        // Per-component max of |field| over the real cells, in inv_max_fields[dec ...]. Iterated per
+        // interval over the raw field data (the interval's index is the flat cell offset, as used by
+        // field[cell]) rather than per cell with for_each_cell, which would build a Cell object for
+        // every cell and dominate the cost. max is associative and commutative, so the result is
+        // the same as with a per-cell loop, whatever the order and the number of threads.
+        template <std::size_t nc>
+        void set_inv_max_field_comps(auto& inv_max_fields, const auto& field, std::size_t dec)
+        {
+            using mesh_id_t = typename std::decay_t<decltype(field)>::mesh_t::mesh_id_t;
+            using value_t   = std::decay_t<decltype(inv_max_fields[0])>;
+
+            const auto* data = field.data();
+            std::array<value_t, nc> maxima;
+            for (std::size_t c = 0; c < nc; ++c)
+            {
+                maxima[c] = inv_max_fields[dec + c];
+            }
+            reduce_x_intervals(
+                field.mesh()[mesh_id_t::cells],
+                maxima,
+                [&](auto& partial, const auto& i)
+                {
+                    for (auto x = i.start; x < i.end; ++x)
+                    {
+                        const auto flat = static_cast<std::size_t>(i.index + x) * nc;
+                        for (std::size_t c = 0; c < nc; ++c)
+                        {
+                            partial[c] = std::max(partial[c], std::abs(data[flat + c]));
+                        }
+                    }
+                },
+                [](auto& total, const auto& partial)
+                {
+                    for (std::size_t c = 0; c < nc; ++c)
+                    {
+                        total[c] = std::max(total[c], partial[c]);
+                    }
+                });
+            for (std::size_t c = 0; c < nc; ++c)
+            {
+                inv_max_fields[dec + c] = maxima[c];
+            }
+        }
+
         void set_inv_max_field(auto& inv_max_fields, const auto& field, std::size_t dec = 0)
             requires(std::decay_t<decltype(field)>::is_scalar)
         {
-            const auto* data = field.data();
-            for_each_interval(field.mesh(),
-                              [&](std::size_t, const auto& i, const auto&)
-                              {
-                                  for (auto x = i.start; x < i.end; ++x)
-                                  {
-                                      const auto flat     = static_cast<std::size_t>(i.index + x);
-                                      inv_max_fields[dec] = std::max(inv_max_fields[dec], std::abs(data[flat]));
-                                  }
-                              });
+            set_inv_max_field_comps<1>(inv_max_fields, field, dec);
         }
 
         void set_inv_max_field(auto& inv_max_fields, const auto& field, std::size_t dec = 0)
             requires(!std::decay_t<decltype(field)>::is_scalar)
         {
-            constexpr std::size_t nc = std::decay_t<decltype(field)>::n_comp;
-            const auto* data         = field.data();
-            for_each_interval(field.mesh(),
-                              [&](std::size_t, const auto& i, const auto&)
-                              {
-                                  for (auto x = i.start; x < i.end; ++x)
-                                  {
-                                      const auto flat = static_cast<std::size_t>(i.index + x) * nc;
-                                      for (std::size_t c = 0; c < nc; ++c)
-                                      {
-                                          inv_max_fields[dec + c] = std::max(inv_max_fields[dec + c], std::abs(data[flat + c]));
-                                      }
-                                  }
-                              });
+            set_inv_max_field_comps<std::decay_t<decltype(field)>::n_comp>(inv_max_fields, field, dec);
         }
 
         template <class... TFields>
@@ -102,12 +121,17 @@ namespace samurai
         constexpr std::size_t nc = detail_t::n_comp;
         auto* dd                 = detail.data();
         const std::size_t n      = detail.array().size();
-        for (std::size_t k = 0; k < n; k += nc)
-        {
-            for (std::size_t c = 0; c < nc; ++c)
-            {
-                dd[k + c] *= inv_max_fields[c];
-            }
-        }
+        // blocks of whole cells, on several threads when there are many
+        detail::for_each_block(n / nc,
+                               [&](std::size_t first, std::size_t last)
+                               {
+                                   for (std::size_t k = first * nc; k < last * nc; k += nc)
+                                   {
+                                       for (std::size_t c = 0; c < nc; ++c)
+                                       {
+                                           dd[k + c] *= inv_max_fields[c];
+                                       }
+                                   }
+                               });
     }
 }
