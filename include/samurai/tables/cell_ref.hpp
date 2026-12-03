@@ -9,6 +9,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "../field/concepts.hpp"
+
 // The cells an entry table gives to a kernel, and the values a kernel reads
 // and writes through them:
 //     u[c] = v[a] - v[b];
@@ -283,7 +285,7 @@ namespace samurai
     auto zero_value(const Field&)
     {
         using value_t = typename Field::value_type;
-        if constexpr (Field::is_scalar)
+        if constexpr (scalar_field<Field>)
         {
             return value_t{0};
         }
