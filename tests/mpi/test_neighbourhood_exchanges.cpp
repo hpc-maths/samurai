@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -21,10 +22,13 @@
 
 #include <samurai/algorithm/graduation.hpp>
 #include <samurai/algorithm/update.hpp>
+#include <samurai/arguments.hpp>
 #include <samurai/bc.hpp>
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
+#include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
+#include <samurai/stencil_field.hpp>
 #include <samurai/tables.hpp>
 
 #include "mpi_test_utils.hpp"
@@ -619,5 +623,143 @@ namespace samurai
             EXPECT_NE(disagreement.find("does not cover this mesh"), std::string::npos) << disagreement;
         }
         EXPECT_TRUE(mpi::all_reduce(world, !disagreement.empty(), std::logical_or<bool>()));
+    }
+
+    namespace
+    {
+        // The cells and the values of a field on every rank, gathered on rank 0: (level, i, j) -> value
+        template <class Field>
+        std::map<std::array<int, 3>, double> global_state(const Field& u)
+        {
+            mpi::communicator world;
+            std::vector<double> local; // (level, i, j, value) for each cell
+            for_each_cell(u.mesh()[mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              local.insert(local.end(),
+                                           {static_cast<double>(cell.level),
+                                            static_cast<double>(cell.indices[0]),
+                                            static_cast<double>(cell.indices[1]),
+                                            u[cell]});
+                          });
+            std::vector<std::vector<double>> all;
+            mpi::gather(world, local, all, 0);
+            std::map<std::array<int, 3>, double> state;
+            for (const auto& chunk : all)
+            {
+                for (std::size_t k = 0; k < chunk.size(); k += 4)
+                {
+                    state[{static_cast<int>(chunk[k]), static_cast<int>(chunk[k + 1]), static_cast<int>(chunk[k + 2])}] = chunk[k + 3];
+                }
+            }
+            return state;
+        }
+
+        // An advected disk on an adapted mesh, load balanced by the adaptation every `load_balancing_at`
+        // adaptations (0: never). After each step: the global state and the cells of this rank, and
+        // whether the mesh and its neighbourhood are those of a mesh built from the same cells.
+        struct advection_run
+        {
+            std::vector<std::map<std::array<int, 3>, double>> states;
+            std::vector<ca_t> cells;
+            bool neighbourhood_as_built          = true;
+            bool restricted_after_load_balancing = true;
+        };
+
+        advection_run advect(std::uint32_t load_balancing_at, std::size_t steps)
+        {
+            const auto saved        = args::load_balancing_at;
+            args::load_balancing_at = load_balancing_at;
+
+            auto config = mesh_config<dim>().min_level(3).max_level(7).max_stencil_size(2).disable_args_parse();
+            auto mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+            auto u      = make_scalar_field<double>("u", mesh);
+            u.fill(0.);
+            for_each_cell(mesh[mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              const auto c    = cell.center();
+                              const double d2 = (c[0] - 0.3) * (c[0] - 0.3) + (c[1] - 0.3) * (c[1] - 0.3);
+                              u[cell]         = d2 <= 0.04 ? 1. : 0.;
+                          });
+            make_bc<Dirichlet<1>>(u, 0.);
+
+            const std::array<double, 2> a{1., 1.};
+            const double dt = 0.5 * mesh.min_cell_length();
+            auto unp1       = make_scalar_field<double>("unp1", mesh);
+            auto adaptation = make_MRAdapt(u);
+            auto cfg        = mra_config().epsilon(2e-4);
+
+            advection_run run;
+            for (std::size_t step = 0; step < steps; ++step)
+            {
+                adaptation(cfg); // load balances every load_balancing_at adaptations, after the adaptation
+                update_ghost_mr(u);
+                unp1.resize();
+                unp1 = u - dt * upwind(a, u);
+                std::swap(u.array(), unp1.array());
+
+                run.states.push_back(global_state(u));
+                const auto fresh           = mra::make_mesh(mesh[mesh_id_t::cells], config);
+                run.neighbourhood_as_built = run.neighbourhood_as_built && neighbourhood_summary(mesh) == neighbourhood_summary(fresh)
+                                          && mesh == fresh && mesh.exchange_plan() == fresh.exchange_plan();
+                run.restricted_after_load_balancing = run.restricted_after_load_balancing && mesh.neighbourhood_scope().is_restricted()
+                                                   && (mesh.mpi_neighbourhood().empty()
+                                                       || mesh.neighbour_meshes_extent() == NeighbourMeshExtent::halo);
+                run.cells.push_back(mesh[mesh_id_t::cells]);
+            }
+            args::load_balancing_at = saved;
+            return run;
+        }
+    }
+
+    // Load balancing requested by --load-balancing-at keeps the exchanges restricted to the neighbourhood:
+    // after each migration the neighbourhood, the boxes, the halos and the plan are those of a mesh built
+    // from the new cells, and the result is the one without load balancing.
+    TEST_F(neighbourhood_exchanges, adaptation_with_load_balancing_keeps_restricted_exchanges)
+    {
+        mpi::communicator world;
+        const std::size_t steps = 8;
+        const auto reference    = advect(0, steps);
+        const auto balanced     = advect(2, steps);
+
+        EXPECT_TRUE_ALL_RANKS(balanced.neighbourhood_as_built);
+        EXPECT_TRUE_ALL_RANKS(balanced.restricted_after_load_balancing);
+
+        bool same = true;
+        if (world.rank() == 0)
+        {
+            for (std::size_t step = 0; step < steps && same; ++step)
+            {
+                same = reference.states[step].size() == balanced.states[step].size();
+                for (const auto& [key, value] : reference.states[step])
+                {
+                    const auto it = balanced.states[step].find(key);
+                    if (it == balanced.states[step].end() || std::abs(it->second - value) > 1e-13)
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                if (!same)
+                {
+                    ADD_FAILURE() << "the run with load balancing differs from the run without at step " << step;
+                }
+            }
+        }
+        mpi::broadcast(world, same, 0);
+        EXPECT_TRUE_ALL_RANKS(same);
+
+        // the test is not empty: the load balancing moved cells from a rank to another, so that a rank owns
+        // other cells than without load balancing
+        bool moved = false;
+        for (std::size_t step = 0; step < steps; ++step)
+        {
+            for (std::size_t level = 0; level <= ca_t::max_size; ++level)
+            {
+                moved = moved || !same_cells(reference.cells[step][level], balanced.cells[step][level]);
+            }
+        }
+        EXPECT_TRUE(mpi::all_reduce(world, moved, std::logical_or<bool>()));
     }
 }

@@ -80,7 +80,8 @@ namespace
             GTEST_SKIP() << "This test requires exactly 1 process";
         }
 
-        auto mesh  = TestFixture::make_uniform_mesh();
+        auto mesh = TestFixture::make_uniform_mesh();
+        mesh.ensure_full_neighbour_meshes(); // the graph reads every cell of the neighbours
         auto graph = lb::build_cell_graph<int>(mesh, lb::weight::uniform());
 
         const auto n = mesh.nb_cells(TestFixture::mesh_id_t::cells);
@@ -125,7 +126,8 @@ namespace
     TYPED_TEST(LoadBalancingGraph, global_consistency)
     {
         mpi::communicator world;
-        auto mesh  = TestFixture::make_uniform_mesh();
+        auto mesh = TestFixture::make_uniform_mesh();
+        mesh.ensure_full_neighbour_meshes(); // the graph reads every cell of the neighbours
         auto graph = lb::build_cell_graph<int>(mesh, lb::weight::uniform());
 
         const auto n_local  = mesh.nb_cells(TestFixture::mesh_id_t::cells);
@@ -153,7 +155,8 @@ namespace
     // Vertex weights are positive integers.
     TYPED_TEST(LoadBalancingGraph, positive_weights)
     {
-        auto mesh  = TestFixture::make_uniform_mesh();
+        auto mesh = TestFixture::make_uniform_mesh();
+        mesh.ensure_full_neighbour_meshes(); // the graph reads every cell of the neighbours
         auto graph = lb::build_cell_graph<int>(mesh, lb::weight::uniform());
 
         for (std::size_t i = 0; i < static_cast<std::size_t>(graph.nvtx_local()); ++i)
@@ -179,6 +182,8 @@ namespace
                                                                                             }
                                                                                             return in_corner;
                                                                                         });
+
+        mesh.ensure_full_neighbour_meshes(); // the graph reads every cell of the neighbours
 
         auto graph = lb::build_cell_graph<int>(mesh, lb::weight::uniform());
 
