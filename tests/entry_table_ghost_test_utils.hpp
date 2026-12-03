@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -82,10 +83,10 @@ namespace samurai::test
                             .apply_op(variadic_prediction<radius, false>(s_ref, v_ref));
                         detail::for_each_table_entry(mesh,
                                                      detail::field_prediction_table<dim, radius>()(level),
-                                                     [&](const auto& row)
+                                                     [&](const auto& row, std::span<const std::size_t> pool)
                                                      {
-                                                         detail::predict_row<radius>(s_new, level, row);
-                                                         detail::predict_row<radius>(v_new, level, row);
+                                                         detail::predict_row<radius>(s_new, row, pool);
+                                                         detail::predict_row<radius>(v_new, row, pool);
                                                          ++n_predicted;
                                                      });
                         EXPECT_TRUE(same_bits(s_ref, s_new) && same_bits(v_ref, v_new))

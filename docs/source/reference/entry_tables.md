@@ -275,21 +275,38 @@ A `Stencil` is handled as a `LevelStencil` with zero shifts (`detail::as_level_s
 A stencil function returns a `Stencil`, a `LevelStencil` or a type derived from one of them, and runs when the table is recorded.
 When it returns a `LevelStencil`, `visitor` runs it again at each call, for the shifts; when it returns a `Stencil`, the shifts are zero and it does not run.
 
+### Runs
+
+`detail::stencil_runs` groups the cells of a stencil in runs: same level shift, same offsets along $y$ and $z$, consecutive offsets along $x$, whatever their order in the stencil.
+When every cell of a run is in the reference mesh, they are in one of its intervals, since adjacent intervals are merged, so they are next to each other in storage.
+A row of the table keeps one storage index per run, the one of its first cell, at the smallest offset along $x$, and finds the others from it.
+The runs come in the order of their first cell in the stencil, then along $x$.
+
+| Stencil | Cells | Runs |
+| --- | --- | --- |
+| star stencil of radius 1, 2D | 5 | 3 |
+| the ghost and its children, 3D (`field_projection_table`) | 9 | 5 |
+| the ghost and the box of radius 1 around its parent, 3D (`field_prediction_table`) | 28 | 10 |
+| offsets $-2$ and $+2$ along $x$ | 2 | 2: not consecutive |
+
 ### Rows
 
-A stencil table keeps `detail::StencilRow<N, dim>`:
+A stencil table keeps `detail::StencilRow<dim>`:
 
 ```c++
 struct StencilRow
 {
     std::size_t len;                       // consecutive cells of the set along x
     std::array<std::ptrdiff_t, dim> first; // coordinates of the first one
-    std::array<std::size_t, N> at;         // storage index of each stencil cell of the first one
+    std::size_t at;                        // where the pool keeps the first cell of each run, for the first one
 };
 ```
 
-The cell `x` of the row has its stencil cell `k` at the storage index `at[k] + shifted_position(x, shift[k]) - shifted_position(first[0], shift[k])`.
-A row is valid only when this formula holds for all its cells, that is when each stencil cell stays in one interval of the reference mesh along the row.
+The pool of the table opens with `run[k]` and `dx[k]` for each stencil cell `k`, written once when the table is recorded, so that the visitor does not group the cells at each call.
+Then it holds, from `at`, the storage index `start[g]` of the first cell of each run `g` of the stencil of the cell `first`.
+The cell `x` of the row has its stencil cell `k` at the storage index `start[run[k]] + dx[k] + shifted_position(x, shift[k]) - shifted_position(first[0], shift[k])`, `dx[k]` being its offset along $x$ from the first cell of its run.
+A row is valid only when this formula holds for all its cells, that is when each run stays in one interval of the reference mesh along the row.
+A kernel that reads rows, such as `predict_row`, gets the starts with `detail::run_starts(row, pool, n_runs)`.
 
 ### Recording
 
@@ -297,10 +314,11 @@ A row is valid only when this formula holds for all its cells, that is when each
 
 1. It checks that every stencil cell falls on a level of the reference mesh; otherwise the interval gets no row with `MissingCells::skip`, or the table throws.
 2. It builds one `detail::RowLookup` per row of the reference mesh that the stencil reaches.
-   Stencil cells with the same shift and the same offsets along $y$ and $z$ share their lookup.
+   Runs with the same shift and the same offsets along $y$ and $z$ share their lookup.
    A `RowLookup` finds the intervals of one row of a level cell array, and tries the last interval found first, since the lookups go along increasing $x$.
-3. When the stencil cells of the first and of the last cell of the interval each sit in one interval of their row, so do those of every cell between them: the interval is one row.
-4. Otherwise, it looks each cell up and starts a new row whenever a stencil cell changes interval, which happens across a gap of the reference mesh.
+3. When the run of the first cell of the interval starts, and the run of the last cell ends, in one interval of their row, all the runs of the cells between them are in it too: the interval is one row.
+   One lookup per run checks it, from its first cell to its last.
+4. Otherwise, it looks each cell up, one lookup per run, and starts a new row whenever a run changes interval, which happens across a gap of the reference mesh.
    A cell with a missing stencil cell gets no entry with `MissingCells::skip`; without it, the table throws.
 
 ```{diagram}
@@ -319,7 +337,7 @@ The stencil cells of six consecutive cells of a row, for a shift of +1, 0 and -1
 
 `detail::StencilVisitor` gives the kernel a `StencilEntry<N, dim>` per cell, as a `const` reference:
 
-- `s[k]` is the `CellRef` of the stencil cell `k`;
+- `s[k]` is the `CellRef` of the stencil cell `k`, for every cell of the stencil, rebuilt from the first cell of its run;
 - `s.indices` holds their storage indices and `s.coords` the coordinates of the cell of the set.
 
 On one level, the visitor increments every index by one from a cell to the next.

@@ -218,9 +218,9 @@ namespace samurai::detail
         {
             for_each_table_entry(f.mesh(),
                                  predicted_ghosts(level),
-                                 [&](const auto& row)
+                                 [&](const auto& row, std::span<const std::size_t> pool)
                                  {
-                                     predict_row<pred_order>(f, level, row);
+                                     predict_row<pred_order>(f, row, pool);
                                  });
         };
 
