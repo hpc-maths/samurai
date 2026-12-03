@@ -10,6 +10,7 @@
 #include "outer_ghost_tables.hpp"
 #include "polynomial_extrapolation.hpp"
 #include <algorithm>
+#include <numeric>
 
 #include <fmt/format.h>
 #include <stdexcept>
@@ -447,8 +448,10 @@ namespace samurai
             });
     }
 
-    template <class Field>
-    void update_further_ghosts_by_polynomial_extrapolation(std::size_t level, const DirectionVector<Field::dim>& direction, Field& field)
+    // Calls visit(key) for the tables of the ghosts that update_further_ghosts_by_polynomial_extrapolation fills at `level`
+    // in `direction`, in the order it fills them: the update replays them, and the ghost update records them ahead.
+    template <class Field, class Visit>
+    void for_each_further_ghost_table_key(const Field& field, std::size_t level, const DirectionVector<Field::dim>& direction, Visit&& visit)
     {
         static constexpr std::size_t dim = Field::dim;
 
@@ -456,13 +459,17 @@ namespace samurai
         detail::check_ghost_width_for_polynomial_extrapolation(mesh.ghost_width(), detail::max_ghost_layers_implemented_PE);
         const auto ghost_width = static_cast<std::size_t>(mesh.ghost_width());
 
-        // 1. We fill the ghosts that are further than those filled by the B.C. (where there are boundary cells)
+        // 1. The ghosts that are further than those filled by the B.C. (where there are boundary cells)
 
-        std::size_t ghost_layers_filled_by_bc = 0;
-        for (auto& bc : field.get_bc())
-        {
-            ghost_layers_filled_by_bc = std::max(ghost_layers_filled_by_bc, static_cast<std::size_t>(bc->stencil_size()) / 2);
-        }
+        const auto& bcs                             = field.get_bc();
+        const std::size_t ghost_layers_filled_by_bc = std::accumulate(
+            bcs.begin(),
+            bcs.end(),
+            std::size_t{0},
+            [](std::size_t layers, const auto& bc)
+            {
+                return std::max(layers, static_cast<std::size_t>(bc->stencil_size()) / 2);
+            });
 
         detail::for_each_extrapolated_ghost_layer(
             ghost_layers_filled_by_bc + 1,
@@ -470,12 +477,10 @@ namespace samurai
             [&](auto stencil_size_, std::size_t layer)
             {
                 static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
-                for_each_entry(mesh,
-                               detail::boundary_cell_extrapolation_table<dim, stencil_size>()(level, direction, layer),
-                               detail::extrapolation_of(field));
+                visit(detail::boundary_cell_extrapolation_table<dim, stencil_size>()(level, direction, layer));
             });
 
-        // 2. We fill the ghosts that are further than those filled by the projection of the B.C. (where there are ghost cells below
+        // 2. The ghosts that are further than those filled by the projection of the B.C. (where there are ghost cells below
         // boundary cells)
 
         const std::size_t ghost_layers_filled_by_projection_bc = 1;
@@ -486,10 +491,21 @@ namespace samurai
             [&](auto stencil_size_, std::size_t layer)
             {
                 static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
-                for_each_entry(mesh,
-                               detail::inner_ghost_extrapolation_table<dim, stencil_size>()(level, direction, layer),
-                               detail::extrapolation_of(field));
+                visit(detail::inner_ghost_extrapolation_table<dim, stencil_size>()(level, direction, layer));
             });
+    }
+
+    template <class Field>
+    void update_further_ghosts_by_polynomial_extrapolation(std::size_t level, const DirectionVector<Field::dim>& direction, Field& field)
+    {
+        const auto& mesh = field.mesh();
+        for_each_further_ghost_table_key(field,
+                                         level,
+                                         direction,
+                                         [&](const auto& key)
+                                         {
+                                             for_each_entry(mesh, key, detail::extrapolation_of(field));
+                                         });
     }
 
     template <class Field>
