@@ -365,8 +365,57 @@ namespace samurai
         // the test is not empty: some rank cut something
         EXPECT_TRUE(mpi::all_reduce(world, cut_something, std::logical_or<bool>()));
 
+        // all that a rank holds of each neighbour, to compare after the full meshes and back
+        struct held_of_a_neighbour
+        {
+            std::vector<ca_t> arrays;
+            ca_t union_cells, domain, subdomain;
+        };
+
+        const auto held = [&]()
+        {
+            std::vector<held_of_a_neighbour> all;
+            for (const auto& neighbour : mesh.mpi_neighbourhood())
+            {
+                held_of_a_neighbour h{{}, neighbour.mesh.get_union(), neighbour.mesh.domain_pyramid(), {}};
+                for (std::size_t id = 0; id < static_cast<std::size_t>(mesh_id_t::count); ++id)
+                {
+                    h.arrays.push_back(neighbour.mesh[static_cast<mesh_id_t>(id)]);
+                }
+                for (std::size_t level = 0; level <= ca_t::max_size; ++level)
+                {
+                    h.subdomain[level] = neighbour.mesh.subdomain(level);
+                }
+                all.push_back(std::move(h));
+            }
+            return all;
+        };
+        const auto same_held = [&](const std::vector<held_of_a_neighbour>& a, const std::vector<held_of_a_neighbour>& b)
+        {
+            bool same = a.size() == b.size();
+            for (std::size_t k = 0; same && k < a.size(); ++k)
+            {
+                for (std::size_t level = 0; level <= ca_t::max_size; ++level)
+                {
+                    for (std::size_t id = 0; id < a[k].arrays.size(); ++id)
+                    {
+                        same = same && same_cells(a[k].arrays[id][level], b[k].arrays[id][level]);
+                    }
+                    same = same && same_cells(a[k].union_cells[level], b[k].union_cells[level])
+                        && same_cells(a[k].domain[level], b[k].domain[level]) && same_cells(a[k].subdomain[level], b[k].subdomain[level]);
+                }
+            }
+            return same;
+        };
+        const auto as_built = held();
+        bool union_received = false;
+
         // the full meshes on request
         mesh.ensure_full_neighbour_meshes();
+        for (const auto& neighbour : mesh.mpi_neighbourhood())
+        {
+            union_received = union_received || neighbour.mesh.get_union().nb_cells() > 0;
+        }
         EXPECT_EQ(mesh.neighbour_meshes_extent(), NeighbourMeshExtent::full);
         for (const auto& neighbour : mesh.mpi_neighbourhood())
         {
@@ -380,10 +429,14 @@ namespace samurai
             }
         }
 
-        // and back to the halos received with the mesh, without communication
+        // and back to the halos received with the mesh, without communication: the same cell arrays,
+        // union, domain and subdomain as the construction left
         mesh.release_full_neighbour_meshes();
         EXPECT_TRUE_ALL_RANKS(mesh.mpi_neighbourhood().empty() || mesh.neighbour_meshes_extent() == NeighbourMeshExtent::halo);
         expect_halos();
+        EXPECT_TRUE_ALL_RANKS(same_held(held(), as_built));
+        // the test is not empty: the full meshes came with their union cells
+        EXPECT_TRUE(mpi::all_reduce(world, union_received, std::logical_or<bool>()));
     }
 
     // The cell containers are plain values for boost: no class information, no tracking, and the intervals
