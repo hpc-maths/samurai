@@ -12,6 +12,7 @@
 #include "../concepts.hpp"
 #include "../field.hpp"
 #include "../numeric/projection.hpp"
+#include "../row_chunks.hpp"
 #include "../timers.hpp"
 #include "utils.hpp"
 
@@ -34,28 +35,50 @@ namespace samurai
             auto min_level = mesh.min_level();
             auto max_level = mesh.max_level();
 
-            // Single loop over levels: copy reference -> cells for ALL fields in
-            // a single traversal of the set (variadic copy over the two tuples).
+            // The levels are independent and the rows of a traversal are cut among the threads (see
+            // row_chunks.hpp). The copy is done before the coarsening and the refinement, as the
+            // coarsening and the refinement of other levels overwrite cells that the copy of a
+            // level also writes (the ghosts of the old mesh that become cells of the new one).
+
+            // Copy reference -> cells for ALL fields in a single traversal of the set (variadic
+            // copy over the two tuples).
             {
                 ScopedTimer timer_copy("copy unchanged");
-                for (std::size_t level = min_level; level <= max_level; ++level)
-                {
-                    auto set = intersection(mesh[mesh_id_t::reference][level], new_mesh[mesh_id_t::cells][level]);
-                    set.apply_op(copy(dests, srcs));
-                }
+                detail::levels_in_row_chunks<Mesh::dim>(
+                    min_level,
+                    max_level + 1,
+                    [&](std::size_t level, detail::RowChunk rows)
+                    {
+                        auto set = intersection(mesh[mesh_id_t::reference][level], new_mesh[mesh_id_t::cells][level]);
+                        detail::rows_of(set, rows).apply_op(copy(dests, srcs));
+                    },
+                    [&](std::size_t level)
+                    {
+                        return std::max(mesh[mesh_id_t::reference][level].nb_intervals(), new_mesh[mesh_id_t::cells][level].nb_intervals());
+                    });
             }
 
-            // Single loop over levels: coarsen and refine for ALL fields
+            // Coarsen and refine for ALL fields. The two write different cells of the new fields:
+            // those of the new coarse cells and those of the new fine cells.
             {
                 ScopedTimer timer_cr("coarsen + refine");
-                for (std::size_t level = min_level + 1; level <= max_level; ++level)
-                {
-                    auto set_coarsen = intersection(mesh[mesh_id_t::cells][level], new_mesh[mesh_id_t::cells][level - 1]).on(level - 1);
-                    set_coarsen.apply_op(projection(dests, srcs));
+                detail::levels_in_row_chunks<Mesh::dim>(
+                    min_level + 1,
+                    max_level + 1,
+                    [&](std::size_t level, detail::RowChunk rows)
+                    {
+                        auto set_coarsen = intersection(mesh[mesh_id_t::cells][level], new_mesh[mesh_id_t::cells][level - 1]).on(level - 1);
+                        detail::rows_of(set_coarsen, rows).apply_op(projection(dests, srcs));
 
-                    auto set_refine = intersection(new_mesh[mesh_id_t::cells][level], mesh[mesh_id_t::cells][level - 1]).on(level - 1);
-                    (set_refine.apply_op(prediction_fn(std::get<Is>(dests), std::get<Is>(srcs))), ...);
-                }
+                        auto set_refine = detail::rows_of(
+                            intersection(new_mesh[mesh_id_t::cells][level], mesh[mesh_id_t::cells][level - 1]).on(level - 1),
+                            rows);
+                        (set_refine.apply_op(prediction_fn(std::get<Is>(dests), std::get<Is>(srcs))), ...);
+                    },
+                    [&](std::size_t level)
+                    {
+                        return std::max(mesh[mesh_id_t::cells][level].nb_intervals(), new_mesh[mesh_id_t::cells][level].nb_intervals());
+                    });
             }
         }
 

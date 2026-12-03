@@ -18,6 +18,7 @@
 #include "../load_balancing/load_balancer.hpp"
 #include "../load_balancing/strategies/sfc.hpp"
 #include "../load_balancing/weight.hpp"
+#include "../row_chunks.hpp"
 #include "../timers.hpp"
 #include "config.hpp"
 #include "criteria.hpp"
@@ -167,9 +168,10 @@ namespace samurai
         {
             // std::cout << "MR mesh adaptation " << i << std::endl;
             m_detail.resize();
-            m_detail.fill(0);
             m_tag.resize();
-            m_tag.fill(0);
+            using detail_value_t = typename detail_t::value_type;
+            detail::fill_blocks(m_detail.data(), m_detail.array().size(), detail_value_t{0});
+            detail::fill_blocks(m_tag.data(), m_tag.array().size(), std::uint8_t{0});
             if (harten(i, cfg, other_fields...))
             {
                 break;
@@ -297,11 +299,18 @@ namespace samurai
         std::size_t min_level = mesh.min_level();
         std::size_t max_level = mesh.max_level();
 
-        for_each_cell(mesh[mesh_id_t::cells],
-                      [&](auto& cell)
-                      {
-                          m_tag[cell] = static_cast<std::uint8_t>(CellFlag::keep);
-                      });
+        // The tags are stored by real cell: all the cells of an interval are the cells at its storage index.
+        {
+            auto* tag_data = m_tag.data();
+            detail::for_each_x_interval_parallel(mesh[mesh_id_t::cells],
+                                                 [&](std::size_t, const auto& interval)
+                                                 {
+                                                     for (auto x = interval.start; x < interval.end; ++x)
+                                                     {
+                                                         tag_data[interval.index + x] = static_cast<std::uint8_t>(CellFlag::keep);
+                                                     }
+                                                 });
+        }
 
         update_ghost_mr(m_fields);
 
@@ -314,10 +323,17 @@ namespace samurai
         // prediction stencil reads the outer ghosts filled by the boundary conditions.
 
         times::timers.start("detail computation");
-        for (std::size_t level = ((min_level > 0) ? min_level - 1 : 0); level < max_level - ite; ++level)
-        {
-            ghosts_below_cells(mesh, level).apply_op(compute_detail(m_detail, m_fields));
-        }
+        detail::levels_in_row_chunks<dim>(
+            (min_level > 0) ? min_level - 1 : 0,
+            max_level - ite,
+            [&](std::size_t level, detail::RowChunk rows)
+            {
+                detail::rows_of(ghosts_below_cells(mesh, level), rows).apply_op(compute_detail(m_detail, m_fields));
+            },
+            [&](std::size_t level)
+            {
+                return mesh[mesh_id_t::all_cells][level].nb_intervals();
+            });
 
         if (cfg.relative_detail())
         {
@@ -329,17 +345,28 @@ namespace samurai
         // Cells at level 0 have no coarser level to read the detail from, so they cannot be
         // reconsidered for refinement here (level - 1 would underflow); they keep whatever tag
         // they already carry.
+        detail::levels_in_row_chunks<dim>(
+            std::max(min_level, static_cast<std::size_t>(1)),
+            max_level - ite + 1,
+            [&](std::size_t level, detail::RowChunk rows)
+            {
+                std::size_t exponent = dim * (max_level - level);
+                double eps_l         = cfg.epsilon() / (1 << exponent);
+
+                double regularity_to_use = cfg.regularity() + dim;
+
+                auto subset_1 = intersection(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::all_cells][level - 1]).on(level - 1);
+
+                detail::rows_of(subset_1, rows).apply_op(mr_criteria(m_detail, m_tag, eps_l, regularity_to_use));
+            },
+            [&](std::size_t level)
+            {
+                return mesh[mesh_id_t::cells][level].nb_intervals();
+            });
+        // The exchanges leave the parallel region: no MPI call inside it.
+        // TODO: make this update outside the loop with only one communication instead of one per level
         for (std::size_t level = std::max(min_level, static_cast<std::size_t>(1)); level <= max_level - ite; ++level)
         {
-            std::size_t exponent = dim * (max_level - level);
-            double eps_l         = cfg.epsilon() / (1 << exponent);
-
-            double regularity_to_use = cfg.regularity() + dim;
-
-            auto subset_1 = intersection(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::all_cells][level - 1]).on(level - 1);
-
-            subset_1.apply_op(mr_criteria(m_detail, m_tag, eps_l, regularity_to_use));
-            // TODO: make this update outside the loop with only one communication instead of one per level
             update_tag_subdomains(level, m_tag, true);
         }
         times::timers.stop("tag cells");
@@ -359,7 +386,18 @@ namespace samurai
             update_tag_periodic(level, m_tag);
             update_tag_subdomains(level, m_tag);
 
-            keep_subset.apply_op(maximum(m_tag));
+            // one level at a time, its rows in parallel
+            detail::levels_in_row_chunks<dim>(
+                level,
+                level + 1,
+                [&](std::size_t, detail::RowChunk rows)
+                {
+                    detail::rows_of(keep_subset, rows).apply_op(maximum(m_tag));
+                },
+                [&](std::size_t)
+                {
+                    return mesh[mesh_id_t::cells][level].nb_intervals();
+                });
         }
         times::timers.stop("tag finalization");
 

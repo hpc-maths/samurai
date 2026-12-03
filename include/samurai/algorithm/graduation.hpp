@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <span>
+#include <utility>
+#include <vector>
+
 #include <xtensor/containers/xtensor.hpp>
 #include <xtensor/views/xmasked_view.hpp>
 
@@ -17,6 +21,7 @@ namespace mpi = boost::mpi;
 #include "../cell_flag.hpp"
 #include "../concepts.hpp"
 #include "../mesh.hpp"
+#include "../row_chunks.hpp"
 #include "../static_dispatch.hpp"
 #include "../stencil.hpp"
 #include "../subset/node.hpp"
@@ -860,16 +865,42 @@ namespace samurai
         const auto& mesh                                          = tag.mesh();
         const auto [ca_add_m, ca_remove_m, ca_add_p, ca_remove_p] = cells_changed_by_tag(old_ca, tag);
 
+        // The levels, cut in chunks of rows, are traversed by several threads; the intervals of a level are
+        // added to the array chunk after chunk, in the order of a whole traversal (see row_chunks.hpp).
+        using yz_t                  = xt::xtensor_fixed<typename TInterval::value_t, xt::xshape<dim - 1>>;
+        using record_t              = std::pair<TInterval, yz_t>;
+        const std::size_t min_level = mesh.min_level();
         CellArray<dim, TInterval, max_size> new_ca;
-        for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
-        {
-            auto set = difference(union_(old_ca[level], ca_add_m[level], ca_add_p[level]), union_(ca_remove_m[level], ca_remove_p[level]));
-            set(
-                [&](const auto& x_interval, const auto& yz)
+        detail::ordered_row_chunks<dim, record_t>(
+            mesh.max_level() + 1 - min_level,
+            [&](std::size_t job, detail::RowChunk rows, std::vector<record_t>& out)
+            {
+                const std::size_t level = min_level + job;
+                auto set                = difference(union_(old_ca[level], ca_add_m[level], ca_add_p[level]),
+                                      union_(ca_remove_m[level], ca_remove_p[level]));
+                detail::rows_of(set, rows)(
+                    [&](const auto& x_interval, const auto& yz)
+                    {
+                        out.emplace_back(x_interval, yz);
+                    });
+            },
+            [&](std::size_t job)
+            {
+                const std::size_t level = min_level + job;
+                return old_ca[level].nb_intervals() + ca_add_p[level].nb_intervals();
+            },
+            detail::RowCut::by_weight,
+            [&](std::size_t job, std::span<std::vector<record_t>> parts)
+            {
+                auto& lca = new_ca[min_level + job];
+                for (const auto& part : parts)
                 {
-                    new_ca[level].add_interval_back(x_interval, yz);
-                });
-        }
+                    for (const auto& [x_interval, yz] : part)
+                    {
+                        lca.add_interval_back(x_interval, yz);
+                    }
+                }
+            });
         return new_ca;
     }
 }

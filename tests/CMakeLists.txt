@@ -81,6 +81,7 @@ set(SAMURAI_TESTS
     test_projection_prediction_roundtrip.cpp
     test_restart.cpp
     test_restart_include.cpp
+    test_row_chunks.cpp
     test_scaling.cpp
     test_scheme_move_semantics.cpp
     test_sfc_curves.cpp
