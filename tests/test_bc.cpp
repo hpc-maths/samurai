@@ -76,6 +76,40 @@ namespace samurai
         EXPECT_EQ(u.get_bc()[0]->value({1}, cell, coords), 0);
     }
 
+    // A single-component VectorField is not a ScalarField: its boundary values stay arrays of one
+    // component, never a collapsed scalar.
+    TEST(bc, vec_one_component)
+    {
+        static constexpr std::size_t dim = 1;
+
+        Box<double, dim> box = {{0}, {1}};
+        auto mesh_cfg        = mesh_config<dim>().min_level(2).max_level(4);
+        auto mesh            = mra::make_mesh(box, mesh_cfg);
+        auto u               = make_vector_field<double, 1>("u", mesh);
+
+        using value_t = typename BcValue<decltype(u)>::value_t;
+        static_assert(std::is_same_v<value_t, Array<double, 1>>);
+
+        make_bc<Dirichlet<1>>(u);
+        EXPECT_TRUE(compare(u.get_bc()[0]->constant_value(), zeros<double>(1)));
+
+        make_bc<Dirichlet<1>>(u, 2.);
+        EXPECT_TRUE(compare(u.get_bc()[1]->constant_value(), Array<double, 1>({2.})));
+
+        using cell_t   = typename decltype(u)::cell_t;
+        using coords_t = typename cell_t::coords_t;
+        make_bc<Dirichlet<1>>(u,
+                              [](const auto&, const cell_t&, const coords_t& coords)
+                              {
+                                  return Array<double, 1>({3. * coords[0]});
+                              });
+        cell_t cell;
+        coords_t coords = {1.};
+        auto value      = u.get_bc()[2]->value({1}, cell, coords);
+        static_assert(std::is_same_v<decltype(value), Array<double, 1>>);
+        EXPECT_TRUE(compare(value, Array<double, 1>({3.})));
+    }
+
     // Regression test for #577: Bc::on must accept a predicate on the coordinates of the boundary faces.
     TEST(bc, on_predicate)
     {

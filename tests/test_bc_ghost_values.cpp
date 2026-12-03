@@ -1005,6 +1005,19 @@ namespace samurai
         run_vector<3, 2, false>(mesh);
     }
 
+    // A single component is still a VectorField, not a ScalarField.
+    TEST(bc_ghost_values, vector_one_component_dirichlet_2d)
+    {
+        auto mesh = uniform_mesh<2>(4, 1);
+        run_vector<2, 1, false>(mesh);
+    }
+
+    TEST(bc_ghost_values, vector_one_component_neumann_2d)
+    {
+        auto mesh = uniform_mesh<2>(4, 1);
+        run_vector<2, 1, true>(mesh);
+    }
+
     TEST(bc_ghost_values, vector_neumann_2d)
     {
         auto mesh = uniform_mesh<2>(4, 1);
