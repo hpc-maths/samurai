@@ -724,32 +724,40 @@ namespace samurai
             });
     }
 
-    // The same kernel text works on scalar and vector fields.
-    TEST(stencil_table, same_kernel_on_scalar_and_vector_fields)
+    // The same kernel text works on scalar and vector fields, a vector field with one
+    // component included: its cells are CellValue<double, 1>, not numbers.
+    template <std::size_t n_comp>
+    void check_same_kernel_on_scalar_and_vector_fields()
     {
         for (const bool tables : {true, false}) // with and without tables
         {
             const WithEntryTables with(tables);
             SCOPED_TRACE(tables ? "with tables" : "without tables");
+            SCOPED_TRACE(n_comp);
             with_adapted_mesh(
                 [](auto& u)
                 {
                     const auto& mesh = u.mesh();
-                    auto v           = make_vector_field<double, 2>("v", mesh);
+                    auto v           = make_vector_field<double, n_comp>("v", mesh);
+                    static_assert(std::is_same_v<decltype(zero_value(v)), CellValue<double, n_comp>>);
+                    static_assert(std::is_same_v<cell_value_t<decltype(v)>, CellValue<double, n_comp>>);
                     for (std::size_t k = 0; k < u.array().size(); ++k)
                     {
-                        u.data()[k]         = std::cos(0.1 * static_cast<double>(k));
-                        v.data()[2 * k]     = u.data()[k];
-                        v.data()[2 * k + 1] = 2 * u.data()[k];
+                        u.data()[k] = std::cos(0.1 * static_cast<double>(k));
+                        for (std::size_t n = 0; n < n_comp; ++n)
+                        {
+                            v.data()[n_comp * k + n] = static_cast<double>(1u << n) * u.data()[k];
+                        }
                     }
                     auto du             = make_scalar_field<double>("du", mesh, 0.);
-                    auto dv             = make_vector_field<double, 2>("dv", mesh, 0.);
+                    auto dv             = make_vector_field<double, n_comp>("dv", mesh, 0.);
                     std::size_t n_calls = 0;
                     auto difference     = [&](auto& d, const auto& f)
                     {
                         return [&](const auto& s)
                         {
-                            d[s[0]] = f[s[1]] - f[s[0]];
+                            const cell_value_t<std::remove_cvref_t<decltype(f)>> here = f[s[0]];
+                            d[s[0]]                                                   = f[s[1]] - here;
                             ++n_calls;
                         };
                     };
@@ -761,12 +769,21 @@ namespace samurai
                     bool same = true;
                     for (std::size_t k = 0; k < u.array().size(); ++k)
                     {
-                        same = same && dv.data()[2 * k] == du.data()[k] && dv.data()[2 * k + 1] == 2 * du.data()[k];
+                        for (std::size_t n = 0; n < n_comp; ++n)
+                        {
+                            same = same && dv.data()[n_comp * k + n] == static_cast<double>(1u << n) * du.data()[k];
+                        }
                     }
                     EXPECT_TRUE(same);
                     EXPECT_GT(n_calls, 0u);
                 });
         }
+    }
+
+    TEST(stencil_table, same_kernel_on_scalar_and_vector_fields)
+    {
+        check_same_kernel_on_scalar_and_vector_fields<1>();
+        check_same_kernel_on_scalar_and_vector_fields<2>();
     }
 
     namespace
