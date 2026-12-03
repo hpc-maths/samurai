@@ -28,6 +28,9 @@ namespace samurai::detail
         /// chunk per `row_chunk_grain` intervals, at most one per thread (see row_chunks.hpp). Also the
         /// number of intervals from which a loop on the intervals of a level is shared out.
         std::size_t row_chunk_grain = 64;
+        /// The number of entries from which the entries of a table are replayed by several threads
+        /// (for_each_entry_parallel).
+        std::size_t parallel_replay_min_entries = 256;
     };
 
     inline ThreadTuning& thread_tuning() noexcept

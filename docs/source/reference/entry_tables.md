@@ -137,6 +137,8 @@ The store defines its copy operations for that reason, since `std::shared_mutex`
 `entry_tables_enabled()` reads an `std::atomic<bool>`, set once from the environment variable `SAMURAI_ENTRY_TABLES` (`0` disables the tables) and changed by `set_entry_tables_enabled(bool)`.
 When it is `false`, every call takes the path without tables; the tables already recorded stay in their mesh.
 
+(reference-entry-tables-threads)=
+
 ### Threads
 
 Several threads can call `for_each_entry` on one mesh:
@@ -146,6 +148,14 @@ Several threads can call `for_each_entry` on one mesh:
 
 `set_entry_tables_enabled` may be called from any thread: a call already running keeps the path it started on.
 `tests/test_entry_table.cpp` reads the tables of one mesh from eight threads.
+
+With OpenMP, the tables are also recorded and read by several threads, with the same result as with one thread, to the last bit:
+
+- **Recording ahead.** `TableRecording` records the tables of several row separable keys in one parallel region, before an update asks for them one by one. The table of a key is cut in chunks of rows (`produce(mesh, emit, rows)`, a traversal restricted with `rows_of`), the chunks of all the tables are shared out between the threads, the heaviest first, then the chunks of each table are put end to end, in the order of their rows, and inserted in the store. The ghost update records ahead, once per mesh, the projection and prediction tables of every level, and, for each field, the tables of its outer ghosts that depend on its B.C. (`add_outer_ghost_tables`, which follows the itinerary of `update_outer_ghosts`). The keys come from the functions the update uses, so that the update finds the tables recorded.
+- **Row separable families.** A family declares `static constexpr bool row_separable = true` when `record` is one traversal of `set` with `for_each_table_interval`, in order, without pool: `ChunkRecorder`, what a chunk emits to, has no pool, so a family that uses one does not compile there.
+- **Replay.** `for_each_entry_parallel` shares the entries of a table out between the threads, when no entry reads or writes a cell that another one writes, from `thread_tuning().parallel_replay_min_entries` entries.
+
+Without OpenMP or with one thread, every one of these runs the sequential code.
 
 (reference-entry-tables-emit)=
 
@@ -249,6 +259,7 @@ struct my_family
 - `row_type` may depend on the parameters, as it does for a stencil computed from them.
 - `record` traverses `set` with `for_each_table_interval` and emits rows. A row with a variable number of cells keeps a `PoolRange`, filled with `emit.new_range()` and `emit.add()`.
 - `visitor` returns a callable `visit(row, pool, kernel)` that calls `kernel` once per cell of the row, with what the family presents; it reads ranges with `cells_of(pool, range)`.
+- `row_separable`, optional, says that `record` is a single traversal of `set` with `for_each_table_interval`, emitting rows in its order, without pool, and using `set` for nothing else: the table can then be recorded by chunks of rows (see {ref}`Threads <reference-entry-tables-threads>`).
 
 A family decides the granularity of its rows.
 A row that covers consecutive cells keeps the table small and the kernel loop tight; a row per cell is simpler and fits entries of variable size.

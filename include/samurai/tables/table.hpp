@@ -58,6 +58,14 @@
 //         // What calls the kernel on the rows: visitor(row, pool, kernel).
 //         template <class... Params>
 //         auto visitor(const Params&... params) const;
+//
+//         // Optional: true when record() is a single traversal of `set` with
+//         // for_each_table_interval that emits rows without pool, in the order of
+//         // the traversal, and uses `set` for nothing else. With OpenMP, the mesh
+//         // may then record the table by chunks of rows, by several threads, and
+//         // put the chunks end to end: the same table, row for row. A family that
+//         // uses the pool does not compile when recorded this way.
+//         static constexpr bool row_separable = true;
 //     };
 namespace samurai
 {
@@ -230,6 +238,10 @@ namespace samurai
 
             static constexpr auto offsets = parameter_offsets<Params...>();
 
+            // Whether the family records its rows by one traversal of the set, without pool:
+            // produce() then also takes a chunk of rows (see TableRecording, entry_table.hpp).
+            static constexpr bool row_separable = requires { requires Family::row_separable; };
+
             table_key(const Family& f, const Params&... p)
                 : family_t(f)
             {
@@ -260,6 +272,21 @@ namespace samurai
                     {
                         auto set = SetFn{}(mesh, p...);
                         family().record(mesh, set, emit, p...);
+                    });
+            }
+
+            // The rows of the chunk `rows` of the traversal only: put end to end, the chunks
+            // 0 .. rows.count - 1 give what produce(mesh, emit) gives.
+            template <class Mesh, class Emit>
+                requires row_separable
+            void produce(const Mesh& mesh, Emit& emit, RowChunk rows) const
+            {
+                with_parameters(
+                    [&](const auto&... p)
+                    {
+                        auto set   = SetFn{}(mesh, p...); // may be a level cell array: kept alive here
+                        auto chunk = rows_of(set, rows);
+                        family().record(mesh, chunk, emit, p...);
                     });
             }
         };
@@ -341,6 +368,28 @@ namespace samurai
                                              {
                                                  visit(row, pool, kernel);
                                              });
+            });
+    }
+
+    // Same as for_each_entry, for kernels whose entries are independent: no entry reads or writes a
+    // cell that another entry of the table writes. With OpenMP, the entries of a table of at least
+    // detail::thread_tuning().parallel_replay_min_entries entries are shared out between the threads:
+    // the kernel is then called concurrently, and must not throw. It is for_each_entry with one
+    // thread, inside a parallel region, when the mesh keeps no tables, and for a smaller table.
+    template <class Mesh, class Key, class Kernel>
+        requires detail::is_table_key<Key>
+    void for_each_entry_parallel(const Mesh& mesh, const Key& key, Kernel&& kernel)
+    {
+        key.with_parameters(
+            [&](const auto&... params)
+            {
+                const auto visit = key.family().visitor(params...);
+                detail::for_each_table_entry_parallel(mesh,
+                                                      key,
+                                                      [&](const auto& row, std::span<const std::size_t> pool)
+                                                      {
+                                                          visit(row, pool, kernel);
+                                                      });
             });
     }
 }

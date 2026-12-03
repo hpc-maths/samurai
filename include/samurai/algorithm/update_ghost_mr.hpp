@@ -34,6 +34,7 @@
 //     accumulate at corners — hence the subdomain -> periodic -> dim ordering.
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <iterator>
 #include <type_traits>
@@ -189,6 +190,49 @@ namespace samurai::detail
 #endif // SAMURAI_WITH_MPI
     }
 
+    // Records ahead, in one parallel region per mesh (see TableRecording), the tables that the ghost
+    // update asks the mesh of `fields` for: the projection and prediction tables of the mesh, and the
+    // outer ghost tables of each field on it, which depend on its B.C.
+    template <std::size_t dim, std::size_t radius, class Mesh, class... Fields>
+    void record_ghost_update_tables_of(const Mesh& mesh, const Fields&... fields)
+    {
+        if constexpr (has_entry_tables<Mesh>)
+        {
+            TableRecording<Mesh> recording(mesh);
+            add_ghost_tables<dim, radius>(recording, mesh);
+            auto add_outer = [&](const auto& f)
+            {
+                if constexpr (std::is_same_v<std::decay_t<decltype(f.mesh())>, Mesh>)
+                {
+                    if (&f.mesh() == &mesh)
+                    {
+                        add_outer_ghost_tables(recording, f);
+                    }
+                }
+            };
+            (add_outer(fields), ...);
+            recording.run();
+        }
+    }
+
+    // The same for each mesh of the fields, once: the fields often share one.
+    template <std::size_t dim, std::size_t radius, class... Fields>
+    void record_ghost_update_tables(const Fields&... fields)
+    {
+        const std::array<const void*, sizeof...(Fields)> meshes{static_cast<const void*>(&fields.mesh())...};
+        std::size_t i    = 0;
+        auto record_once = [&](const auto& f)
+        {
+            const auto first = meshes.begin() + static_cast<std::ptrdiff_t>(i);
+            ++i;
+            if (std::find(meshes.begin(), first, *first) == first)
+            {
+                record_ghost_update_tables_of<dim, radius>(f.mesh(), fields...);
+            }
+        };
+        (record_once(fields), ...);
+    }
+
     // Aggregated counterpart of update_ghost_mr. Same multiresolution
     // top-down / bottom-up structure; only the subdomain exchange is
     // field-merged and non-blocking. The periodic exchange keeps its
@@ -203,30 +247,35 @@ namespace samurai::detail
         const auto predicted_ghosts      = prediction_table<dim, pred_order>();
 
         // Field by field, each on the tables of its own mesh: the fields need
-        // not share a mesh.
+        // not share a mesh. The entries of a table at one level are independent:
+        // each writes ghosts of the level and reads the cells of the other one.
         auto project = [&](auto& f, std::size_t level)
         {
-            for_each_entry(f.mesh(),
-                           projected_ghosts(level),
-                           [&](const auto& s)
-                           {
-                               project_entry(f, s);
-                           });
+            for_each_entry_parallel(f.mesh(),
+                                    projected_ghosts(level),
+                                    [&](const auto& s)
+                                    {
+                                        project_entry(f, s);
+                                    });
         };
         // a row kernel: the rows the table keeps, not one entry per cell
         auto predict = [&](auto& f, std::size_t level)
         {
-            for_each_table_entry(f.mesh(),
-                                 predicted_ghosts(level),
-                                 [&](const auto& row)
-                                 {
-                                     predict_row<pred_order>(f, level, row);
-                                 });
+            for_each_table_entry_parallel(f.mesh(),
+                                          predicted_ghosts(level),
+                                          [&](const auto& row)
+                                          {
+                                              predict_row<pred_order>(f, level, row);
+                                          });
         };
 
         const auto& mesh      = field.mesh();
         auto max_level        = mesh.max_level();
         std::size_t min_level = 0;
+
+        // The tables of all the levels are recorded together, by several threads, rather than one
+        // by one as the levels ask for them.
+        record_ghost_update_tables<dim, pred_order>(field, other_fields...);
 
         for (std::size_t level = max_level + 1; level-- > min_level;)
         {

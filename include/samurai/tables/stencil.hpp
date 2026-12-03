@@ -376,6 +376,8 @@ namespace samurai
         template <class...>
         using row_type = detail::StencilRow<N, dim>;
 
+        static constexpr bool row_separable = true;
+
         std::array<std::ptrdiff_t, N> shifts;
         std::array<std::ptrdiff_t, N * dim> offsets;
 
@@ -399,6 +401,8 @@ namespace samurai
         static_assert(std::is_empty_v<StencilFn> && std::is_default_constructible_v<StencilFn>,
                       "the stencil function of a table must not capture anything, and be written with [] (no capture-default): pass "
                       "what it depends on as parameters");
+
+        static constexpr bool row_separable = true;
 
         template <class... Params>
         using stencil_type = std::remove_cvref_t<std::invoke_result_t<StencilFn, const Params&...>>;

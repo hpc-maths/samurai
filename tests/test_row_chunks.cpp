@@ -2,8 +2,9 @@
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // Traversals cut by rows and run by several threads (row_chunks.hpp): the chunks of a traversal
-// visit its intervals exactly once and in order, only the traversal given the chunk is cut, and the
-// adaptation and the ghost update give the same bits for any number of threads.
+// visit its intervals exactly once and in order, only the traversal given the chunk is cut, the tables
+// recorded ahead by chunks are the sequential ones, and the adaptation and the ghost update give the
+// same bits for any number of threads.
 
 #include <array>
 #include <cstddef>
@@ -174,6 +175,40 @@ namespace samurai
                                   });
         }
 
+        // Two tables are the same, entry for entry, bit for bit.
+        auto same_table = [](const auto& a, const auto& b)
+        {
+            return a.entries.size() == b.entries.size() && a.pool == b.pool
+                && std::memcmp(a.entries.data(), b.entries.data(), a.entries.size() * sizeof(a.entries[0])) == 0;
+        };
+
+        // The chunks of rows of a row separable key, put end to end, give its table.
+        TEST(row_chunks, chunks_of_a_table_give_the_table)
+        {
+            with_adapted_field<2>(
+                false,
+                [&](auto& u)
+                {
+                    using mesh_t                = std::remove_cvref_t<decltype(u.mesh())>;
+                    const auto& mesh            = u.mesh();
+                    const auto predicted_ghosts = detail::prediction_table<2, mesh_t::config_t::prediction_stencil_radius>();
+                    const auto key              = predicted_ghosts(mesh.max_level());
+                    using entry_t               = typename std::remove_cvref_t<decltype(key)>::entry_type;
+                    const auto whole            = detail::record_entries(mesh, key);
+                    ASSERT_FALSE(whole.entries.empty());
+                    for (const int n : {1, 2, 5})
+                    {
+                        detail::EntryTable<entry_t> joined;
+                        for (int c = 0; c < n; ++c)
+                        {
+                            detail::ChunkRecorder<entry_t> recorder{joined.entries};
+                            key.produce(mesh, recorder, detail::RowChunk{c, n});
+                        }
+                        EXPECT_TRUE(same_table(joined, whole)) << n << " chunks";
+                    }
+                });
+        }
+
 #ifdef SAMURAI_WITH_OPENMP
         // Sets the number of threads for the time of a scope.
         class WithThreads
@@ -332,6 +367,125 @@ namespace samurai
             EXPECT_TRUE(finished.empty()) << threads << " threads";
         }
 
+        // The ghost tables recorded ahead by several threads are the tables a sequential recording
+        // gives, entry for entry, and so are the outer ghost tables of a field.
+        template <std::size_t dim>
+        void check_tables_recorded_ahead()
+        {
+            with_adapted_field<dim>(
+                false,
+                [&](auto& u)
+                {
+                    using mesh_t                 = std::remove_cvref_t<decltype(u.mesh())>;
+                    constexpr std::size_t radius = mesh_t::config_t::prediction_stencil_radius;
+
+                    // a copy of a mesh starts without tables
+                    mesh_t ahead                = u.mesh();
+                    mesh_t sequential           = u.mesh();
+                    const auto projected_ghosts = detail::field_projection_table<dim>();
+                    const auto predicted_ghosts = detail::prediction_table<dim, radius>();
+                    EXPECT_FALSE(ahead.entry_tables().has(predicted_ghosts(std::size_t{1})));
+
+                    {
+                        const WithThreads with(4);
+                        detail::TableRecording<mesh_t> recording(ahead);
+                        detail::add_ghost_tables<dim, radius>(recording, ahead);
+                        detail::add_outer_ghost_tables(recording, u);
+                        recording.run();
+                    }
+                    const WithThreads with(1);
+                    for (std::size_t level = 1; level <= ahead.max_level(); ++level)
+                    {
+                        const auto projection = projected_ghosts(level - 1);
+                        const auto prediction = predicted_ghosts(level);
+                        ASSERT_TRUE(ahead.entry_tables().has(projection)) << "level " << level;
+                        ASSERT_TRUE(ahead.entry_tables().has(prediction)) << "level " << level;
+                        EXPECT_FALSE(sequential.entry_tables().has(projection));
+                        EXPECT_TRUE(
+                            same_table(ahead.entry_tables().get(projection, ahead), sequential.entry_tables().get(projection, sequential)))
+                            << "projection, level " << level;
+                        EXPECT_TRUE(
+                            same_table(ahead.entry_tables().get(prediction, ahead), sequential.entry_tables().get(prediction, sequential)))
+                            << "prediction, level " << level;
+                    }
+                    // the outer ghost tables of u, recorded on `ahead`, a copy of its mesh
+                    std::size_t n_outer = 0;
+                    detail::for_each_outer_ghost_level(u.mesh(),
+                                                       [&](std::size_t level)
+                                                       {
+                                                           detail::for_each_outer_ghost_step<dim>(
+                                                               u.mesh(),
+                                                               level,
+                                                               [&](detail::OuterGhostStep step, const auto& direction)
+                                                               {
+                                                                   const DirectionVector<dim> dir(direction);
+                                                                   auto check = [&](const auto& key)
+                                                                   {
+                                                                       ++n_outer;
+                                                                       ASSERT_TRUE(ahead.entry_tables().has(key)) << "level " << level;
+                                                                       EXPECT_TRUE(same_table(ahead.entry_tables().get(key, ahead),
+                                                                                              sequential.entry_tables().get(key, sequential)))
+                                                                           << "outer ghosts, level " << level;
+                                                                   };
+                                                                   if (step == detail::OuterGhostStep::predict_bc)
+                                                                   {
+                                                                       check(detail::bc_prediction_key(u, level + 1, dir));
+                                                                   }
+                                                                   else if (step == detail::OuterGhostStep::extrapolate_further)
+                                                                   {
+                                                                       for_each_further_ghost_table_key(u, level, dir, check);
+                                                                   }
+                                                               });
+                                                       });
+                    EXPECT_GT(n_outer, 0U);
+                },
+                1,
+                dim == 3 ? 7 : 9);
+        }
+
+        // A row separable key whose recording fails on the second chunk of its rows.
+        struct failing_rows
+        {
+            using entry_type                    = std::size_t;
+            static constexpr bool row_separable = true;
+
+            std::size_t level;
+
+            void produce(const auto&, auto& emit) const
+            {
+                emit(level);
+            }
+
+            void produce(const auto&, auto& emit, detail::RowChunk rows) const
+            {
+                if (rows.index == 1)
+                {
+                    throw std::runtime_error("produce failed");
+                }
+                emit(level);
+            }
+        };
+
+        // A recording that fails throws, and gives no table to the store: the next reads record the
+        // table again instead of getting a part of it.
+        void check_no_table_after_a_failed_recording()
+        {
+            with_adapted_field<2>(false,
+                                  [&](auto& u)
+                                  {
+                                      using mesh_t = std::remove_cvref_t<decltype(u.mesh())>;
+                                      // a copy of a mesh starts without tables
+                                      mesh_t mesh = u.mesh();
+                                      const failing_rows failing{mesh.max_level()};
+                                      const WithThreads with(4);
+                                      detail::TableRecording<mesh_t> recording(mesh);
+                                      // enough intervals to cut the table in one chunk per thread
+                                      recording.add(failing, 1000 * detail::thread_tuning().row_chunk_grain);
+                                      EXPECT_THROW(recording.run(), std::runtime_error);
+                                      EXPECT_FALSE(mesh.entry_tables().has(failing));
+                                  });
+        }
+
         TEST(row_chunks, ordered_records_independent_of_threads_2d)
         {
             check_ordered_records<2>();
@@ -348,6 +502,21 @@ namespace samurai
             {
                 check_no_finish_after_a_failed_chunk(threads);
             }
+        }
+
+        TEST(row_chunks, ghost_tables_recorded_ahead_2d)
+        {
+            check_tables_recorded_ahead<2>();
+        }
+
+        TEST(row_chunks, ghost_tables_recorded_ahead_3d)
+        {
+            check_tables_recorded_ahead<3>();
+        }
+
+        TEST(row_chunks, no_table_after_a_failed_recording)
+        {
+            check_no_table_after_a_failed_recording();
         }
 
         TEST(row_chunks, adaptation_and_ghosts_independent_of_threads_1d)

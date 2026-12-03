@@ -186,6 +186,19 @@ A table of this family selects its cells with a set function, as any other table
 A row with a variable number of cells keeps a `samurai::PoolRange`: `record` fills it with `emit.new_range()` and `emit.add(range, index)`, one range at a time, and the visitor reads it with `samurai::cells_of(pool, range)`.
 The {doc}`entry tables reference <../reference/entry_tables>` details this contract, and the two families of the library are examples of it.
 
+## Run a kernel on a table by several threads
+
+With OpenMP, `samurai::for_each_entry_parallel(mesh, table(parameters...), kernel)` shares the entries of a table out between the threads: the kernel is then called by several threads at once.
+Use it only when the entries are independent: no entry reads or writes a cell that another entry of the table writes.
+The kernel must not throw.
+The result is then the one of `for_each_entry`, whatever the number of threads.
+
+It runs `for_each_entry`, one entry after the other, with one thread, inside a parallel region, when the tables are disabled, and for a table smaller than a few hundred entries, where opening a parallel region costs more than it saves.
+
+A family can also let the mesh record its tables by several threads: give it `static constexpr bool row_separable = true;` when `record` makes a single traversal of `set` with `samurai::for_each_table_interval`, emits its rows in the order of that traversal, without `emit.new_range()` nor `emit.add()`, and uses `set` for nothing else.
+The library then records such a table by chunks of rows of the traversal and puts the chunks end to end: the table is the same, row for row.
+The stencil family is row separable; a family that uses the pool is not, and does not compile when the library records it this way.
+
 ## Run without tables
 
 Set the environment variable `SAMURAI_ENTRY_TABLES` to `0` to make every `for_each_entry` traverse its set expression at each call:

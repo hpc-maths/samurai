@@ -46,6 +46,73 @@ namespace samurai
             return field.mesh().domain().is_box() ? 0 : bc_ghost_layers(field);
         }
 
+        // The table of the B.C. ghosts at pred_level - 1 whose children at pred_level are predicted from them (see predict_bc).
+        template <class Field>
+        auto bc_prediction_key(const Field& field, std::size_t pred_level, const DirectionVector<Field::dim>& direction)
+        {
+            return bc_prediction_table<Field::dim>()(pred_level, direction, bc_ghost_layers(field), cross_direction_bc_layers(field));
+        }
+
+        // The steps of the update of the outer ghosts of a level in the Cartesian directions (see update_outer_ghosts).
+        enum class OuterGhostStep
+        {
+            project_bc,         // the B.C. ghosts of level + 1 projected to level (project_bc_layers)
+            apply_bc,           // the B.C. applied at level (apply_field_bc)
+            predict_bc,         // the B.C. ghosts of level predicted to level + 1 (predict_bc)
+            extrapolate_further // the ghosts past the B.C. layers (update_further_ghosts_by_polynomial_extrapolation)
+        };
+
+        // Calls step(OuterGhostStep, direction) for the steps of the update of the outer ghosts of `level` in the non-periodic
+        // Cartesian directions, in the order of the update. The update runs them, and the ghost update records their tables
+        // ahead (add_outer_ghost_tables): one itinerary for both.
+        template <std::size_t dim, class Mesh, class Step>
+        void for_each_outer_ghost_step(const Mesh& mesh, std::size_t level, Step&& step)
+        {
+            for_each_cartesian_direction<dim>(
+                [&](auto direction_index, const auto& direction)
+                {
+                    if (mesh.is_periodic(direction_index))
+                    {
+                        return;
+                    }
+                    if (level < mesh.max_level())
+                    {
+                        step(OuterGhostStep::project_bc, direction);
+                    }
+                    if (level >= mesh.min_level())
+                    {
+                        step(OuterGhostStep::apply_bc, direction);
+                    }
+                    if (level < mesh.max_level() && level >= mesh.min_level())
+                    {
+                        step(OuterGhostStep::predict_bc, direction);
+                    }
+                });
+            // If the B.C. doesn't fill all the ghost layers, polynomial extrapolation fills the remaining layers
+            if (level >= mesh.min_level())
+            {
+                for_each_cartesian_direction<dim>(
+                    [&](auto direction_index, const auto& direction)
+                    {
+                        if (!mesh.is_periodic(direction_index))
+                        {
+                            step(OuterGhostStep::extrapolate_further, direction);
+                        }
+                    });
+            }
+        }
+
+        // Calls f(level) for the levels whose outer ghosts update_outer_ghosts(field) updates, the finest first.
+        template <class Mesh, class F>
+        void for_each_outer_ghost_level(const Mesh& mesh, F&& f)
+        {
+            const std::size_t lowest_level = mesh.min_level() > 0 ? mesh.min_level() - 1 : 0;
+            for (const std::size_t level : std::views::iota(lowest_level, mesh.max_level() + 1) | std::views::reverse)
+            {
+                f(level);
+            }
+        }
+
         template <class Field>
         void project_bc_layer(std::size_t proj_level, const DirectionVector<Field::dim>& direction, std::size_t layer, Field& field)
         {
@@ -126,9 +193,8 @@ namespace samurai
     template <class Field>
     void predict_bc(std::size_t pred_level, const DirectionVector<Field::dim>& direction, Field& field)
     {
-        const auto bc_ghosts = detail::bc_prediction_table<Field::dim>();
         for_each_entry(field.mesh(),
-                       bc_ghosts(pred_level, direction, detail::bc_ghost_layers(field), detail::cross_direction_bc_layers(field)),
+                       detail::bc_prediction_key(field, pred_level, direction),
                        [&](const auto& parent_and_ghost)
                        {
                            detail::stop_on_nan(field, parent_and_ghost[0], parent_and_ghost[1], "prediction of the B.C.");
@@ -240,47 +306,28 @@ namespace samurai
         }
         project_outer_corners_below(level, field);
 
-        // Apply the B.C. at the same level as the cells and project below
-        for_each_cartesian_direction<dim>(
-            [&](auto direction_index, const auto& direction)
-            {
-                if (!mesh.is_periodic(direction_index))
-                {
-                    if (level < mesh.max_level())
-                    {
-                        // Project the B.C. from level+1 to level
-                        detail::project_bc_layers(level, direction, field);
-                    }
-                    if (level >= mesh.min_level())
-                    {
-                        // Apply the B.C. at the same level as the cells
-                        apply_field_bc(level, direction, field);
-                    }
-                    if (level < mesh.max_level() && level >= mesh.min_level())
-                    {
-                        // Predict the B.C. to level+1 (prediction of order 0, which is the same as a projection)
-                        predict_bc(level + 1, direction, field);
-                    }
-
-                    // // If the B.C. doesn't fill all the ghost layers, we use polynomial extrapolation
-                    // // to fill the remaining layers
-                    // update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
-                }
-            });
-
-        // If the B.C. doesn't fill all the ghost layers, we use polynomial extrapolation
-        // to fill the remaining layers
-        if (level >= mesh.min_level())
-        {
-            for_each_cartesian_direction<dim>(
-                [&](auto direction_index, const auto& direction)
-                {
-                    if (!mesh.is_periodic(direction_index))
-                    {
-                        update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
-                    }
-                });
-        }
+        // Project the B.C. from level+1 to level, apply the B.C. at the same level as the cells, predict the B.C. to level+1
+        // (prediction of order 0, which is the same as a projection), then extrapolate past the B.C. layers
+        detail::for_each_outer_ghost_step<dim>(mesh,
+                                               level,
+                                               [&](detail::OuterGhostStep step, const auto& direction)
+                                               {
+                                                   switch (step)
+                                                   {
+                                                       case detail::OuterGhostStep::project_bc:
+                                                           detail::project_bc_layers(level, direction, field);
+                                                           break;
+                                                       case detail::OuterGhostStep::apply_bc:
+                                                           apply_field_bc(level, direction, field);
+                                                           break;
+                                                       case detail::OuterGhostStep::predict_bc:
+                                                           predict_bc(level + 1, direction, field);
+                                                           break;
+                                                       case detail::OuterGhostStep::extrapolate_further:
+                                                           update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
+                                                           break;
+                                                   }
+                                               });
     }
 
     /**
@@ -291,13 +338,11 @@ namespace samurai
     template <class Field>
     void update_outer_ghosts(Field& field)
     {
-        auto& mesh = field.mesh();
-
-        const std::size_t lowest_level = mesh.min_level() > 0 ? mesh.min_level() - 1 : 0;
-        for (const std::size_t level : std::views::iota(lowest_level, mesh.max_level() + 1) | std::views::reverse)
-        {
-            update_outer_ghosts(level, field);
-        }
+        detail::for_each_outer_ghost_level(field.mesh(),
+                                           [&](std::size_t level)
+                                           {
+                                               update_outer_ghosts(level, field);
+                                           });
     }
 
     template <class Field, class... Fields>
@@ -312,5 +357,43 @@ namespace samurai
     {
         update_outer_ghosts(level, field);
         update_outer_ghosts(level, fields...);
+    }
+
+    namespace detail
+    {
+        // Adds to `recording` the tables of the outer ghosts of `field` that update_outer_ghosts asks the mesh for and that can
+        // be recorded ahead: those of the ghosts extrapolated past the B.C. layers and those of the B.C. ghosts predicted to the
+        // next level. A mesh has a few hundreds of them, small and recorded by traversals of the boundary: recorded one by one
+        // as the levels ask for them, they cost more than the B.C. do. Each is a single chunk.
+        template <class Mesh, class Field>
+        void add_outer_ghost_tables(TableRecording<Mesh>& recording, const Field& field)
+        {
+            const auto& mesh = field.mesh();
+            for_each_outer_ghost_level(mesh,
+                                       [&](std::size_t level)
+                                       {
+                                           for_each_outer_ghost_step<Field::dim>(
+                                               mesh,
+                                               level,
+                                               [&](OuterGhostStep step, const auto& direction)
+                                               {
+                                                   const DirectionVector<Field::dim> dir(direction);
+                                                   if (step == OuterGhostStep::predict_bc)
+                                                   {
+                                                       recording.add(bc_prediction_key(field, level + 1, dir), 1);
+                                                   }
+                                                   else if (step == OuterGhostStep::extrapolate_further)
+                                                   {
+                                                       for_each_further_ghost_table_key(field,
+                                                                                        level,
+                                                                                        dir,
+                                                                                        [&](const auto& key)
+                                                                                        {
+                                                                                            recording.add(key, 1);
+                                                                                        });
+                                                   }
+                                               });
+                                       });
+        }
     }
 }
