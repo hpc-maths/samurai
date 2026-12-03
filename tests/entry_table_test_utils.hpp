@@ -73,11 +73,12 @@ namespace samurai::test
         return rows;
     }
 
-    // A field adapted around a ball, so that every level has ghosts.
+    // A field adapted around a ball, so that every level has ghosts. A finest level of 0 is the
+    // default one, 7 in 1D and 2D and 5 in 3D.
     template <std::size_t dim, class Func>
-    void with_adapted_field(bool periodic, Func&& f, std::size_t radius = 1)
+    void with_adapted_field(bool periodic, Func&& f, std::size_t radius = 1, std::size_t finest_level = 0)
     {
-        const std::size_t max_level = dim == 3 ? 5 : 7;
+        const std::size_t max_level = finest_level != 0 ? finest_level : (dim == 3 ? 5 : 7);
         auto config                 = mesh_config<dim>()
                           .min_level(2)
                           .max_level(max_level)
