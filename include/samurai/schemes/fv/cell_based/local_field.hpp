@@ -11,7 +11,7 @@ namespace samurai
     };
 
     /**
-     * Implementation when number of components of field = 1
+     * Implementation for a scalar field.
      */
     template <class field_t>
     class LocalField<field_t, std::enable_if_t<scalar_field<field_t>>>
@@ -40,7 +40,7 @@ namespace samurai
     };
 
     /**
-     * Implementation when number of components of field > 1
+     * Implementation for a vector field, including one with a single component.
      */
     template <class field_t>
     class LocalField<field_t, std::enable_if_t<vector_field<field_t>>>

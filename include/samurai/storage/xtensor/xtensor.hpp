@@ -97,7 +97,6 @@ namespace samurai
     template <xtensor_container_like Container>
     auto view(Container& container, const range_t<long long>& range)
     {
-        using traits = detail::xtensor_container_traits<std::remove_const_t<Container>>;
         return xt::view(container.data(), xt::range(range.start, range.end, range.step));
     }
 
@@ -120,7 +119,6 @@ namespace samurai
     template <xtensor_container_like Container>
     auto view(Container& container, std::size_t index)
     {
-        using traits = detail::xtensor_container_traits<std::remove_const_t<Container>>;
         return xt::view(container.data(), index);
     }
 
