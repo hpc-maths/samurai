@@ -121,7 +121,7 @@ Each then records and reads its own tables and never reads the tables of another
 The tables are a cache of the cells of the mesh, and they leave with the cells they were recorded from.
 A mesh is built with new cells and an empty store: `finalize_mesh`, where every constructor builds the cells, empties it first.
 Adaptation and load balancing build a new mesh and swap it with the old one, so the old tables leave with the old cells.
-An update of the neighbour meshes (`update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`) does not change the cells of the mesh, but the exchange plan of a level (see below) reads the cells of the neighbours: it drops the tables of the mesh and those of each neighbour copy it receives in place.
+An update of the neighbour meshes (`update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`) does not change the cells of the mesh and keeps its tables; it drops the tables of each neighbour copy it receives in place.
 
 | Operation on the mesh | Effect on the tables |
 | --- | --- |
@@ -129,19 +129,13 @@ An update of the neighbour meshes (`update_mesh_neighbour`, `update_neighbour_su
 | copy assignment | the tables of the target are dropped, none are copied |
 | move, `swap` | the tables follow the cells |
 | change through a non-const accessor (`mesh.cfg()`, `mesh[mesh_id_t::cells]`, ...) | none: call `mesh.clear_entry_tables()` after it |
-| neighbour mesh received again by an MPI update | the tables of that copy and those of the mesh are dropped |
+| neighbour mesh received again by an MPI update | the tables of that copy are dropped |
 
 A copy never shares tables: they are a cache, and the copy records its own on first use.
 The store defines its copy operations for that reason, since `std::shared_mutex` is not copyable.
 
 `entry_tables_enabled()` reads an `std::atomic<bool>`, set once from the environment variable `SAMURAI_ENTRY_TABLES` (`0` disables the tables) and changed by `set_entry_tables_enabled(bool)`.
 When it is `false`, every call takes the path without tables; the tables already recorded stay in their mesh.
-
-### The exchange plan of a level
-
-With MPI, when the exchanges are restricted to the neighbourhood (no periodic direction, no PETSc, no load balancing requested), the mesh keeps in its store, for each level, the rows of cells that a rank receives and sends on the interface and in the outer corners, for each neighbour near it (`detail::subdomain_exchange_plan`).
-The ghost update and the tag exchange read it to exchange plain values, one message per neighbour.
-`store.contains(key)` tells whether a table is recorded: the plan is recorded at the start of the update, at a point every rank reaches, because recording is followed by an agreement of the ranks on the number of cells exchanged, which is an MPI call that a `produce` must not make.
 
 ### Threads
 
