@@ -24,9 +24,9 @@ namespace samurai::detail
     //////////////////////////////////////////////////////////////////////
 
     // The ghosts at `level` filled with the mean of their children at
-    // level + 1: s[0] is the ghost, then its children two by two, the cells
-    // 2x and 2x + 1 of each row of children, the rows in the order of
-    // static_nested_loop as projection_op_ reads them.
+    // level + 1: s[0] is the ghost, then its children, x changing fastest, so
+    // that the children 2x and 2x + 1 of each row follow each other, the rows
+    // in the order of static_nested_loop as projection_op_ reads them.
     template <std::size_t dim>
     auto field_projection_table()
     {
@@ -36,18 +36,14 @@ namespace samurai::detail
         stencil.level_shift[0] = 0;
         stencil.offsets.fill(0);
         std::size_t k = 1;
-        static_nested_loop<dim - 1, 0, 2>(
-            [&](const auto& above)
+        static_nested_loop<dim, 0, 2>(
+            [&](const auto& child)
             {
-                for (int x = 0; x < 2; ++x)
+                for (std::size_t d = 0; d < dim; ++d)
                 {
-                    stencil.offsets(k, 0) = x;
-                    for (std::size_t d = 1; d < dim; ++d)
-                    {
-                        stencil.offsets(k, d) = above[d - 1];
-                    }
-                    ++k;
+                    stencil.offsets(k, d) = child[d];
                 }
+                ++k;
             });
         return stencil_table(
             [](const auto& mesh, std::size_t level)
