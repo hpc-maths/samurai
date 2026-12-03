@@ -300,6 +300,49 @@ namespace samurai
         static_assert(!scalar_field<double> && !vector_field<double>);
     }
 
+    namespace field_layout_cases
+    {
+        struct Kind
+        {
+        };
+
+        struct InvalidKind
+        {
+            static constexpr Kind is_scalar{};
+        };
+
+        struct IntKind
+        {
+            static constexpr int is_scalar = 1;
+        };
+
+        struct RuntimeKind
+        {
+            static bool is_scalar; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+        };
+
+        struct ScalarLike
+        {
+            static constexpr bool is_scalar = true;
+        };
+
+        struct VectorLike
+        {
+            static constexpr bool is_scalar = false;
+        };
+    }
+
+    TEST(field, field_layout_concepts_need_a_constant_bool)
+    {
+        using namespace field_layout_cases;
+
+        static_assert(!scalar_field<InvalidKind> && !vector_field<InvalidKind>);
+        static_assert(!scalar_field<IntKind> && !vector_field<IntKind>);
+        static_assert(!scalar_field<RuntimeKind> && !vector_field<RuntimeKind>);
+        static_assert(scalar_field<ScalarLike> && !vector_field<ScalarLike>);
+        static_assert(vector_field<const VectorLike&> && !scalar_field<VectorLike&&>);
+    }
+
     // A VectorField has the same layout whatever its number of components, one included: an
     // interval view has shape (cells, components), and a component is read like a scalar field.
     template <class T>
@@ -329,10 +372,10 @@ namespace samurai
         EXPECT_EQ(all.shape()[0], n_cells);
         EXPECT_EQ(all.shape()[1], n_comp);
 
-        auto first = v(0, n_comp, level, i);
-        ASSERT_EQ(first.dimension(), 2);
-        EXPECT_EQ(first.shape()[0], n_cells);
-        EXPECT_EQ(first.shape()[1], n_comp);
+        auto component_range = v(0, n_comp, level, i);
+        ASSERT_EQ(component_range.dimension(), 2);
+        EXPECT_EQ(component_range.shape()[0], n_cells);
+        EXPECT_EQ(component_range.shape()[1], n_comp);
 
         for (std::size_t c = 0; c < n_comp; ++c)
         {
