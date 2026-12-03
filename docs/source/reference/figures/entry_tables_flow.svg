@@ -62,7 +62,7 @@
 <text x="340" y="296" font-size="11" text-anchor="middle" class="sm-fig-code">mesh, set, f)</text>
 <text x="340" y="320" font-size="11" text-anchor="middle" class="sm-fig-code">emit(row)</text>
 <line x1="268" y1="336" x2="412" y2="336" class="dash"/>
-<text x="340" y="356" font-size="11" text-anchor="middle" class="sm-fig-label muted">children family only:</text>
+<text x="340" y="356" font-size="11" text-anchor="middle" class="sm-fig-label muted">families with a pool:</text>
 <text x="340" y="374" font-size="11" text-anchor="middle" class="sm-fig-code">emit.new_range()</text>
 <text x="340" y="390" font-size="11" text-anchor="middle" class="sm-fig-code">emit.add(range, index)</text>
 <path d="M480,88 H585 V118" class="ln" marker-end="url(#a)"/>

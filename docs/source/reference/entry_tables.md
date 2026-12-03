@@ -50,7 +50,7 @@ For a table, `produce` decodes the parameters, builds the set with the set funct
 ```{diagram}
 :svg: figures/entry_tables_flow.svg
 
-The two paths of a call. With tables (blue), the first call records the table through `produce` and an `EntryRecorder`, the next ones loop over its entries. Without tables (green), `produce` hands each entry to the kernel through an `EntryForwarder`. Both paths run the same `produce` (red), whose `record` is the one of the family: only the children family opens pool ranges.
+The two paths of a call. With tables (blue), the first call records the table through `produce` and an `EntryRecorder`, the next ones loop over its entries. Without tables (green), `produce` hands each entry to the kernel through an `EntryForwarder`. Both paths run the same `produce` (red), whose `record` is the one of the family: the children family opens a pool range per cell, the stencil family one for the runs of its stencil and one per row.
 ```
 
 The kernel is the same in both paths: only where the entries come from changes.
