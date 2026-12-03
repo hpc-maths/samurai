@@ -292,7 +292,7 @@ namespace samurai
             // Sized by the stencil, made once: a row only uses the first runs.count of them.
             std::array<std::optional<RowLookup<lca_t>>, N> lookups;
             std::array<RowLookup<lca_t>*, N> rows;
-            std::array<std::size_t, N> starts;
+            std::array<std::size_t, N> starts{};
 
             for_each_table_interval(
                 mesh,
@@ -401,7 +401,7 @@ namespace samurai
                     };
                     for (std::ptrdiff_t x = i.start; x < i.end; ++x)
                     {
-                        std::array<std::size_t, N> at;
+                        std::array<std::size_t, N> at{};
                         std::size_t missing = runs.count;
                         for (std::size_t g = 0; g < runs.count && missing == runs.count; ++g)
                         {
