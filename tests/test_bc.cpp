@@ -1,3 +1,6 @@
+#include <type_traits>
+#include <utility>
+
 #include <gtest/gtest.h>
 
 #include <samurai/bc.hpp>
@@ -109,5 +112,35 @@ namespace samurai
             EXPECT_EQ(region.first[i], ref_region.first[i]);
             EXPECT_EQ(region.second[i], ref_region.second[i]);
         }
+    }
+
+    // A B.C. keeps the parts of its region projected at the levels in a cache: it stays copyable and movable, and a
+    // copy or a move gives the same parts.
+    TEST(bc, copyable_and_movable_with_its_region_parts)
+    {
+        static constexpr std::size_t dim = 2;
+        using config                     = UniformConfig<dim>;
+        using mesh_t                     = UniformMesh<config>;
+        using field_t                    = ScalarField<mesh_t, double>;
+        using bc_t                       = DirichletImpl<1, field_t>;
+        static_assert(std::is_nothrow_move_constructible_v<bc_t>);
+        static_assert(std::is_copy_constructible_v<bc_t>);
+
+        auto mesh = mesh_t(
+            {
+                {0, 0},
+                {1, 1}
+        },
+            4);
+        auto u = make_scalar_field<double>("u", mesh);
+        make_bc<Dirichlet<1>>(u, 1.);
+        const auto& bc = dynamic_cast<const bc_t&>(*u.get_bc()[0]);
+
+        const auto expected = bc.region_on(0, 3);
+        const bc_t copied(bc);
+        EXPECT_EQ(copied.region_on(0, 3), expected);
+        bc_t source(bc);
+        const bc_t moved(std::move(source));
+        EXPECT_EQ(moved.region_on(0, 3), expected);
     }
 }

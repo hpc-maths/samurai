@@ -5,7 +5,9 @@
 
 #include <concepts>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -551,6 +553,75 @@ namespace samurai
     ///////////////////
     // Bc definition //
     ///////////////////
+
+    namespace detail
+    {
+        // The parts of the region of a B.C. projected at the levels, by (part, level), computed when first asked for. A
+        // cache: a copy or a move of a B.C. starts with an empty one, so that the B.C. stays copyable and movable, and the
+        // parts may be asked for by several threads.
+        template <class LCA>
+        class RegionParts
+        {
+          public:
+
+            RegionParts() = default;
+
+            RegionParts(const RegionParts&) noexcept
+            {
+            }
+
+            RegionParts(RegionParts&&) noexcept
+            {
+            }
+
+            RegionParts& operator=(const RegionParts& other) noexcept
+            {
+                if (this != &other)
+                {
+                    clear();
+                }
+                return *this;
+            }
+
+            RegionParts& operator=(RegionParts&& other) noexcept
+            {
+                if (this != &other)
+                {
+                    clear();
+                }
+                return *this;
+            }
+
+            ~RegionParts() = default;
+
+            void clear() noexcept
+            {
+                const std::scoped_lock lock(m_mutex);
+                m_parts.clear();
+            }
+
+            // The part `d` at `level`, made by make() the first time. The reference stays valid until clear(): a std::map
+            // does not move its nodes.
+            template <class Make>
+            const LCA& get(std::size_t d, std::size_t level, Make&& make) const
+            {
+                const std::scoped_lock lock(m_mutex);
+                const auto key = std::make_pair(d, level);
+                auto it        = m_parts.find(key);
+                if (it == m_parts.end())
+                {
+                    it = m_parts.emplace(key, make()).first;
+                }
+                return it->second;
+            }
+
+          private:
+
+            mutable std::mutex m_mutex;
+            mutable std::map<std::pair<std::size_t, std::size_t>, LCA> m_parts;
+        };
+    }
+
     template <class Field>
     class Bc
     {
@@ -629,6 +700,13 @@ namespace samurai
 
         const region_t& get_region() const;
 
+        /**
+         * The part `d` of the region (the one of the direction d of the region), projected at `level`. The projection costs
+         * the size of the region at the level of the domain, however few cells the mesh has at `level`, and the region does not
+         * depend on the mesh: it is kept, until the region changes.
+         */
+        const lca_t& region_on(std::size_t d, std::size_t level) const;
+
         value_t constant_value();
         value_t value(const direction_t& d, const cell_t& cell_in, const coords_t& coords) const;
         BCVType get_value_type() const;
@@ -638,6 +716,7 @@ namespace samurai
         bcvalue_impl p_bcvalue;
         const lca_t& m_domain; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
         region_t m_region;
+        detail::RegionParts<lca_t> m_region_parts;
     };
 
     ///////////////////
@@ -686,6 +765,7 @@ namespace samurai
         {
             m_region = make_bc_region<dim, interval_t>(region).get_region(m_domain);
         }
+        m_region_parts.clear();
         return this;
     }
 
@@ -694,6 +774,7 @@ namespace samurai
     SAMURAI_INLINE auto Bc<Field>::on(const Regions&... regions)
     {
         m_region = make_bc_region<dim, interval_t>(regions...).get_region(m_domain);
+        m_region_parts.clear();
         return this;
     }
 
@@ -701,6 +782,17 @@ namespace samurai
     SAMURAI_INLINE auto Bc<Field>::get_region() const -> const region_t&
     {
         return m_region;
+    }
+
+    template <class Field>
+    SAMURAI_INLINE auto Bc<Field>::region_on(std::size_t d, std::size_t level) const -> const lca_t&
+    {
+        return m_region_parts.get(d,
+                                  level,
+                                  [&]
+                                  {
+                                      return lca_t(self(m_region.second[d]).on(level));
+                                  });
     }
 
     template <class Field>

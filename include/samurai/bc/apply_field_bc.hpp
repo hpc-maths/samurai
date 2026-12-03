@@ -92,7 +92,6 @@ namespace samurai
 
         auto& region            = bc.get_region();
         auto& region_directions = region.first;
-        auto& region_lca        = region.second;
         auto stencil_0          = bc.get_stencil(std::integral_constant<std::size_t, stencil_size>());
 
         for (std::size_t d = 0; d < region_directions.size(); ++d)
@@ -121,7 +120,7 @@ namespace samurai
                     auto stencil_analyzer = make_stencil_analyzer(stencil);
 
                     // Inner cells in the boundary region
-                    auto bdry_cells = intersection(mesh[mesh_id_t::cells][level], region_lca[d]).on(level);
+                    auto bdry_cells = intersection(mesh[mesh_id_t::cells][level], bc.region_on(d, level)).on(level);
                     if (level >= mesh.min_level()) // otherwise there is no cells
                     {
                         apply_bc_on_subset(bc, field, bdry_cells, stencil_analyzer, direction);
