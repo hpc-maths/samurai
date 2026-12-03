@@ -22,7 +22,7 @@ namespace samurai::detail
 {
     template <std::size_t S, std::size_t dim>
     template <class Mesh>
-    void FluxRowsKey<S, dim>::record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows, const GeneralPart& part) const
+    void FluxRowsKey<S, dim>::record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows) const
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
         using value_t   = typename Mesh::interval_t::value_t;
@@ -136,12 +136,12 @@ namespace samurai::detail
 
         const auto levels = flux_levels(mesh);
 
-        // Interfaces between cells of the same level of `level`, of one scope
-        auto same_level = [&](std::size_t level, auto scope)
+        // Interfaces between cells of the same level of `level`
+        auto same_level = [&](std::size_t level)
         {
             const double h = mesh.cell_length(level);
             const double f = flux_h_factor<dim>(h, h);
-            for_each_interior_interface__same_level<Run::Sequential, Get::Intervals, true, decltype(scope)::value>(
+            for_each_interior_interface__same_level<Run::Sequential, Get::Intervals, true>(
                 mesh,
                 level,
                 direction,
@@ -153,7 +153,7 @@ namespace samurai::detail
         };
 
         // Level jumps (level -- level+1), the flux being computed at level+1
-        auto jumps = [&](std::size_t level, bool fine_after, auto scope)
+        auto jumps = [&](std::size_t level, bool fine_after)
         {
             const double h_l    = mesh.cell_length(level);
             const double h_lp1  = mesh.cell_length(level + 1);
@@ -163,7 +163,7 @@ namespace samurai::detail
                 //         |__|   l+1
                 //    |____|      l
                 //    --------->
-                for_each_interior_interface__level_jump_direction<Run::Sequential, Get::Intervals, true, decltype(scope)::value>(
+                for_each_interior_interface__level_jump_direction<Run::Sequential, Get::Intervals, true>(
                     mesh,
                     level,
                     direction,
@@ -178,7 +178,7 @@ namespace samurai::detail
                 //    |__|        l+1
                 //       |____|   l
                 //    --------->
-                for_each_interior_interface__level_jump_opposite_direction<Run::Sequential, Get::Intervals, true, decltype(scope)::value>(
+                for_each_interior_interface__level_jump_opposite_direction<Run::Sequential, Get::Intervals, true>(
                     mesh,
                     level,
                     direction,
@@ -190,28 +190,14 @@ namespace samurai::detail
             }
         };
 
-        constexpr auto all_interfaces = std::integral_constant<InterfaceScope, InterfaceScope::all>{};
-        constexpr auto neighbours     = std::integral_constant<InterfaceScope, InterfaceScope::neighbours>{};
-
-        if (part.kind == GeneralPart::Kind::same_level_neighbours)
-        {
-            same_level(part.level, neighbours);
-            return;
-        }
-        if (part.kind == GeneralPart::Kind::jump_neighbours)
-        {
-            jumps(part.level, part.fine_after, neighbours);
-            return;
-        }
-
         for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)
         {
-            same_level(level, all_interfaces);
+            same_level(level);
         }
         for (std::size_t level = levels.min_level; level < levels.jump_max_level; ++level)
         {
-            jumps(level, true, all_interfaces);
-            jumps(level, false, all_interfaces);
+            jumps(level, true);
+            jumps(level, false);
         }
 
         // Boundary of the domain. A boundary interface has one cell, on `side` of the interface (0 for the interfaces in the
