@@ -15,7 +15,6 @@
 
 #include <stdexcept>
 
-#include "arguments.hpp"
 #include "cell_array.hpp"
 #include "cell_list.hpp"
 #include "domain_builder.hpp"
@@ -205,9 +204,8 @@ namespace samurai
 
         // The neighbours this mesh exchanges with, and what it sends them (see NeighbourhoodScope):
         // restricted to what lies near them, within neighbourhood_margin(), except with a periodic
-        // direction (the boxes ignore periodicity), with PETSc (it reads the storage indices of the
-        // cells of the neighbours) or when load balancing is requested, where it is full. The same on
-        // every rank.
+        // direction (the boxes ignore periodicity) or with PETSc (it reads the storage indices of the
+        // cells of the neighbours), where it is full. The same on every rank.
         NeighbourhoodScope<dim> neighbourhood_scope() const;
 
         // What this rank holds of the meshes of its neighbours: halo after the construction of a mesh
@@ -968,7 +966,7 @@ namespace samurai
     SAMURAI_INLINE bool Mesh_base<D, Config>::restricts_exchanges() const
     {
 #if defined(SAMURAI_WITH_MPI) && !defined(SAMURAI_WITH_PETSC)
-        return !is_periodic() && args::load_balancing_at == 0;
+        return !is_periodic();
 #else
         return false;
 #endif

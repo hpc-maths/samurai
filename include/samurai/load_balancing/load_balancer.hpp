@@ -38,6 +38,11 @@ namespace samurai::load_balancing
      * collected statistics. A strategy never communicates field data and never
      * modifies the mesh.
      *
+     * A strategy that reads the cells of the meshes of the MPI neighbours
+     * declares `static constexpr bool reads_neighbour_meshes = true;`: the
+     * driver then makes each rank hold their full meshes before it partitions,
+     * as a rank holds only their cells near its subdomain otherwise.
+     *
      * A strategy that can fail to shed the load it computed may also provide
      * `double last_unmet_flux() const`: `LoadBalancer::load_balance_with_stats()`
      * copies it into `LoadBalanceStats::unmet_flux`.
@@ -108,7 +113,9 @@ namespace samurai::load_balancing
      *    `for_each_interval` order; receive one message from each announced
      *    source.
      * 4. Build the new mesh from the kept and received cells. Its constructor
-     *    finds the MPI neighbourhood again.
+     *    finds the MPI neighbourhood again, with the boxes of the new
+     *    subdomains, the cells of the neighbours near each rank and the plan
+     *    of the ghost exchanges.
      * 5. For each field, copy the values of the kept cells (the intersection of
      *    the old and new cells, level by level), insert the received values in
      *    the order of the sender, then swap the data arrays into the caller's
@@ -286,6 +293,10 @@ namespace samurai::load_balancing
                 return;
             }
 
+            if constexpr (detail::reads_neighbour_meshes<Strategy>())
+            {
+                field.mesh().ensure_full_neighbour_meshes();
+            }
             times::timers.start("partition");
             auto flags = m_strategy.partition(field.mesh(), weight);
             times::timers.stop("partition");
