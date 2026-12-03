@@ -25,7 +25,7 @@
 //
 // This header holds the row format, the key of a table and the entry point that gives the rows of a mesh
 // (with_flux_rows). A table is recorded from the set expressions of interface.hpp, in any dimension and with
-// MPI neighbours (FluxRowsKey::record_general, flux_rows_general.hpp, which this header includes at its end).
+// MPI neighbours (FluxRowsKey::record, flux_rows_recorder.hpp, which this header includes at its end).
 namespace samurai::detail
 {
     // Index of a cell that is not there: the side of a boundary interface without a cell.
@@ -104,7 +104,7 @@ namespace samurai::detail
         void produce(const Mesh& mesh, Emit& emit) const
         {
             std::vector<entry_type> flux_rows;
-            record_general(mesh, flux_rows);
+            record(mesh, flux_rows);
             for (const auto& flux_row : flux_rows)
             {
                 emit(flux_row);
@@ -113,7 +113,7 @@ namespace samurai::detail
 
         // Fills `flux_rows` from the set expressions of the interface iterators.
         template <class Mesh>
-        void record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows) const;
+        void record(const Mesh& mesh, std::vector<entry_type>& flux_rows) const;
     };
 
     template <std::size_t S, std::size_t dim>
@@ -156,4 +156,4 @@ namespace samurai::detail
     }
 }
 
-#include "flux_rows_general.hpp"
+#include "flux_rows_recorder.hpp"
