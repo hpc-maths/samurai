@@ -49,8 +49,10 @@ namespace samurai
         {
             assert(input_field.ghosts_updated());
 
-            // Interior interfaces
-            scheme().template for_each_interior_interface_with<Run::Parallel, enable_finer_level_flux>( // We need the 'template' keyword...
+            // Interior interfaces. One thread: a cell receives the contributions of several interfaces, and the sums of
+            // the threads would be made in an order that changes from one run to the next, so would the round-off.
+            // We need the 'template' keyword...
+            scheme().template for_each_interior_interface_with<Run::Sequential, enable_finer_level_flux>(
                 d,
                 input_field,
                 flux_function,
@@ -58,12 +60,7 @@ namespace samurai
                 {
                     for (size_type field_i = 0; field_i < output_n_comp; ++field_i)
                     {
-                    // clang-format off
-                        #ifdef SAMURAI_WITH_OPENMP
-                        #pragma omp atomic update
-                        #endif
                         field_value(output_field, cell, field_i) += this->scheme().flux_value_cmpnent(contrib, field_i);
-                        // clang-format on
                     }
                 });
 

@@ -31,6 +31,11 @@ namespace samurai::detail
         /// The number of entries from which the entries of a table are replayed by several threads
         /// (for_each_entry_parallel).
         std::size_t parallel_replay_min_entries = 256;
+        /// The number of stored cells from which the loop over the rows of a flux table is run by several threads
+        /// (flux_bands.hpp): opening a parallel region is worth it from a few thousands of interfaces.
+        std::size_t flux_parallel_min_cells = 8192;
+        /// The bands of cells of that loop per thread: more than one so that the threads that finish early take another.
+        std::size_t flux_bands_per_thread = 4;
     };
 
     inline ThreadTuning& thread_tuning() noexcept

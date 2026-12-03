@@ -23,6 +23,9 @@ namespace samurai
     {
       public:
 
+        static constexpr bool thread_safe      = thread_safe_flux_kernel<Kernel>;
+        static constexpr bool cellwise_prepare = cellwise_preparing_flux_kernel<Kernel>;
+
         ScaledFluxKernel(const Kernel& kernel, double scalar)
             : m_kernel(kernel)
             , m_scalar(scalar)
@@ -70,6 +73,8 @@ namespace samurai
     class SumFluxKernel
     {
       public:
+
+        static constexpr bool thread_safe = thread_safe_flux_kernel<First> && thread_safe_flux_kernel<Second>;
 
         SumFluxKernel(const First& first, const Second& second)
             : m_first(first)

@@ -15,6 +15,10 @@
 
 #include <gtest/gtest.h>
 
+#ifdef SAMURAI_WITH_OPENMP
+#include <omp.h>
+#endif
+
 #include <samurai/arguments.hpp>
 #include <samurai/bc.hpp>
 #include <samurai/field.hpp>
@@ -907,4 +911,173 @@ namespace samurai
                           EXPECT_NO_THROW(first + other);
                       });
     }
+
+#ifdef SAMURAI_WITH_OPENMP
+    namespace
+    {
+        // Lowers the number of cells from which the loop over a table uses the threads, for the time of a scope.
+        class LowThreshold
+        {
+          public:
+
+            LowThreshold()
+                : m_previous(detail::thread_tuning().flux_parallel_min_cells)
+            {
+                detail::thread_tuning().flux_parallel_min_cells = 0;
+            }
+
+            ~LowThreshold()
+            {
+                detail::thread_tuning().flux_parallel_min_cells = m_previous;
+            }
+
+            LowThreshold(const LowThreshold&)            = delete;
+            LowThreshold& operator=(const LowThreshold&) = delete;
+
+          private:
+
+            std::size_t m_previous;
+        };
+
+        // The test flux, declared thread safe: it has no state.
+        template <std::size_t S, std::size_t n_comp>
+        struct ThreadSafeKernel : TestKernel<S, n_comp>
+        {
+            static constexpr bool thread_safe = true;
+        };
+
+        // A thread safe kernel that prepares its values cell by cell (the square plus one).
+        struct SquaredKernel : ThreadSafeKernel<2, 2>
+        {
+            static constexpr bool cellwise_prepare = true;
+
+            void prepare(std::size_t, const double* input, std::size_t cells, double* buffer) const
+            {
+                for (std::size_t k = 0; k < cells * 2; ++k)
+                {
+                    buffer[k] = input[k] * input[k] + 1.;
+                }
+            }
+        };
+
+        // A thread safe kernel whose prepare() needs all the cells: it subtracts the mean of the input. Called on a part
+        // of the cells, it would give other values.
+        struct MeanShiftKernel : ThreadSafeKernel<2, 2>
+        {
+            void prepare(std::size_t, const double* input, std::size_t cells, double* buffer) const
+            {
+                double mean = 0.;
+                for (std::size_t k = 0; k < cells * 2; ++k)
+                {
+                    mean += input[k];
+                }
+                mean /= static_cast<double>(cells * 2);
+                for (std::size_t k = 0; k < cells * 2; ++k)
+                {
+                    buffer[k] = input[k] - mean;
+                }
+            }
+        };
+
+        // A kernel with a state and without thread_safe: it counts its calls, without atomics, and notes whether one was
+        // made inside a parallel region.
+        struct CountingKernel : TestKernel<2, 2>
+        {
+            std::size_t* calls;
+            bool* in_parallel;
+
+            void operator()(std::size_t d, const std::array<const double*, 2>& values, double h, double* flux) const
+            {
+                ++*calls;
+                *in_parallel = *in_parallel || omp_in_parallel() != 0;
+                TestKernel<2, 2>::operator()(d, values, h, flux);
+            }
+        };
+    }
+
+    // The loop over the tables run by several threads (flux_bands.hpp) gives the bits of the sequential loop, with a
+    // thread safe kernel, scaled, summed or erased, one that prepares its values cell by cell, and one whose prepare()
+    // needs all the cells.
+    TEST(flux_kernel_scheme, same_bits_for_any_number_of_threads)
+    {
+        const LowThreshold low;
+        const int previous_threads = omp_get_max_threads();
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_field<Field>(mesh, 0.15);
+
+                          auto safe = []
+                          {
+                              return make_flux_based_scheme<cfg>(ThreadSafeKernel<2, 2>{});
+                          };
+                          auto plain    = safe();
+                          auto scaled   = 2.5 * safe();
+                          auto summed   = safe() + 0.5 * safe();
+                          auto erased   = erase_flux_kernel(safe());
+                          auto prepared = make_flux_based_scheme<cfg>(SquaredKernel{});
+                          auto shifted  = make_flux_based_scheme<cfg>(MeanShiftKernel{});
+
+                          omp_set_num_threads(1);
+                          const auto expected_plain    = evaluate(plain, input);
+                          const auto expected_scaled   = evaluate(scaled, input);
+                          const auto expected_summed   = evaluate(summed, input);
+                          const auto expected_erased   = evaluate(erased, input);
+                          const auto expected_prepared = evaluate(prepared, input);
+                          const auto expected_shifted  = evaluate(shifted, input);
+                          for (int threads : {2, 3, 8})
+                          {
+                              omp_set_num_threads(threads);
+                              EXPECT_EQ(evaluate(plain, input), expected_plain) << threads << " threads";
+                              EXPECT_EQ(evaluate(scaled, input), expected_scaled) << threads << " threads";
+                              EXPECT_EQ(evaluate(summed, input), expected_summed) << threads << " threads";
+                              EXPECT_EQ(evaluate(erased, input), expected_erased) << threads << " threads";
+                              EXPECT_EQ(evaluate(prepared, input), expected_prepared) << threads << " threads";
+                              EXPECT_EQ(evaluate(shifted, input), expected_shifted) << threads << " threads";
+                          }
+                      });
+        omp_set_num_threads(previous_threads);
+    }
+
+    // A kernel that does not say it is thread safe is called by one thread, outside any parallel region, once per
+    // interface, whatever the number of threads.
+    TEST(flux_kernel_scheme, kernel_without_thread_safe_stays_sequential)
+    {
+        static_assert(!thread_safe_flux_kernel<CountingKernel>);
+        static_assert(thread_safe_flux_kernel<ThreadSafeKernel<2, 2>>);
+        static_assert(!thread_safe_flux_kernel<ScaledFluxKernel<CountingKernel, 2>>);
+        static_assert(!thread_safe_flux_kernel<SumFluxKernel<ThreadSafeKernel<2, 2>, CountingKernel, 2>>);
+        static_assert(thread_safe_flux_kernel<SumFluxKernel<ThreadSafeKernel<2, 2>, ThreadSafeKernel<2, 2>, 2>>);
+
+        const LowThreshold low;
+        const int previous_threads = omp_get_max_threads();
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_field<Field>(mesh, 0.15);
+
+                          std::size_t calls = 0;
+                          bool in_parallel  = false;
+                          CountingKernel kernel;
+                          kernel.calls       = &calls;
+                          kernel.in_parallel = &in_parallel;
+                          auto counting      = make_flux_based_scheme<cfg>(kernel);
+
+                          omp_set_num_threads(1);
+                          const auto expected       = evaluate(counting, input);
+                          const std::size_t n_calls = calls;
+                          EXPECT_GT(n_calls, 0U);
+                          omp_set_num_threads(8);
+                          calls = 0;
+                          EXPECT_EQ(evaluate(counting, input), expected);
+                          EXPECT_EQ(calls, n_calls);
+                          EXPECT_FALSE(in_parallel);
+                      });
+        omp_set_num_threads(previous_threads);
+    }
+#endif
 }
