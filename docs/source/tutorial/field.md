@@ -172,6 +172,20 @@ The following line, which assumes `x` and `y` are defined as in the loop above, 
 v(1, level, i, j) = xt::cos(x) * xt::sin(y);
 ```
 
+A vector field with a single component keeps this layout: `v(level, i, j)` has one column, not one value per cell, so it does not mix with a scalar field.
+Select the component explicitly to copy a scalar field `u` into a vector field `v1` with one component:
+
+```c++
+auto v1 = samurai::make_vector_field<double, 1>("v1", mesh);
+
+v1(0, level, i, j) = u(level, i, j); // v1(level, i, j) has shape (cells, 1)
+```
+
+```{warning}
+`v1(level, i, j) * u(level, i, j)` compiles: xtensor broadcasts the shapes (cells, 1) and (cells) into a (cells, cells) array.
+Write `v1(0, level, i, j) * u(level, i, j)` instead.
+```
+
 ## What we covered
 
 We have seen how {{ project }} numbers the cells of a mesh to store a field in one array, and how the `@` index of each interval gives the position of its cells.

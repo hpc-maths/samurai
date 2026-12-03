@@ -46,6 +46,8 @@ value_t f(const samurai::DirectionVector<dim>& direction, const cell_t& cell_in,
 - `cell_in` is the {cpp:class}`samurai::Cell` inside the domain that touches the boundary.
 - `coords` is an `xt::xtensor_fixed<double, xt::xshape<dim>>` holding the center of the boundary face of `cell_in` in `direction`.
 - The return value is the value type of the field for a scalar field, and a `samurai::Array<value_type, n_comp>` for a vector field.
+  A vector field with one component is no exception: the function returns a `samurai::Array<value_type, 1>`, not a `value_type`.
+  The type is `typename Field::local_data_type` in both cases.
 
 The function is evaluated each time the ghosts are filled, so it may capture variables such as the current time.
 
@@ -54,6 +56,17 @@ samurai::make_bc<samurai::Dirichlet<1>>(u,
                                         [](const auto&, const auto&, const auto& x)
                                         {
                                             return x[0] * x[0];
+                                        });
+```
+
+For a vector field, build the array of components:
+
+```c++
+auto v = samurai::make_vector_field<double, 1>("v", mesh);
+samurai::make_bc<samurai::Dirichlet<1>>(v,
+                                        [](const auto&, const auto&, const auto& x)
+                                        {
+                                            return samurai::Array<double, 1>{x[0] * x[0]};
                                         });
 ```
 
