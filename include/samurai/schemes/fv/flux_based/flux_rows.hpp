@@ -24,15 +24,8 @@
 // fixes the order in which the contributions reach a cell and thus the round-off.
 //
 // This header holds the row format, the key of a table and the entry point that gives the rows of a mesh
-// (with_flux_rows). Two ways to record a table, with the same rows, each in its own header, which this one
-// includes at its end:
-// - from the intervals of the mesh, in 2D (FluxRowsKey::record_direct, flux_rows_direct_2d.hpp);
-// - from the set expressions of interface.hpp, in any dimension (record_general, flux_rows_general.hpp).
-// The first one gives up, for the whole direction, when the stencil or the mesh is
-// not one it handles, and the second one records the direction.
-// With MPI, the first one reads the interfaces inside the subdomain, and the second one adds the
-// interfaces with each neighbour subdomain, right after those of the same level and kind, in the
-// order of the iterators of interface.hpp.
+// (with_flux_rows). A table is recorded from the set expressions of interface.hpp, in any dimension and with
+// MPI neighbours (FluxRowsKey::record_general, flux_rows_general.hpp, which this header includes at its end).
 namespace samurai::detail
 {
     // Index of a cell that is not there: the side of a boundary interface without a cell.
@@ -89,23 +82,6 @@ namespace samurai::detail
         return levels;
     }
 
-    // Which interfaces the set expressions record: all of them, or those of one level between this subdomain and its
-    // MPI neighbours (the interfaces between cells of a level, or the level jumps l | l+1 with the fine cells after
-    // the coarse ones or before). A rank that reads its own interfaces directly records these with the iterators.
-    struct GeneralPart
-    {
-        enum class Kind
-        {
-            everything,
-            same_level_neighbours,
-            jump_neighbours
-        };
-
-        Kind kind         = Kind::everything;
-        std::size_t level = 0;
-        bool fine_after   = true;
-    };
-
     /**
      * Key of the table of the flux rows of a direction: the table is a cache of the mesh, so the key
      * holds what the rows depend on besides the mesh. All its members are of one integer type.
@@ -117,7 +93,6 @@ namespace samurai::detail
 
         std::size_t d;                            // direction
         std::size_t include_boundary;             // 1 if the interfaces of the domain boundary are included
-        std::size_t general_only;                 // 1 to record from the set expressions even when the mesh could be read directly
         std::array<std::size_t, S * dim> stencil; // offsets of the stencil cells, row by row, as two's complement
 
         int offset(std::size_t s, std::size_t k) const
@@ -129,36 +104,24 @@ namespace samurai::detail
         void produce(const Mesh& mesh, Emit& emit) const
         {
             std::vector<entry_type> flux_rows;
-            if (general_only != 0 || !record_direct(mesh, flux_rows))
-            {
-                flux_rows.clear();
-                record_general(mesh, flux_rows);
-            }
+            record_general(mesh, flux_rows);
             for (const auto& flux_row : flux_rows)
             {
                 emit(flux_row);
             }
         }
 
-        // Fills `flux_rows` from the intervals of the mesh. Returns false, and `flux_rows` is then meaningless,
-        // when the table cannot be read from the intervals.
+        // Fills `flux_rows` from the set expressions of the interface iterators.
         template <class Mesh>
-        bool record_direct(const Mesh& mesh, std::vector<entry_type>& flux_rows) const;
-
-        // Fills `flux_rows` from the set expressions of the interface iterators: all of them, or only the part given
-        // (see GeneralPart).
-        template <class Mesh>
-        void record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows, const GeneralPart& part = {}) const;
+        void record_general(const Mesh& mesh, std::vector<entry_type>& flux_rows) const;
     };
 
     template <std::size_t S, std::size_t dim>
-    FluxRowsKey<S, dim>
-    make_flux_rows_key(std::size_t d, const StencilAnalyzer<S, dim>& stencil, bool include_boundary, bool general_only = false)
+    FluxRowsKey<S, dim> make_flux_rows_key(std::size_t d, const StencilAnalyzer<S, dim>& stencil, bool include_boundary)
     {
         FluxRowsKey<S, dim> key{};
         key.d                = d;
         key.include_boundary = include_boundary ? 1 : 0;
-        key.general_only     = general_only ? 1 : 0;
         for (std::size_t s = 0; s < S; ++s)
         {
             for (std::size_t k = 0; k < dim; ++k)
@@ -193,5 +156,4 @@ namespace samurai::detail
     }
 }
 
-#include "flux_rows_direct_2d.hpp"
 #include "flux_rows_general.hpp"

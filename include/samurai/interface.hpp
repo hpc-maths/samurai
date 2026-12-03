@@ -4,17 +4,6 @@
 
 namespace samurai
 {
-    /**
-     * Which interfaces the iterators of this file visit: those inside the subdomain (and through its periodic
-     * boundary), those with the MPI neighbours (all the neighbours, after the former), or both.
-     */
-    enum class InterfaceScope
-    {
-        all,
-        own,
-        neighbours
-    };
-
     template <Get get_type, class interface_iterator_t, class stencil_iterator_t, class Func>
     SAMURAI_INLINE void apply_on_interval(const typename interface_iterator_t::mesh_interval_t& mesh_interval,
                                           interface_iterator_t& interface_it,
@@ -116,7 +105,7 @@ namespace samurai
          * neighbours.
          * fine_after_coarse tells whether the fine cells come after the coarse cells in the direction (true) or before.
          */
-        template <bool include_periodic, bool fine_after_coarse, InterfaceScope scope = InterfaceScope::all, class Mesh, class Func>
+        template <bool include_periodic, bool fine_after_coarse, class Mesh, class Func>
         void for_each_level_jump_cells(const Mesh& mesh, std::size_t level, std::size_t d, Func&& apply_on_interface)
         {
             using mesh_id_t = typename Mesh::mesh_id_t;
@@ -140,37 +129,31 @@ namespace samurai
                 return std::make_pair(fine_shift, coarse_shift);
             };
 
-            if constexpr (scope != InterfaceScope::neighbours)
+            apply_on_interface(coarse_cells, fine_cells);
+            if constexpr (include_periodic)
             {
-                apply_on_interface(coarse_cells, fine_cells);
+                if (mesh.periodicity()[d])
+                {
+                    const auto [fine_shift, coarse_shift] = periodic_shifts();
+                    apply_on_interface(coarse_cells, translate(fine_cells, fine_shift));
+                    apply_on_interface(translate(coarse_cells, coarse_shift), fine_cells);
+                }
+            }
+#ifdef SAMURAI_WITH_MPI
+            for (const auto& neigh : mesh.mpi_neighbourhood())
+            {
+                const auto& neigh_coarse_cells = neigh.mesh[mesh_id_t::cells][level];
+                const auto& neigh_fine_cells   = neigh.mesh[mesh_id_t::cells][level + 1];
+
+                apply_on_interface(coarse_cells, neigh_fine_cells);
+                apply_on_interface(neigh_coarse_cells, fine_cells);
                 if constexpr (include_periodic)
                 {
                     if (mesh.periodicity()[d])
                     {
                         const auto [fine_shift, coarse_shift] = periodic_shifts();
-                        apply_on_interface(coarse_cells, translate(fine_cells, fine_shift));
-                        apply_on_interface(translate(coarse_cells, coarse_shift), fine_cells);
-                    }
-                }
-            }
-#ifdef SAMURAI_WITH_MPI
-            if constexpr (scope != InterfaceScope::own)
-            {
-                for (const auto& neigh : mesh.mpi_neighbourhood())
-                {
-                    const auto& neigh_coarse_cells = neigh.mesh[mesh_id_t::cells][level];
-                    const auto& neigh_fine_cells   = neigh.mesh[mesh_id_t::cells][level + 1];
-
-                    apply_on_interface(coarse_cells, neigh_fine_cells);
-                    apply_on_interface(neigh_coarse_cells, fine_cells);
-                    if constexpr (include_periodic)
-                    {
-                        if (mesh.periodicity()[d])
-                        {
-                            const auto [fine_shift, coarse_shift] = periodic_shifts();
-                            apply_on_interface(coarse_cells, translate(neigh_fine_cells, fine_shift));
-                            apply_on_interface(translate(neigh_coarse_cells, coarse_shift), fine_cells);
-                        }
+                        apply_on_interface(coarse_cells, translate(neigh_fine_cells, fine_shift));
+                        apply_on_interface(translate(neigh_coarse_cells, coarse_shift), fine_cells);
                     }
                 }
             }
@@ -182,13 +165,7 @@ namespace samurai
      * Iterates over the interfaces of same level only (no level jump).
      * Same parameters as the preceding function.
      */
-    template <Run run_type          = Run::Sequential,
-              Get get_type          = Get::Cells,
-              bool include_periodic = true,
-              InterfaceScope scope  = InterfaceScope::all,
-              class Mesh,
-              std::size_t comput_stencil_size,
-              class Func>
+    template <Run run_type = Run::Sequential, Get get_type = Get::Cells, bool include_periodic = true, class Mesh, std::size_t comput_stencil_size, class Func>
     void for_each_interior_interface__same_level(const Mesh& mesh,
                                                  std::size_t level,
                                                  const DirectionVector<Mesh::dim>& direction,
@@ -212,39 +189,32 @@ namespace samurai
                 });
         };
 
-        [[maybe_unused]] auto d = find_direction_index(direction);
-        if constexpr (scope != InterfaceScope::neighbours)
-        {
-            apply_on_interface(mesh[mesh_id_t::cells][level], translate(mesh[mesh_id_t::cells][level], -direction));
+        apply_on_interface(mesh[mesh_id_t::cells][level], translate(mesh[mesh_id_t::cells][level], -direction));
 
+        auto d = find_direction_index(direction);
+        if constexpr (include_periodic)
+        {
+            if (mesh.periodicity()[d])
+            {
+                auto shift = get_periodic_shift(mesh.domain(), level, d);
+                apply_on_interface(mesh[mesh_id_t::cells][level], translate(translate(mesh[mesh_id_t::cells][level], shift), -direction));
+                apply_on_interface(translate(mesh[mesh_id_t::cells][level], -shift), translate(mesh[mesh_id_t::cells][level], -direction));
+            }
+        }
+#ifdef SAMURAI_WITH_MPI
+        for (const auto& neigh : mesh.mpi_neighbourhood())
+        {
+            apply_on_interface(mesh[mesh_id_t::cells][level], translate(neigh.mesh[mesh_id_t::cells][level], -direction));
+            apply_on_interface(neigh.mesh[mesh_id_t::cells][level], translate(mesh[mesh_id_t::cells][level], -direction));
             if constexpr (include_periodic)
             {
                 if (mesh.periodicity()[d])
                 {
                     auto shift = get_periodic_shift(mesh.domain(), level, d);
-                    apply_on_interface(mesh[mesh_id_t::cells][level], translate(translate(mesh[mesh_id_t::cells][level], shift), -direction));
-                    apply_on_interface(translate(mesh[mesh_id_t::cells][level], -shift),
+                    apply_on_interface(mesh[mesh_id_t::cells][level],
+                                       translate(translate(neigh.mesh[mesh_id_t::cells][level], shift), -direction));
+                    apply_on_interface(translate(neigh.mesh[mesh_id_t::cells][level], -shift),
                                        translate(mesh[mesh_id_t::cells][level], -direction));
-                }
-            }
-        }
-#ifdef SAMURAI_WITH_MPI
-        if constexpr (scope != InterfaceScope::own)
-        {
-            for (const auto& neigh : mesh.mpi_neighbourhood())
-            {
-                apply_on_interface(mesh[mesh_id_t::cells][level], translate(neigh.mesh[mesh_id_t::cells][level], -direction));
-                apply_on_interface(neigh.mesh[mesh_id_t::cells][level], translate(mesh[mesh_id_t::cells][level], -direction));
-                if constexpr (include_periodic)
-                {
-                    if (mesh.periodicity()[d])
-                    {
-                        auto shift = get_periodic_shift(mesh.domain(), level, d);
-                        apply_on_interface(mesh[mesh_id_t::cells][level],
-                                           translate(translate(neigh.mesh[mesh_id_t::cells][level], shift), -direction));
-                        apply_on_interface(translate(neigh.mesh[mesh_id_t::cells][level], -shift),
-                                           translate(mesh[mesh_id_t::cells][level], -direction));
-                    }
                 }
             }
         }
@@ -267,13 +237,7 @@ namespace samurai
      * @param f              callback with the signature `void f(auto& interface_cells, auto& comput_cells)`,
      *                       where 'interface_cells' = [cell_{l}, cell_{l+1}].
      */
-    template <Run run_type          = Run::Sequential,
-              Get get_type          = Get::Cells,
-              bool include_periodic = true,
-              InterfaceScope scope  = InterfaceScope::all,
-              class Mesh,
-              std::size_t comput_stencil_size,
-              class Func>
+    template <Run run_type = Run::Sequential, Get get_type = Get::Cells, bool include_periodic = true, class Mesh, std::size_t comput_stencil_size, class Func>
     void for_each_interior_interface__level_jump_direction(const Mesh& mesh,
                                                            std::size_t level,
                                                            const DirectionVector<Mesh::dim>& direction,
@@ -324,10 +288,7 @@ namespace samurai
         };
 
         static constexpr bool fine_after_coarse = true;
-        detail::for_each_level_jump_cells<include_periodic, fine_after_coarse, scope>(mesh,
-                                                                                      level,
-                                                                                      find_direction_index(direction),
-                                                                                      apply_on_interface);
+        detail::for_each_level_jump_cells<include_periodic, fine_after_coarse>(mesh, level, find_direction_index(direction), apply_on_interface);
     }
 
     /**
@@ -346,13 +307,7 @@ namespace samurai
      * @param f              callback with the signature `void f(auto& interface_cells, auto& comput_cells)`,
      *                       where 'interface_cells' = [cell_{l+1}, cell_{l}].
      */
-    template <Run run_type          = Run::Sequential,
-              Get get_type          = Get::Cells,
-              bool include_periodic = true,
-              InterfaceScope scope  = InterfaceScope::all,
-              class Mesh,
-              std::size_t comput_stencil_size,
-              class Func>
+    template <Run run_type = Run::Sequential, Get get_type = Get::Cells, bool include_periodic = true, class Mesh, std::size_t comput_stencil_size, class Func>
     void for_each_interior_interface__level_jump_opposite_direction(const Mesh& mesh,
                                                                     std::size_t level,
                                                                     const DirectionVector<Mesh::dim>& direction,
@@ -408,10 +363,7 @@ namespace samurai
         };
 
         static constexpr bool fine_after_coarse = false;
-        detail::for_each_level_jump_cells<include_periodic, fine_after_coarse, scope>(mesh,
-                                                                                      level,
-                                                                                      find_direction_index(direction),
-                                                                                      apply_on_interface);
+        detail::for_each_level_jump_cells<include_periodic, fine_after_coarse>(mesh, level, find_direction_index(direction), apply_on_interface);
 
         // DirectionVector<Mesh::dim> opposite_direction    = -direction;
         // decltype(comput_stencil) opposite_comput_stencil = comput_stencil - direction;
