@@ -1039,12 +1039,13 @@ namespace samurai
             const auto theirs = NeighbourhoodScope<dim>::restricted(neighbour.boxes, neighbourhood_margin());
             for (std::size_t id = 0; id < mesh_t::size; ++id)
             {
-                auto& cells = neighbour.mesh.m_cells[id];
+                auto& copy_of_id = neighbour.mesh.m_cells[id];
                 for (std::size_t level = 0; level <= ca_type::max_size; ++level)
                 {
-                    cells[level] = theirs.shares_cells_with(m_subdomain_boxes, level)
-                                     ? theirs.cut_for(cells[level], m_subdomain_boxes, level)
-                                     : lca_type(level, cells[level].origin_point(), cells[level].scaling_factor());
+                    auto& copy_of_level = copy_of_id[level];
+                    copy_of_level       = theirs.shares_cells_with(m_subdomain_boxes, level)
+                                            ? theirs.cut_for(copy_of_level, m_subdomain_boxes, level)
+                                            : lca_type(level, copy_of_level.origin_point(), copy_of_level.scaling_factor());
                 }
             }
             neighbour.mesh.clear_entry_tables(); // the cells were changed in place
@@ -1619,10 +1620,10 @@ namespace samurai
                 std::vector<lca_type> parts;
                 for (std::size_t level = 0; level <= ca_type::max_size; ++level)
                 {
-                    const auto& cells = m_cells[id][level];
-                    if (!cells.empty() && scope.shares_cells_with(neighbour.boxes, level))
+                    const auto& level_cells = m_cells[id][level];
+                    if (!level_cells.empty() && scope.shares_cells_with(neighbour.boxes, level))
                     {
-                        auto part = scope.cut_for(cells, neighbour.boxes, level);
+                        auto part = scope.cut_for(level_cells, neighbour.boxes, level);
                         if (!part.empty())
                         {
                             levels.push_back(level);
