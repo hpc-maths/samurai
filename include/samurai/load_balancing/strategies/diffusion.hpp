@@ -225,9 +225,6 @@ namespace samurai::load_balancing
         {
         }
 
-        /// The layers ceded to a neighbour are built from the cells of its mesh.
-        static constexpr bool reads_neighbour_meshes = true;
-
         /// Returns `"diffusion"`.
         std::string name() const
         {
@@ -264,9 +261,10 @@ namespace samurai::load_balancing
             auto& neighbourhood = mesh.mpi_neighbourhood();
             const std::size_t n = neighbourhood.size();
 
-            // The layer construction reads every cell of the neighbours' meshes
-            // (LoadBalancer makes the rank hold them, see reads_neighbour_meshes).
-            detail::require_full_neighbour_meshes(mesh, "Diffusion::partition");
+            // The layer construction reads every cell of the neighbours' meshes.
+            // Collective over the neighbourhoods, free when LoadBalancer already
+            // received them.
+            mesh.ensure_full_neighbour_meshes();
 
             // -- phase 1: fluxes (neighbour-only diffusion) -------------------------
             // EVERY rank must reach the flux solver, even one with no MPI

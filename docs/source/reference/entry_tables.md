@@ -122,6 +122,8 @@ The tables are a cache of the cells of the mesh, and they leave with the cells t
 A mesh is built with new cells and an empty store: `finalize_mesh`, where every constructor builds the cells, empties it first.
 Adaptation and load balancing build a new mesh and swap it with the old one, so the old tables leave with the old cells.
 An update of the neighbour meshes (`update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`) does not change the cells of the mesh and keeps its tables; it drops the tables of each neighbour copy it receives in place.
+It refreshes copies of the same geometry, which is its contract: the tables that read the copies of the neighbours, as those of the periodic exchanges, stay valid, as does the plan of the exchanges between subdomains (`Mesh_base::exchange_plan()`).
+Other cells make a new mesh, whose construction drops every table and records the plan again.
 
 | Operation on the mesh | Effect on the tables |
 | --- | --- |
