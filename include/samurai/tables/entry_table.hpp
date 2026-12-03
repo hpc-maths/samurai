@@ -303,19 +303,6 @@ namespace samurai
                 m_tables.clear();
             }
 
-            // Whether the table of `key` is recorded. For a caller that must record
-            // a table at a point of the program that every process reaches, and
-            // not when a table is first read.
-            template <class Key>
-            bool contains(const Key& key) const
-            {
-                using tables_t   = std::unordered_map<Key, EntryTable<typename Key::entry_type>, KeyBytesHash, KeyBytesEqual>;
-                const void* type = &table_type_tag<Key>;
-                const std::shared_lock lock(m_mutex);
-                const auto slot = m_tables.find(type);
-                return slot != m_tables.end() && slot->second.has_value() && std::any_cast<const tables_t&>(slot->second).contains(key);
-            }
-
             // The table of `key`, recorded on `mesh` the first time. The
             // reference stays valid until clear().
             template <class Key, class Mesh>

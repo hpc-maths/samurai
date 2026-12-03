@@ -13,13 +13,12 @@
 // Implementation (namespace samurai::detail):
 //   update_ghost_mr_aggregated(...)        the algorithm below
 //   exchange_subdomains_merged(...)        one non-blocking, field-merged
-//                                          subdomain exchange per neighbour
-//   pack_subdomain_send / unpack_subdomain_recv   (de)serialise one field
+//                                          subdomain exchange per neighbour,
+//                                          from the plan of the mesh
 //
 // This header is included last by update.hpp: the algorithm calls
-// outer_subdomain_corner<...> (explicit template argument, so the template must
-// be visible at definition), update_ghost_periodic and update_outer_ghosts. It
-// pulls only those helper headers, so there is no mutual include with update.hpp.
+// update_ghost_periodic and update_outer_ghosts. It pulls only those helper
+// headers, so there is no mutual include with update.hpp.
 //
 // Algorithm. Per level (top-down then bottom-up), the subdomain ghosts of all
 // fields are exchanged in a single non-blocking round per neighbour: fields are
@@ -45,10 +44,10 @@
 #include "../numeric/projection.hpp"
 #include "../timers.hpp"
 
-#include "ghost_entries.hpp"      // field_projection_table, field_prediction_table
-#include "update_outer_ghost.hpp" // update_outer_ghosts
-#include "update_periodic.hpp"    // update_ghost_periodic
-#include "update_subdomain.hpp"   // outer_subdomain_corner
+#include "../mpi/exchange_plan.hpp" // exchange_on_plan
+#include "ghost_entries.hpp"        // field_projection_table, field_prediction_table
+#include "update_outer_ghost.hpp"   // update_outer_ghosts
+#include "update_periodic.hpp"      // update_ghost_periodic
 
 #ifdef SAMURAI_WITH_MPI
 #include <boost/mpi.hpp>
@@ -58,212 +57,61 @@ namespace mpi = boost::mpi;
 
 namespace samurai::detail
 {
-#ifdef SAMURAI_WITH_MPI
-    // Append, for a single field, the subdomain "send" data for one
-    // neighbour into `buf`: the inner-interface cells owned by this rank and
-    // then the outer-subdomain corners owned by this rank (the send side of
-    // the subdomain ghost exchange).
-    template <class Field>
-    void pack_subdomain_send(std::size_t level,
-                             Field& field,
-                             const typename Field::mesh_t::mpi_subdomain_t& neighbour,
-                             std::vector<typename Field::value_type>& buf)
-    {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-        auto& mesh      = field.mesh();
-
-        auto out_interface = intersection(mesh[mesh_id_t::reference][level],
-                                          neighbour.mesh[mesh_id_t::reference][level],
-                                          mesh.subdomain(level));
-        out_interface(
-            [&](const auto& i, const auto& index)
-            {
-                std::copy(field(level, i, index).begin(), field(level, i, index).end(), std::back_inserter(buf));
-            });
-
-        auto subdomain_corners = outer_subdomain_corner<true>(level, field, neighbour);
-        for_each_interval(subdomain_corners,
-                          [&](const auto, const auto& i, const auto& index)
-                          {
-                              std::copy(field(level, i, index).begin(), field(level, i, index).end(), std::back_inserter(buf));
-                          });
-    }
-
-    // Read back, for a single field, the subdomain "recv" data for one
-    // neighbour from the iterator `it` (advanced in place). The recv side of
-    // the subdomain ghost exchange; it uses the very same intersections as the
-    // send side, so the packing order matches by construction.
-    template <class Field, class It>
-    void unpack_subdomain_recv(std::size_t level, Field& field, const typename Field::mesh_t::mpi_subdomain_t& neighbour, It& it)
-    {
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
-        auto& mesh      = field.mesh();
-
-        auto in_interface = intersection(neighbour.mesh[mesh_id_t::reference][level],
-                                         mesh[mesh_id_t::reference][level],
-                                         neighbour.mesh.subdomain(level));
-        in_interface(
-            [&](const auto& i, const auto& index)
-            {
-                const auto n = static_cast<std::ptrdiff_t>(i.size() * Field::n_comp);
-                std::copy(it, it + n, field(level, i, index).begin());
-                it += n;
-            });
-
-        auto subdomain_corners = outer_subdomain_corner<false>(level, field, neighbour);
-        for_each_interval(subdomain_corners,
-                          [&](const auto, const auto& i, const auto& index)
-                          {
-                              const auto n = static_cast<std::ptrdiff_t>(i.size() * Field::n_comp);
-                              std::copy(it, it + n, field(level, i, index).begin());
-                              it += n;
-                          });
-    }
-#endif // SAMURAI_WITH_MPI
-
-#ifdef SAMURAI_WITH_MPI
-    // Whether the ghost values of the fields are exchanged from the plan of the mesh: when the exchanges
-    // are restricted to the neighbourhood (the plan reads the cells of the neighbours that are near), the
-    // mesh keeps tables, all the fields hold doubles and share the mesh the plan is recorded on.
+    // Field-merged subdomain ghost exchange of `level`, from the plan of the
+    // mesh: one message per neighbour carries the ghosts of the interface and
+    // of the outer corners of every field, in the order [field, other_fields...].
+    // The result is identical to exchanging each field on its own. The fields
+    // hold the cells of field.mesh(), so the storage indices of its plan.
     template <class Field, class... Fields>
-    bool exchanges_follow_plan(const Field& field, const Fields&... other_fields)
-    {
-        if constexpr (std::is_same_v<typename Field::value_type, double> && (std::is_same_v<typename Fields::value_type, double> && ...))
-        {
-            const auto& mesh = field.mesh();
-            return mesh.restricts_exchanges() && entry_tables_enabled() && ((&other_fields.mesh() == &mesh) && ...);
-        }
-        else
-        {
-            return false;
-        }
-    }
-#endif
-
-    // Field-merged, non-blocking subdomain ghost exchange for
-    // (level, field, other_fields...). One message per neighbour carries the
-    // subdomain ghosts of every field, in pack order [field, other_fields...].
-    // Result is identical to exchanging each field on its own.
-    template <class Field, class... Fields>
-    void exchange_subdomains_merged([[maybe_unused]] PlanBuffers<double>& plan_buffers,
+    void exchange_subdomains_merged([[maybe_unused]] PlanBuffers<typename Field::value_type>& buffers,
                                     [[maybe_unused]] std::size_t level,
                                     [[maybe_unused]] Field& field,
                                     [[maybe_unused]] Fields&... other_fields)
     {
 #ifdef SAMURAI_WITH_MPI
-        using value_t   = typename Field::value_type;
-        using mesh_id_t = typename Field::mesh_t::mesh_id_t;
+        using value_t = typename Field::value_type;
         static_assert((std::is_same_v<value_t, typename Fields::value_type> && ...),
                       "aggregated ghost update requires all fields to share the same value_type");
 
-        auto& mesh = field.mesh();
-        if (exchanges_follow_plan(field, other_fields...))
-        {
-            // The rows to exchange come from the plan of the level, recorded at the start of the update
-            constexpr std::size_t values = (Field::n_comp + ... + Fields::n_comp);
-            exchange_plan_rows<double>(
-                mesh,
-                level,
-                true,
-                plan_tag_fields,
-                values,
-                MPI_DOUBLE,
-                plan_buffers,
-                [&](const PlanRow* first, const PlanRow* last, double*& out)
+        constexpr std::size_t values = (Field::n_comp + ... + Fields::n_comp);
+        exchange_on_plan<value_t>(
+            field.mesh().exchange_plan(),
+            level,
+            ExchangedCells::interface_and_corners,
+            PlanMessage::field_values,
+            values,
+            buffers,
+            [&](std::span<const StorageRun> runs, value_t* out)
+            {
+                const auto pack = [&](const auto& f)
                 {
-                    const auto pack = [&](const auto& f)
+                    constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
+                    const auto* data             = f.data();
+                    for (const auto& run : runs)
                     {
-                        constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
-                        const auto* data             = f.data();
-                        for (const auto* row = first; row != last; ++row)
-                        {
-                            if (row->kind >= plan_sent_interface)
-                            {
-                                out = std::copy(data + row->at * n_comp, data + (row->at + row->len) * n_comp, out);
-                            }
-                        }
-                    };
-                    pack(field);
-                    (pack(other_fields), ...);
-                },
-                [&](const PlanRow* first, const PlanRow* last, const double*& in)
+                        out = std::copy(data + run.at * n_comp, data + (run.at + run.len) * n_comp, out);
+                    }
+                };
+                pack(field);
+                (pack(other_fields), ...);
+                return out;
+            },
+            [&](std::span<const StorageRun> runs, const value_t* in)
+            {
+                const auto unpack = [&](auto& f)
                 {
-                    const auto unpack = [&](auto& f)
+                    constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
+                    auto* data                   = f.data();
+                    for (const auto& run : runs)
                     {
-                        constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
-                        auto* data                   = f.data();
-                        for (const auto* row = first; row != last; ++row)
-                        {
-                            if (row->kind < plan_sent_interface)
-                            {
-                                std::copy(in, in + row->len * n_comp, data + row->at * n_comp);
-                                in += row->len * n_comp;
-                            }
-                        }
-                    };
-                    unpack(field);
-                    (unpack(other_fields), ...);
-                });
-            return;
-        }
-        mpi::communicator world;
-        const auto& neighbourhood = mesh.mpi_neighbourhood();
-        const std::size_t n       = neighbourhood.size();
-
-        // Symmetric guard: both ranks of a pair evaluate the identical
-        // predicate, so they agree on whether a message is exchanged (no
-        // deadlock, no mismatch). A rank holds a part of the mesh of a
-        // neighbour when the exchanges are restricted to the neighbourhood,
-        // so what it holds of it does not tell: the distance between the
-        // subdomains does.
-        const bool restricted = mesh.restricts_exchanges();
-        auto active           = [&](const auto& neighbour)
-        {
-            if (restricted)
-            {
-                return mesh.is_near(neighbour, level, mesh.neighbourhood_margin());
-            }
-            return !mesh[mesh_id_t::reference][level].empty() && !neighbour.mesh[mesh_id_t::reference][level].empty();
-        };
-
-        // Sized up front so element addresses stay stable for the whole
-        // exchange (isend/irecv keep references to these buffers).
-        std::vector<std::vector<value_t>> to_send(n);
-        std::vector<std::vector<value_t>> to_recv(n);
-        std::vector<mpi::request> req;
-        req.reserve(2 * n);
-
-        for (std::size_t k = 0; k < n; ++k)
-        {
-            if (active(neighbourhood[k]))
-            {
-                req.push_back(world.irecv(neighbourhood[k].rank, world.rank(), to_recv[k]));
-            }
-        }
-
-        for (std::size_t k = 0; k < n; ++k)
-        {
-            if (!active(neighbourhood[k]))
-            {
-                continue;
-            }
-            pack_subdomain_send(level, field, neighbourhood[k], to_send[k]);
-            (pack_subdomain_send(level, other_fields, neighbourhood[k], to_send[k]), ...);
-            req.push_back(world.isend(neighbourhood[k].rank, neighbourhood[k].rank, to_send[k]));
-        }
-
-        mpi::wait_all(req.begin(), req.end());
-
-        for (std::size_t k = 0; k < n; ++k)
-        {
-            if (!active(neighbourhood[k]))
-            {
-                continue;
-            }
-            auto it = to_recv[k].cbegin();
-            unpack_subdomain_recv(level, field, neighbourhood[k], it);
-            (unpack_subdomain_recv(level, other_fields, neighbourhood[k], it), ...);
-        }
+                        std::copy(in, in + run.len * n_comp, data + run.at * n_comp);
+                        in += run.len * n_comp;
+                    }
+                };
+                unpack(field);
+                (unpack(other_fields), ...);
+                return in;
+            });
 #endif // SAMURAI_WITH_MPI
     }
 
@@ -306,16 +154,8 @@ namespace samurai::detail
         auto max_level        = mesh.max_level();
         std::size_t min_level = 0;
 
-#ifdef SAMURAI_WITH_MPI
         // The buffers of the exchanges of the update, kept from one level to the next
-        PlanBuffers<double> plan_buffers;
-        if (exchanges_follow_plan(field, other_fields...))
-        {
-            record_exchange_plan(mesh);
-        }
-#else
-        PlanBuffers<double> plan_buffers;
-#endif
+        PlanBuffers<typename Field::value_type> plan_buffers;
 
         for (std::size_t level = max_level + 1; level-- > min_level;)
         {

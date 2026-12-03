@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <stdexcept>
+#include <string>
+
 #include <xtensor/containers/xtensor.hpp>
 #include <xtensor/views/xmasked_view.hpp>
 
@@ -17,7 +20,7 @@ namespace mpi = boost::mpi;
 #include "../cell_flag.hpp"
 #include "../concepts.hpp"
 #include "../mesh.hpp"
-#include "../mpi/level_bounding_boxes.hpp"
+#include "../mpi/neighbourhood_scope.hpp"
 #include "../static_dispatch.hpp"
 #include "../stencil.hpp"
 #include "../subset/node.hpp"
@@ -250,19 +253,17 @@ namespace samurai
     // whole multi-level mesh. The message tag is the level so the per-level exchanges
     // (issued in lock-step across ranks) never cross.
     //
-    // With the boxes of this rank (own_boxes), a neighbour is sent, and sends, only what lies near
-    // the other: when the subdomains are less than `margin` cells apart at `level`, the cells within
-    // `margin` of the subdomain of the receiver; otherwise nothing is exchanged and the level array
-    // of that neighbour is empty. `level` is that of the cells, which the tag is not always (see
-    // the boundary contiguity of graded_closure_single_pass).
+    // The scope tells which neighbours take part and what they are sent (see NeighbourhoodScope):
+    // with a restricted scope, a neighbour that is not near at `level` exchanges nothing, and its
+    // level array is empty. `level` is that of the cells, which the tag is not always (see the
+    // boundary contiguity of graded_closure_single_pass).
     template <size_t dim, typename TInterval, class MeshType>
     std::vector<LevelCellArray<dim, TInterval>>
     exchange_level_mpi([[maybe_unused]] const LevelCellArray<dim, TInterval>& lca,
                        [[maybe_unused]] const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
                        [[maybe_unused]] const int tag,
                        [[maybe_unused]] const std::size_t level,
-                       [[maybe_unused]] const LevelBoundingBoxes* own_boxes,
-                       [[maybe_unused]] const long long margin)
+                       [[maybe_unused]] const NeighbourhoodScope<dim>& scope)
     {
         using lca_t = LevelCellArray<dim, TInterval>;
         std::vector<lca_t> neighbour_levels(mpi_neighbourhood.size());
@@ -276,15 +277,12 @@ namespace samurai
 
         // Both ranks of a pair decide from the same boxes, so that they agree on who talks to whom.
         std::vector<bool> exchanged(mpi_neighbourhood.size(), true);
-        if (own_boxes != nullptr)
+        for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
         {
-            for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
+            exchanged[k] = scope.exchanges_with(mpi_neighbourhood[k].boxes, level);
+            if (!exchanged[k])
             {
-                exchanged[k] = are_near<dim>(*own_boxes, mpi_neighbourhood[k].boxes, level, margin);
-                if (!exchanged[k])
-                {
-                    neighbour_levels[k] = lca_t(lca.level(), lca.origin_point(), lca.scaling_factor());
-                }
+                neighbour_levels[k] = lca_t(lca.level(), lca.origin_point(), lca.scaling_factor());
             }
         }
 
@@ -296,9 +294,9 @@ namespace samurai
                 continue;
             }
             boost::mpi::packed_oarchive oa(world, buffers[k]);
-            if (own_boxes != nullptr)
+            if (scope.is_restricted())
             {
-                oa << clip(lca, mpi_neighbourhood[k].boxes[level], margin);
+                oa << scope.cut_for(lca, mpi_neighbourhood[k].boxes, level);
             }
             else
             {
@@ -499,9 +497,8 @@ namespace samurai
                                     const std::array<bool, dim>& is_periodic,
                                     const size_t grad_width,
                                     [[maybe_unused]] const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
-                                    [[maybe_unused]] const int max_stencil_radius        = 1,
-                                    [[maybe_unused]] const LevelBoundingBoxes* own_boxes = nullptr,
-                                    [[maybe_unused]] const long long margin              = 0)
+                                    [[maybe_unused]] const int max_stencil_radius,
+                                    [[maybe_unused]] const NeighbourhoodScope<dim>& scope)
     {
         using ca_type = CellArray<dim, TInterval, max_size>;
         using lca_t   = typename ca_type::lca_type;
@@ -578,7 +575,7 @@ namespace samurai
                 first    = false;
             }
         }
-        const auto clip = [&](lca_t&& x, size_t l) -> lca_t
+        const auto clip_to_coverage = [&](lca_t&& x, size_t l) -> lca_t
         {
             return use_coverage ? lca_t(intersection(x, self(coverage).on(l))) : lca_t(intersection(x, domain[l]));
         };
@@ -619,7 +616,7 @@ namespace samurai
                 {
                     if (has_neighbour)
                     {
-                        neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
+                        neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, scope);
                     }
                     return;
                 }
@@ -638,13 +635,13 @@ namespace samurai
                                               mpi_neighbourhood,
                                               static_cast<int>(max_size * static_cast<std::size_t>(1 + phase) + ll),
                                               ll,
-                                              own_boxes,
-                                              margin);
+                                              scope);
                 };
                 const auto grow_F = [&](size_t ll, lca_t&& piece)
                 {
                     lca_t req(union_(F[ll], piece));
-                    F[ll] = (ll > min_level) ? clip(lca_t(self(req).on(ll - 1).on(ll)), ll) : clip(std::move(req), ll);
+                    F[ll] = (ll > min_level) ? clip_to_coverage(lca_t(self(req).on(ll - 1).on(ll)), ll)
+                                             : clip_to_coverage(std::move(req), ll);
                 };
                 const auto sources = [&](const lca_t& my_fine, const std::vector<lca_t>& nbr_fine)
                 {
@@ -672,7 +669,7 @@ namespace samurai
                         std::vector<lca_t> exchanged;
                         if (has_neighbour)
                         {
-                            exchanged = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
+                            exchanged = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, scope);
                         }
                         std::vector<lca_t> nbr_fine;
                         nbr_fine.reserve(exchanged.size());
@@ -731,7 +728,7 @@ namespace samurai
             }
             if (has_neighbour)
             {
-                neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, own_boxes, margin);
+                neighbour_F[l] = exchange_level_mpi(F[l], mpi_neighbourhood, static_cast<int>(l), l, scope);
             }
         };
 
@@ -767,7 +764,7 @@ namespace samurai
             }
             lca_t req(union_(ca[l], expanded));
             // Round up to whole (l-1) parents (complete-tree invariant) then clip.
-            F[l] = (l > min_level) ? clip(lca_t(self(req).on(l - 1).on(l)), l) : clip(std::move(req), l);
+            F[l] = (l > min_level) ? clip_to_coverage(lca_t(self(req).on(l - 1).on(l)), l) : clip_to_coverage(std::move(req), l);
             settle_level(l);
         }
 
@@ -805,14 +802,19 @@ namespace samurai
                            const std::array<bool, dim>& is_periodic,
                            const size_t grad_width      = 1,
                            const int max_stencil_radius = 1, // half of width of the numerical scheme's stencil.
-                           // The box of this rank at each level, and the margin in cells: the exchanges with the
-                           // neighbours are then restricted to what lies near them (see exchange_level_mpi).
-                           // The margin must be at least 2 (grad_width + 1). Without the boxes, the neighbours
-                           // are sent the whole level.
-                           const LevelBoundingBoxes* own_boxes = nullptr,
-                           const long long margin              = 0)
+                           // The neighbours to exchange with and what they are sent (see exchange_level_mpi):
+                           // by default every neighbour and whole levels. A restricted scope needs a margin of at
+                           // least 2 (grad_width + 1) cells, the reach of the grading of a cell.
+                           const NeighbourhoodScope<dim>& scope = NeighbourhoodScope<dim>::full())
     {
         ScopedTimer timer("make_graduation");
+        const long long needed = 2 * (static_cast<long long>(grad_width) + 1);
+        if (scope.is_restricted() && scope.margin() < needed)
+        {
+            throw std::invalid_argument("make_graduation: a margin of " + std::to_string(scope.margin())
+                                        + " cells does not cover a graduation of width " + std::to_string(grad_width) + ", which needs "
+                                        + std::to_string(needed));
+        }
         if (max_stencil_radius <= 1)
         {
             graded_closure_single_pass<dim, TInterval, max_size, MeshType, false>(ca,
@@ -821,8 +823,7 @@ namespace samurai
                                                                                   grad_width,
                                                                                   mpi_neighbourhood,
                                                                                   max_stencil_radius,
-                                                                                  own_boxes,
-                                                                                  margin);
+                                                                                  scope);
         }
         else
         {
@@ -832,8 +833,7 @@ namespace samurai
                                                                                  grad_width,
                                                                                  mpi_neighbourhood,
                                                                                  max_stencil_radius,
-                                                                                 own_boxes,
-                                                                                 margin);
+                                                                                 scope);
         }
         return 1;
     }

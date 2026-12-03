@@ -11,7 +11,7 @@
 //   update_basic_ghost.hpp  update_ghost
 //   update_outer_ghost.hpp  project_bc / predict_bc / project_corner_below /
 //                           update_outer_ghosts
-//   update_subdomain.hpp    outer_subdomain_corner / the exchange plan of a level / update_tag_subdomains
+//   update_subdomain.hpp    update_tag_subdomains (the exchange plan: mpi/exchange_plan.hpp)
 //   update_periodic.hpp     update_ghost_periodic / update_tag_periodic
 //   update_fields.hpp       update_fields / update_field
 //   update_ghost_mr.hpp     update_ghost_mr + its aggregated MPI implementation

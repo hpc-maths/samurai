@@ -19,7 +19,7 @@
 // identically, never from the cells that one rank happens to hold of the other.
 //
 // The boxes ignore periodicity: a direction that is periodic disables the exchanges restricted to
-// the neighbourhood (see Mesh_base::restricts_exchanges()).
+// the neighbourhood (see Mesh_base::neighbourhood_scope()).
 namespace samurai
 {
     /// The smallest box of cells of one level that holds a subdomain, [lo, hi) in each direction.
