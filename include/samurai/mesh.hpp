@@ -22,7 +22,9 @@
 #include "domain.hpp"
 #include "domain_builder.hpp"
 #include "mesh_config.hpp"
+#include "mpi/exchange_plan.hpp"
 #include "mpi/level_bounding_boxes.hpp"
+#include "mpi/neighbourhood_scope.hpp"
 #include "petsc/cell_ownership.hpp"
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
@@ -43,17 +45,6 @@ namespace samurai
 {
     template <class Config>
     struct get_mesh_id;
-
-    namespace detail
-    {
-        // A margin of the exchanges restricted to the neighbourhood that replaces the one of the mesh,
-        // zero for none. For a test to make the margin too small.
-        inline long long& forced_neighbourhood_margin()
-        {
-            static long long margin = 0;
-            return margin;
-        }
-    }
 
     template <class Config>
     using get_mesh_id_t = typename get_mesh_id<Config>::type;
@@ -118,6 +109,16 @@ namespace samurai
         }
     };
 
+    /// What a rank holds of the meshes of its neighbours (see Mesh_base::neighbour_meshes_extent()).
+    enum class NeighbourMeshExtent
+    {
+        full, ///< every cell of each mesh id
+        halo  ///< the cells near this rank only, at the levels where it is near (see NeighbourhoodScope)
+    };
+
+    /// A neighbour of a rank: its rank, the copy of its mesh that this rank holds, and the box of its
+    /// subdomain at each level. The copy holds its subdomain whole, and its cells whole or near this
+    /// rank only, as Mesh_base::neighbour_meshes_extent() tells.
     template <class MeshType>
     struct MPI_Subdomain
     {
@@ -206,17 +207,25 @@ namespace samurai
         // (2R + 4P + 4, see ghost_physical_reach()) and the graduation (2 (w + 1)), with some room.
         long long neighbourhood_margin() const;
 
-        // Whether this rank and the neighbour are less than `margin` cells of `level` apart. Both
-        // ranks of a pair give the same answer.
-        bool is_near(const mpi_subdomain_t& neighbour, std::size_t level, long long margin) const;
+        // The neighbours this mesh exchanges with, and what it sends them (see NeighbourhoodScope):
+        // restricted to what lies near them, within neighbourhood_margin(), except with a periodic
+        // direction (the boxes ignore periodicity), with PETSc (it reads the storage indices of the
+        // cells of the neighbours) or when load balancing is requested, where it is full. The same on
+        // every rank.
+        NeighbourhoodScope<dim> neighbourhood_scope() const;
 
-        // Whether the exchanges with the neighbours are restricted to what lies near them: a rank
-        // then holds, of the mesh of a neighbour, the cells within neighbourhood_margin() of its own
-        // subdomain, and exchanges ghost values and tags with the neighbours that are near it at a level.
-        // Not with a periodic direction (the boxes ignore periodicity), with PETSc (it reads the
-        // storage indices of the cells of the neighbours) or when load balancing is requested.
-        // The same on every rank.
-        bool restricts_exchanges() const;
+        // What this rank holds of the meshes of its neighbours: halo after the construction of a mesh
+        // whose scope is restricted, full after update_mesh_neighbour().
+        NeighbourMeshExtent neighbour_meshes_extent() const;
+
+        // Receives the full meshes of the neighbours when this rank holds only their halo, for a reader
+        // that needs every cell of them (a load balancing strategy). Collective over the
+        // neighbourhoods. The exchange plan does not change: it reads the cells of the halo only.
+        void ensure_full_neighbour_meshes();
+
+        // The plan of the exchanges of ghost values and tags with the neighbours, recorded when the
+        // mesh is built and checked by every rank (see mpi/exchange_plan.hpp). Empty without MPI.
+        const NeighbourExchangePlan& exchange_plan() const;
 
         void box_like();
 
@@ -325,6 +334,8 @@ namespace samurai
         void exchange_neighbour_meshes(const self_type& ref_mesh);
         void exchange_neighbour_cells(std::size_t included, bool with_config);
         void exchange_missing_neighbour_cells();
+        void record_exchange_plan();
+        bool restricts_exchanges() const;
         void finalize_mesh(const coords_t& origin_point, double scaling_factor);
 
         void partition_mesh(std::size_t start_level, const Box<double, dim>& global_box);
@@ -349,7 +360,9 @@ namespace samurai
 
         // The cell arrays (as a bit mask of mesh ids) that the neighbours hold of this mesh while it is
         // finalized, so that the last exchange does not send them again. Zero outside of it.
-        std::size_t m_neighbours_hold = 0;
+        std::size_t m_neighbours_hold          = 0;
+        NeighbourMeshExtent m_neighbour_meshes = NeighbourMeshExtent::full;
+        NeighbourExchangePlan m_exchange_plan;
 
         config_t m_config;
 
@@ -570,8 +583,31 @@ namespace samurai
         {
             update_mesh_neighbour();
         }
+        record_exchange_plan();
 #if defined(SAMURAI_WITH_MPI) && defined(SAMURAI_WITH_PETSC)
         compute_gravity_center();
+#endif
+    }
+
+    // The plan of the exchanges with the neighbours, from the cells of this mesh and of the copies of
+    // the neighbours, which are final. Collective: the ranks check that they agree on what they
+    // exchange, and abort with a message otherwise, since a rank would wait for a message that does
+    // not come. It is recorded here only, from what every rank holds at the same point of the
+    // construction of a mesh, never from a cache that a rank may have dropped.
+    template <class D, class Config>
+    void Mesh_base<D, Config>::record_exchange_plan()
+    {
+#ifdef SAMURAI_WITH_MPI
+        ScopedTimer timer("record_exchange_plan");
+        const auto scope        = neighbourhood_scope();
+        m_exchange_plan         = make_exchange_plan(derived_cast(), scope);
+        const auto disagreement = detail::check_exchange_plan(m_exchange_plan, derived_cast(), scope);
+        if (!disagreement.empty())
+        {
+            mpi::communicator world;
+            std::cerr << "samurai: rank " << world.rank() << " " << disagreement << "." << std::endl;
+            world.abort(1);
+        }
 #endif
     }
 
@@ -944,19 +980,9 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE long long Mesh_base<D, Config>::neighbourhood_margin() const
     {
-        if (detail::forced_neighbourhood_margin() > 0)
-        {
-            return detail::forced_neighbourhood_margin();
-        }
         const long long reach   = (2LL * max_stencil_radius()) + (4LL * config_t::prediction_stencil_radius) + 8;
         const long long grading = 2LL * (static_cast<long long>(graduation_width()) + 1);
         return std::max(reach, grading);
-    }
-
-    template <class D, class Config>
-    SAMURAI_INLINE bool Mesh_base<D, Config>::is_near(const mpi_subdomain_t& neighbour, std::size_t level, long long margin) const
-    {
-        return samurai::are_near<dim>(m_subdomain_boxes, neighbour.boxes, level, margin);
     }
 
     template <class D, class Config>
@@ -967,6 +993,34 @@ namespace samurai
 #else
         return false;
 #endif
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::neighbourhood_scope() const -> NeighbourhoodScope<dim>
+    {
+        return restricts_exchanges() ? NeighbourhoodScope<dim>::restricted(m_subdomain_boxes, neighbourhood_margin())
+                                     : NeighbourhoodScope<dim>::full();
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE NeighbourMeshExtent Mesh_base<D, Config>::neighbour_meshes_extent() const
+    {
+        return m_neighbour_meshes;
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::ensure_full_neighbour_meshes()
+    {
+        if (m_neighbour_meshes != NeighbourMeshExtent::full)
+        {
+            update_mesh_neighbour();
+        }
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::exchange_plan() const -> const NeighbourExchangePlan&
+    {
+        return m_exchange_plan;
     }
 
     template <class D, class Config>
@@ -1122,6 +1176,8 @@ namespace samurai
         swap(m_domain, mesh.m_domain);
         swap(m_subdomain, mesh.m_subdomain);
         swap(m_subdomain_boxes, mesh.m_subdomain_boxes);
+        swap(m_neighbour_meshes, mesh.m_neighbour_meshes);
+        swap(m_exchange_plan, mesh.m_exchange_plan);
         swap(m_mpi_neighbourhood, mesh.m_mpi_neighbourhood);
         swap(m_union, mesh.m_union);
         swap(m_gravity_center, mesh.m_gravity_center);
@@ -1290,7 +1346,7 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
-        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
+        m_neighbour_meshes = NeighbourMeshExtent::full;
 
 #ifdef SAMURAI_WITH_PETSC
         for (auto& neighbour : m_mpi_neighbourhood)
@@ -1341,7 +1397,6 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
-        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
 #endif
     }
 
@@ -1391,14 +1446,10 @@ namespace samurai
     }
 
     // Sends each neighbour, of the cell arrays whose mesh id is in the bit mask `included`, the cells
-    // that lie near its subdomain, and receives the same from each neighbour. The message is the mask,
-    // then for each array the levels where this rank and the neighbour are close, with their cells cut
-    // to the margin around the subdomain of the neighbour, and the configuration if asked. The
-    // domain and the subdomain are not sent, nor the union cells that no reader of a neighbour mesh needs.
-    //
-    // A level is sent when the subdomains are less than twice the margin apart, which is more than
-    // what is cut: the cut is what the receiver needs, the test is what keeps the decision
-    // independent of the cells.
+    // that lie near its subdomain, and receives the same from each neighbour: the halo of the scope of
+    // the mesh (see NeighbourhoodScope::shares_cells_with and cut_for). The message is the mask, then
+    // for each array the levels sent with their cells, and the configuration if asked. The domain and
+    // the subdomain are not sent, nor the union cells that no reader of a neighbour mesh needs.
     template <class D, class Config>
     SAMURAI_INLINE void
     Mesh_base<D, Config>::exchange_neighbour_cells([[maybe_unused]] std::size_t included, [[maybe_unused]] bool with_config)
@@ -1409,7 +1460,7 @@ namespace samurai
             return;
         }
         mpi::communicator world;
-        const long long margin = neighbourhood_margin();
+        const auto scope = neighbourhood_scope();
 
         std::vector<boost::mpi::packed_oarchive::buffer_type> buffers(m_mpi_neighbourhood.size());
         std::vector<mpi::request> req;
@@ -1430,9 +1481,9 @@ namespace samurai
                 for (std::size_t level = 0; level <= ca_type::max_size; ++level)
                 {
                     const auto& cells = m_cells[id][level];
-                    if (!cells.empty() && samurai::are_near<dim>(m_subdomain_boxes, neighbour.boxes, level, 2 * margin))
+                    if (!cells.empty() && scope.shares_cells_with(neighbour.boxes, level))
                     {
-                        auto part = clip(cells, neighbour.boxes[level], margin);
+                        auto part = scope.cut_for(cells, neighbour.boxes, level);
                         if (!part.empty())
                         {
                             levels.push_back(level);
@@ -1471,7 +1522,7 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
-        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
+        m_neighbour_meshes = NeighbourMeshExtent::halo;
 #endif
     }
 
@@ -1531,8 +1582,7 @@ namespace samurai
         }
 
         mpi::wait_all(req.begin(), req.end());
-        m_entry_tables.clear(); // the exchange plan of a level reads the cells of the neighbours
-#endif                          // SAMURAI_WITH_MPI
+#endif // SAMURAI_WITH_MPI
     }
 
     template <class D, class Config>
