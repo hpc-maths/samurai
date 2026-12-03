@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -12,6 +13,7 @@
 
 #include "../../../algorithm.hpp"
 #include "../../../interface.hpp"
+#include "../../../row_chunks.hpp"
 #include "../../../stencil.hpp"
 #include "flux_h_factor.hpp"
 #include "flux_rows.hpp"
@@ -77,7 +79,8 @@ namespace samurai::detail
 
         // One row per interval of the iterators, or one per interface when a run of cells is not stored consecutively.
         // `coarse_side` is the side of the interface of the coarse cell at a level jump, -1 if there is none.
-        auto add_rows = [&](auto& interface_it, auto& stencil_it, double h, double factor_0, double factor_1, int coarse_side)
+        auto add_rows =
+            [&](auto& interface_it, auto& stencil_it, double h, double factor_0, double factor_1, int coarse_side, std::vector<entry_type>& out)
         {
             const std::size_t n = stencil_it.interval().size();
             if (n == 0)
@@ -115,7 +118,7 @@ namespace samurai::detail
                     new_row.stencil[s] = static_cast<std::size_t>(stencil_cells[s].index);
                 }
                 new_row.cell = {static_cast<std::size_t>(interface_cells[0].index), static_cast<std::size_t>(interface_cells[1].index)};
-                flux_rows.push_back(new_row);
+                out.push_back(new_row);
                 return;
             }
             new_row.len  = 1;
@@ -130,14 +133,14 @@ namespace samurai::detail
                 {
                     new_row.cell[side] = index_at(interface_cells[side], flux_row_step(mode[side], ii));
                 }
-                flux_rows.push_back(new_row);
+                out.push_back(new_row);
             }
         };
 
         const auto levels = flux_levels(mesh);
 
         // Interfaces between cells of the same level of `level`
-        auto same_level = [&](std::size_t level)
+        auto same_level = [&](std::size_t level, std::vector<entry_type>& out)
         {
             const double h = mesh.cell_length(level);
             const double f = flux_h_factor<dim>(h, h);
@@ -148,12 +151,12 @@ namespace samurai::detail
                 comput_stencil,
                 [&](auto& interface_it, auto& stencil_it)
                 {
-                    add_rows(interface_it, stencil_it, h, f, f, -1);
+                    add_rows(interface_it, stencil_it, h, f, f, -1, out);
                 });
         };
 
         // Level jumps (level -- level+1), the flux being computed at level+1
-        auto jumps = [&](std::size_t level, bool fine_after)
+        auto jumps = [&](std::size_t level, bool fine_after, std::vector<entry_type>& out)
         {
             const double h_l    = mesh.cell_length(level);
             const double h_lp1  = mesh.cell_length(level + 1);
@@ -170,7 +173,7 @@ namespace samurai::detail
                     comput_stencil,
                     [&](auto& interface_it, auto& stencil_it)
                     {
-                        add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_l), flux_h_factor<dim>(h_face, h_lp1), 0);
+                        add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_l), flux_h_factor<dim>(h_face, h_lp1), 0, out);
                     });
             }
             else
@@ -185,24 +188,14 @@ namespace samurai::detail
                     comput_stencil,
                     [&](auto& interface_it, auto& stencil_it)
                     {
-                        add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_lp1), flux_h_factor<dim>(h_face, h_l), 1);
+                        add_rows(interface_it, stencil_it, h_face, flux_h_factor<dim>(h_face, h_lp1), flux_h_factor<dim>(h_face, h_l), 1, out);
                     });
             }
         };
 
-        for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)
-        {
-            same_level(level);
-        }
-        for (std::size_t level = levels.min_level; level < levels.jump_max_level; ++level)
-        {
-            jumps(level, true);
-            jumps(level, false);
-        }
-
         // Boundary of the domain. A boundary interface has one cell, on `side` of the interface (0 for the interfaces in the
         // direction, 1 for those in the opposite direction): the other side receives nothing.
-        auto add_boundary_rows = [&](std::size_t level, std::size_t side, auto for_each_boundary_interface)
+        auto add_boundary_rows = [&](std::size_t level, std::size_t side, auto for_each_boundary_interface, std::vector<entry_type>& out)
         {
             const double h = mesh.cell_length(level);
             const double f = flux_h_factor<dim>(h, h);
@@ -239,7 +232,7 @@ namespace samurai::detail
                                             }
                                             if (whole)
                                             {
-                                                flux_rows.push_back(new_row);
+                                                out.push_back(new_row);
                                                 return;
                                             }
                                             for (std::size_t ii = 0; ii < n; ++ii)
@@ -249,31 +242,109 @@ namespace samurai::detail
                                                 {
                                                     new_row.stencil[s] = index_at(stencil_cells[s], ii);
                                                 }
-                                                flux_rows.push_back(new_row);
+                                                out.push_back(new_row);
                                             }
                                         });
         };
 
+        // The table, part after part in the order of the rows: the interfaces between cells of the same level,
+        // level after level, the level jumps, then the boundary. The parts are recorded by several threads (see
+        // row_chunks.hpp), then put end to end in this order: the table does not depend on the number of threads.
+        enum class Kind
+        {
+            same_level_interfaces,
+            jump_fine_after,
+            jump_fine_before,
+            boundary_after,
+            boundary_before
+        };
+
+        struct Part
+        {
+            Kind kind;
+            std::size_t level;
+        };
+
+        std::vector<Part> parts;
+        for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)
+        {
+            parts.push_back({Kind::same_level_interfaces, level});
+        }
+        for (std::size_t level = levels.min_level; level < levels.jump_max_level; ++level)
+        {
+            parts.push_back({Kind::jump_fine_after, level});
+            parts.push_back({Kind::jump_fine_before, level});
+        }
         if (include_boundary != 0 && !mesh.periodicity()[d])
         {
             for_each_level(mesh,
                            [&](std::size_t level)
                            {
-                               add_boundary_rows(level,
-                                                 0,
-                                                 [](auto&&... arguments)
-                                                 {
-                                                     for_each_boundary_interface__direction<Run::Sequential, Get::Intervals>(
-                                                         std::forward<decltype(arguments)>(arguments)...);
-                                                 });
-                               add_boundary_rows(level,
-                                                 1,
-                                                 [](auto&&... arguments)
-                                                 {
-                                                     for_each_boundary_interface__opposite_direction<Run::Sequential, Get::Intervals>(
-                                                         std::forward<decltype(arguments)>(arguments)...);
-                                                 });
+                               parts.push_back({Kind::boundary_after, level});
+                               parts.push_back({Kind::boundary_before, level});
                            });
+        }
+        // the parts are independent traversals, each recorded whole by one thread
+        std::vector<std::vector<entry_type>> rows_of_part(parts.size());
+        const auto& cells = mesh[mesh_id_t::cells];
+        ordered_row_chunks<dim, entry_type>(
+            parts.size(),
+            [&](std::size_t k, RowChunk, std::vector<entry_type>& out)
+            {
+                const auto& part = parts[k];
+                switch (part.kind)
+                {
+                    case Kind::same_level_interfaces:
+                        same_level(part.level, out);
+                        break;
+                    case Kind::jump_fine_after:
+                        jumps(part.level, true, out);
+                        break;
+                    case Kind::jump_fine_before:
+                        jumps(part.level, false, out);
+                        break;
+                    case Kind::boundary_after:
+                        add_boundary_rows(
+                            part.level,
+                            0,
+                            [](auto&&... arguments)
+                            {
+                                for_each_boundary_interface__direction<Run::Sequential, Get::Intervals>(
+                                    std::forward<decltype(arguments)>(arguments)...);
+                            },
+                            out);
+                        break;
+                    case Kind::boundary_before:
+                        add_boundary_rows(
+                            part.level,
+                            1,
+                            [](auto&&... arguments)
+                            {
+                                for_each_boundary_interface__opposite_direction<Run::Sequential, Get::Intervals>(
+                                    std::forward<decltype(arguments)>(arguments)...);
+                            },
+                            out);
+                        break;
+                }
+            },
+            [&](std::size_t k)
+            {
+                const auto& part = parts[k];
+                std::size_t w    = cells[part.level].nb_intervals();
+                if (part.kind == Kind::jump_fine_after || part.kind == Kind::jump_fine_before)
+                {
+                    w += cells[part.level + 1].nb_intervals();
+                }
+                return w;
+            },
+            RowCut::whole,
+            [&](std::size_t k, std::span<std::vector<entry_type>> chunks)
+            {
+                rows_of_part[k] = std::move(chunks.front());
+            });
+        for (const auto& rows : rows_of_part)
+        {
+            flux_rows.insert(flux_rows.end(), rows.begin(), rows.end());
         }
     }
 }

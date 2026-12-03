@@ -4,8 +4,9 @@
 // Traversals cut by rows and run by several threads (row_chunks.hpp): the chunks of a traversal
 // visit its intervals exactly once and in order, only the traversal given the chunk is cut, the tables
 // recorded ahead by chunks are the sequential ones, and the adaptation and the ghost update give the
-// same bits for any number of threads.
+// same bits for any number of threads, as do the flux tables.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -25,6 +26,7 @@
 #include <samurai/row_chunks.hpp>
 
 #include "entry_table_test_utils.hpp"
+#include "flux_table_test_utils.hpp"
 
 namespace samurai
 {
@@ -484,6 +486,75 @@ namespace samurai
                                       EXPECT_THROW(recording.run(), std::runtime_error);
                                       EXPECT_FALSE(mesh.entry_tables().has(failing));
                                   });
+        }
+
+        // The flux tables recorded by several threads are those of one thread.
+        template <std::size_t dim>
+        void check_flux_rows_independent_of_threads(bool periodic)
+        {
+            with_adapted_field<dim>(
+                periodic,
+                [&](auto& u)
+                {
+                    using Field      = VectorField<std::remove_cvref_t<decltype(u.mesh())>, double, 2>;
+                    using row_t      = detail::FluxRow<2>;
+                    auto scheme      = test::make_test_scheme<Field, 2>();
+                    const auto& mesh = u.mesh();
+                    auto same_rows   = [](const std::vector<row_t>& a, const std::vector<row_t>& b)
+                    {
+                        return std::equal(a.begin(),
+                                          a.end(),
+                                          b.begin(),
+                                          b.end(),
+                                          [](const row_t& x, const row_t& y)
+                                          {
+                                              // the doubles bit for bit
+                                              return x.len == y.len && x.stencil == y.stencil && x.cell == y.cell && x.mode == y.mode
+                                                  && std::memcmp(&x.h, &y.h, sizeof(x.h)) == 0
+                                                  && std::memcmp(x.factor.data(), y.factor.data(), sizeof(x.factor)) == 0;
+                                          });
+                    };
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        for (const bool boundary : {true, false})
+                        {
+                            const auto key = detail::make_flux_rows_key(d, scheme.flux_definition()[d].stencil, boundary);
+                            // the table, as the entry tables record it
+                            auto table = [&](int threads)
+                            {
+                                const WithThreads with(threads);
+                                std::vector<row_t> rows;
+                                auto emit = [&](const row_t& row)
+                                {
+                                    rows.push_back(row);
+                                };
+                                key.produce(mesh, emit);
+                                return rows;
+                            };
+                            const auto reference = table(1);
+                            ASSERT_FALSE(reference.empty());
+                            for (const int threads : {2, 4, 7})
+                            {
+                                EXPECT_TRUE(same_rows(table(threads), reference))
+                                    << threads << " threads, direction " << d << ", boundary " << boundary;
+                            }
+                        }
+                    }
+                },
+                1,
+                dim == 3 ? 7 : 9);
+        }
+
+        TEST(row_chunks, flux_rows_independent_of_threads_2d)
+        {
+            check_flux_rows_independent_of_threads<2>(false);
+            check_flux_rows_independent_of_threads<2>(true);
+        }
+
+        TEST(row_chunks, flux_rows_independent_of_threads_3d)
+        {
+            check_flux_rows_independent_of_threads<3>(false);
+            check_flux_rows_independent_of_threads<3>(true);
         }
 
         TEST(row_chunks, ordered_records_independent_of_threads_2d)

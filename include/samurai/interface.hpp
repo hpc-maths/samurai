@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+
 #include "boundary.hpp"
 #include "stencil.hpp"
 
@@ -54,7 +56,8 @@ namespace samurai
 #endif
             {
 #ifdef SAMURAI_WITH_OPENMP
-                std::size_t num_threads = static_cast<std::size_t>(omp_get_max_threads());
+                // one per thread, also of the team of a parallel region that calls the iterators
+                std::size_t num_threads = static_cast<std::size_t>(std::max(omp_get_max_threads(), omp_get_num_threads()));
                 for (std::size_t i = 0; i < num_threads; ++i)
                 {
                     m_interface_its.push_back(make_stencil_iterator(mesh, m_interface_stencil));
@@ -254,7 +257,7 @@ namespace samurai
         int direction_index_int = comput_stencil.find(direction);
         auto direction_index    = static_cast<std::size_t>(direction_index_int);
 #ifdef SAMURAI_WITH_OPENMP
-        std::size_t num_threads = static_cast<std::size_t>(omp_get_max_threads());
+        std::size_t num_threads = static_cast<std::size_t>(std::max(omp_get_max_threads(), omp_get_num_threads()));
         std::vector<IteratorStencil<Mesh, comput_stencil_size>> comput_stencil_its;
         comput_stencil_its.reserve(num_threads);
         std::vector<LevelJumpIterator<0, Mesh, comput_stencil_size>> interface_its;
@@ -329,7 +332,7 @@ namespace samurai
         auto minus_direction_index                              = static_cast<std::size_t>(minus_direction_index_int);
 
 #ifdef SAMURAI_WITH_OPENMP
-        std::size_t num_threads = static_cast<std::size_t>(omp_get_max_threads());
+        std::size_t num_threads = static_cast<std::size_t>(std::max(omp_get_max_threads(), omp_get_num_threads()));
         std::vector<IteratorStencil<Mesh, comput_stencil_size>> comput_stencil_its;
         comput_stencil_its.reserve(num_threads);
         std::vector<LevelJumpIterator<1, Mesh, comput_stencil_size>> interface_its;
