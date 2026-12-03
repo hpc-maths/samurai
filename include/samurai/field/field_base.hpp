@@ -20,6 +20,7 @@
 #include "../storage/containers.hpp"
 #include "../timers.hpp"
 #include "field_iterator.hpp"
+#include "flat_assign.hpp"
 
 namespace samurai
 {
@@ -232,6 +233,12 @@ namespace samurai
         SAMURAI_INLINE Derived& FieldBase<Derived>::assign_expression(const field_expression<E>& e)
         {
             ScopedTimer timer_fld("field expressions");
+            if (detail::assign_flat(this->derived_cast(), e.derived_cast()))
+            {
+                m_ghosts_updated = false;
+                return this->derived_cast();
+            }
+            // The expressions that do not qualify go through the cells.
             for_each_interval(this->derived_cast().mesh(),
                               [&](std::size_t level, const auto& i, const auto& index)
                               {

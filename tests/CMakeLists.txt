@@ -55,6 +55,7 @@ set(SAMURAI_TESTS
     test_stencil_table.cpp
     test_field.cpp
     test_find.cpp
+    test_flat_assign.cpp
     test_flux_based_nonlin.cpp
     test_flux_kernel_scheme.cpp
     test_flux_tables.cpp
