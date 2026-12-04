@@ -9,10 +9,10 @@
 #include <type_traits>
 
 #include "../numeric/prediction.hpp"
-#include "../numeric/projection.hpp"
 #include "../static_algorithm.hpp"
 #include "../subset/node.hpp"
 #include "../tables.hpp"
+#include "../tables/cell_ref.hpp"
 
 // The ghosts update_ghost_mr fills by field projection and by prediction, as
 // stencil tables, and the kernels that fill them: those of projection_op_
@@ -54,16 +54,28 @@ namespace samurai::detail
             stencil);
     }
 
-    // The arithmetic of projection_op_: the mean of the children of s[0].
+    // The arithmetic of projection_op_: the mean of the children of s[0],
+    // s[1] to s[N - 1], summed in double by pairs (2x, 2x + 1) as project_cell
+    // does, so that both give the same bits.
     template <class Field, std::size_t N>
     SAMURAI_INLINE void project_entry(Field& field, const StencilEntry<N, Field::dim>& s)
     {
-        std::array<std::size_t, (N - 1) / 2> first_children;
-        for (std::size_t r = 0; r < first_children.size(); ++r)
+        static_assert(N - 1 == std::size_t{1} << Field::dim, "s[0] and its children");
+        constexpr double inv = 1.0 / static_cast<double>(N - 1);
+        using sum_t          = std::conditional_t<Field::is_scalar, double, CellValue<double, Field::n_comp>>;
+        sum_t sum{};
+        for (std::size_t r = 1; r < N; r += 2)
         {
-            first_children[r] = s[1 + 2 * r].index;
+            sum += field[s[r]] + field[s[r + 1]];
         }
-        project_cell<Field::dim>(field, s[0], field, first_children);
+        if constexpr (Field::is_scalar)
+        {
+            field[s[0]] = static_cast<typename Field::value_type>(sum * inv);
+        }
+        else
+        {
+            field[s[0]] = sum * inv;
+        }
     }
 
     //////////////////////////////////////////////////////////////////////
