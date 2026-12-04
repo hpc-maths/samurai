@@ -92,7 +92,7 @@ namespace samurai
     struct BcValue
     {
         static constexpr std::size_t dim = Field::dim;
-        using value_t                    = CollapsArray<typename Field::value_type, Field::n_comp, Field::is_scalar>;
+        using value_t                    = typename Field::local_data_type;
         using coords_t                   = xt::xtensor_fixed<double, xt::xshape<dim>>;
         using direction_t                = DirectionVector<dim>;
         using cell_t                     = typename Field::cell_t;

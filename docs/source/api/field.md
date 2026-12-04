@@ -50,6 +50,35 @@ Most of it comes from base classes in the `samurai::detail` namespace, which thi
 `samurai::swap(u1, u2)` exchanges the values of two fields, and their `ghosts_updated()` flags, without copying the values.
 For the boundary conditions, see the {doc}`boundary condition API <bc>`.
 
+## Scalar and vector field concepts
+
+`samurai::scalar_field<T>` and `samurai::vector_field<T>` tell the two layouts apart at compile time.
+Include `samurai/field/concepts.hpp`, or `samurai/field.hpp`, to get them.
+
+- `scalar_field<T>` holds for a `ScalarField`: one value per cell, no component axis.
+- `vector_field<T>` holds for a `VectorField`, whatever its number of components: a `VectorField<mesh_t, value_t, 1>` is a vector field, not a scalar field.
+- Both ignore references and cv-qualifiers, so `scalar_field<const F&>` is `scalar_field<F>`.
+- Both read the `static constexpr bool is_scalar` member of the type.
+  Other field-like types that declare it, such as the quantities passed to `samurai::save`, satisfy them as well.
+  A type without this member, or whose member is not a constant `bool`, satisfies neither.
+
+They select a code path on the layout, for example in a function that takes either kind of field:
+
+```c++
+template <class Field>
+void set_first_component(Field& f, const typename Field::cell_t& cell, double value)
+{
+    if constexpr (samurai::scalar_field<Field>)
+    {
+        f[cell] = value;
+    }
+    else
+    {
+        f[cell][0] = value;
+    }
+}
+```
+
 ```{doxygenclass} samurai::ScalarField
 :members: ScalarField, n_comp, is_scalar
 :undoc-members:
