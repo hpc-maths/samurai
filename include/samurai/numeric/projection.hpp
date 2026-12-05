@@ -5,8 +5,8 @@
 
 #include <array>
 #include <cstddef>
-#include <numeric>
 #include <span>
+#include <type_traits>
 
 #include "../operators_base.hpp"
 #include "../static_algorithm.hpp"
@@ -34,32 +34,20 @@ namespace samurai
         project_cell(Dest& dest, CellRef cell, const Src& src, first_children_t<dim> first_children, std::size_t child_offset = 0)
         {
             constexpr double inv = 1.0 / static_cast<double>(std::size_t{1} << dim);
+            using sum_t          = std::conditional_t<Src::is_scalar, double, CellValue<double, Src::n_comp>>;
+            sum_t sum{};
+            for (const auto c : first_children)
+            {
+                const auto child = c + child_offset;
+                sum += src[CellRef{child}] + src[CellRef{child + 1}];
+            }
             if constexpr (Src::is_scalar)
             {
-                const double sum = std::accumulate(first_children.begin(),
-                                                   first_children.end(),
-                                                   0.,
-                                                   [&](double partial, std::size_t c)
-                                                   {
-                                                       const auto child = c + child_offset;
-                                                       return partial + (src[CellRef{child}] + src[CellRef{child + 1}]);
-                                                   });
-                dest[cell]       = static_cast<typename Dest::value_type>(sum * inv);
+                dest[cell] = static_cast<typename Dest::value_type>(sum * inv);
             }
             else
             {
-                CellValue<double, Src::n_comp> zero;
-                zero.values.fill(0);
-                const auto sum = std::accumulate(first_children.begin(),
-                                                 first_children.end(),
-                                                 zero,
-                                                 [&](CellValue<double, Src::n_comp> partial, std::size_t c)
-                                                 {
-                                                     const auto child = c + child_offset;
-                                                     partial += src[CellRef{child}] + src[CellRef{child + 1}];
-                                                     return partial;
-                                                 });
-                dest[cell]     = sum * inv;
+                dest[cell] = sum * inv;
             }
         }
 
@@ -131,29 +119,18 @@ namespace samurai
         }
 
         template <class Head, class... Tail>
-        SAMURAI_INLINE void operator()(Dim<1>, Head& source, Tail&... sources) const
+        SAMURAI_INLINE void operator()(Dim<dim>, Head& source, Tail&... sources) const
         {
-            projection_op_<dim, interval_t>(level, i)(Dim<1>{}, source, source);
-            this->operator()(Dim<1>{}, sources...);
-        }
-
-        template <class Head, class... Tail>
-        SAMURAI_INLINE void operator()(Dim<2>, Head& source, Tail&... sources) const
-        {
-            projection_op_<dim, interval_t>(level, i, j)(Dim<2>{}, source, source);
-            this->operator()(Dim<2>{}, sources...);
-        }
-
-        template <class Head, class... Tail>
-        SAMURAI_INLINE void operator()(Dim<3>, Head& source, Tail&... sources) const
-        {
-            projection_op_<dim, interval_t>(level, i, j, k)(Dim<3>{}, source, source);
-            this->operator()(Dim<3>{}, sources...);
+            projection_op_<dim, interval_t>(level, i, index)(Dim<dim>{}, source, source);
+            this->operator()(Dim<dim>{}, sources...);
         }
     };
 
     // Tuple-based projection: projects pairs (dest, src) given as two tuples
-    // in a single traversal of the interval set.
+    // in a single traversal of the interval set. The storage indices are
+    // computed once, on the mesh of the first destination and of the first
+    // source: all the destinations must share the storage layout of the
+    // first one, and all the sources that of the first source.
     template <std::size_t dim, class TInterval>
     class tuple_projection_op_ : public field_operator_base<dim, TInterval>
     {
