@@ -330,93 +330,78 @@ namespace samurai
 
     // Merges the tags of each periodic ghost of `level` and of its image: both
     // get their union. The images held by a neighbour are exchanged in two
-    // passes, ghosts from images then images from ghosts.
+    // passes, ghosts from images then images from ghosts. The rows come from
+    // the tables of update_ghost_periodic.
     template <class Tag>
     void update_tag_periodic(std::size_t level, Tag& tag)
     {
-        using mesh_t    = typename Tag::mesh_t;
-        using mesh_id_t = typename mesh_t::mesh_id_t;
+        using tag_value_type     = typename Tag::value_type;
+        constexpr std::size_t nc = Tag::n_comp;
+        const auto& mesh         = tag.mesh();
+        auto* data               = tag.data();
 
-        auto& mesh      = tag.mesh();
-        const auto& ref = mesh[mesh_id_t::reference];
+        // dest[k] |= src[k] for the n values from dest and src, as the field
+        // views do: from the values src had before, even when the two overlap
+        // (a domain narrower than the ghost width).
+        std::vector<tag_value_type> overlap;
+        auto merge_into = [&](tag_value_type* dest, const tag_value_type* src, std::size_t n)
+        {
+            if (dest < src + n && src < dest + n)
+            {
+                overlap.assign(src, src + n);
+                src = overlap.data();
+            }
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                dest[k] |= src[k];
+            }
+        };
+        auto merge_images = [&](const auto& rows)
+        {
+            auto* ghosts = data + rows.at[0] * nc;
+            auto* images = data + rows.at[1] * nc;
+            merge_into(ghosts, images, rows.len * nc);
+            merge_into(images, ghosts, rows.len * nc);
+        };
 #ifdef SAMURAI_WITH_MPI
-        using tag_value_type = typename Tag::value_type;
+        using detail::PeriodicExchange;
         mpi::communicator world;
         const auto& neighbours = mesh.mpi_neighbourhood();
 
-        // One pass with every neighbour: with ghosts_from_images, the ghosts
-        // get the tags of their image, otherwise the images get those of their ghost.
-        auto exchange = [&](const detail::PeriodicBands<mesh_t>& bands, bool ghosts_from_images)
+        // One pass with every neighbour: the rows of `from` are sent, those of
+        // `into` get the tags received. Ghosts from images sends the cells whose
+        // image is a ghost of the neighbour and merges into the ghosts whose
+        // image it holds; images from ghosts does the reverse.
+        auto exchange = [&]<PeriodicExchange from, PeriodicExchange into>(std::size_t d)
         {
             // Scoped to one exchange on purpose: waiting again on completed
             // boost::mpi serialized requests corrupts the MPI request state
             // (intermittent hangs/crashes).
             std::vector<mpi::request> req;
             req.reserve(neighbours.size());
-            std::vector<std::vector<tag_value_type>> tag_data_out(neighbours.size());
-            std::vector<tag_value_type> tag_data_in;
-
+            std::vector<std::vector<tag_value_type>> out(neighbours.size());
             for (std::size_t k = 0; k < neighbours.size(); ++k)
             {
-                const auto& neighbour_ref = neighbours[k].mesh[mesh_id_t::reference];
-                auto send                 = [&](const auto& i, const auto& index)
-                {
-                    const auto& tag_data = tag(level, i, index);
-                    std::copy(tag_data.begin(), tag_data.end(), std::back_inserter(tag_data_out[k]));
-                };
-                if (ghosts_from_images)
-                {
-                    // my cells whose image is a ghost of the neighbour
-                    bands.for_each_pair(neighbour_ref,
-                                        ref,
-                                        [&](const auto&, const auto&, const auto& i_image, const auto& index_image)
-                                        {
-                                            send(i_image, index_image);
-                                        });
-                }
-                else
-                {
-                    // my ghosts whose image belongs to the neighbour
-                    bands.for_each_pair(ref,
-                                        neighbour_ref,
-                                        [&](const auto& i, const auto& index, const auto&, const auto&)
-                                        {
-                                            send(i, index);
-                                        });
-                }
-                req.push_back(world.isend(neighbours[k].rank, neighbours[k].rank, tag_data_out[k]));
+                detail::for_each_table_entry(mesh,
+                                             detail::periodic_exchange_rows<from>{level, d, k},
+                                             [&](const auto& rows)
+                                             {
+                                                 out[k].insert(out[k].end(), data + rows.at[0] * nc, data + (rows.at[0] + rows.len) * nc);
+                                             });
+                req.push_back(world.isend(neighbours[k].rank, neighbours[k].rank, out[k]));
             }
-            for (const auto& neighbour : neighbours)
+            std::vector<tag_value_type> in;
+            for (std::size_t k = 0; k < neighbours.size(); ++k)
             {
-                const auto& neighbour_ref = neighbour.mesh[mesh_id_t::reference];
-                world.recv(neighbour.rank, world.rank(), tag_data_in);
-                auto it    = tag_data_in.cbegin();
-                auto merge = [&](const auto& i, const auto& index)
-                {
-                    for (tag_value_type& value : tag(level, i, index))
-                    {
-                        value |= *it;
-                        ++it;
-                    }
-                };
-                if (ghosts_from_images)
-                {
-                    bands.for_each_pair(ref,
-                                        neighbour_ref,
-                                        [&](const auto& i, const auto& index, const auto&, const auto&)
-                                        {
-                                            merge(i, index);
-                                        });
-                }
-                else
-                {
-                    bands.for_each_pair(neighbour_ref,
-                                        ref,
-                                        [&](const auto&, const auto&, const auto& i_image, const auto& index_image)
-                                        {
-                                            merge(i_image, index_image);
-                                        });
-                }
+                world.recv(neighbours[k].rank, world.rank(), in);
+                const auto* it = in.data();
+                detail::for_each_table_entry(mesh,
+                                             detail::periodic_exchange_rows<into>{level, d, k},
+                                             [&](const auto& rows)
+                                             {
+                                                 merge_into(data + rows.at[0] * nc, it, rows.len * nc);
+                                                 it += rows.len * nc;
+                                             });
             }
             mpi::wait_all(req.begin(), req.end());
         };
@@ -427,17 +412,14 @@ namespace samurai
             {
                 continue;
             }
-            const detail::PeriodicBands<mesh_t> bands(mesh, level, d);
-            bands.for_each_pair(ref,
-                                ref,
-                                [&](const auto& i, const auto& index, const auto& i_image, const auto& index_image)
-                                {
-                                    tag(level, i, index) |= tag(level, i_image, index_image);
-                                    tag(level, i_image, index_image) |= tag(level, i, index);
-                                });
+            detail::for_each_table_entry(mesh, detail::periodic_copies{level, d}, merge_images);
 #ifdef SAMURAI_WITH_MPI
-            exchange(bands, true);
-            exchange(bands, false);
+            if (neighbours.empty())
+            {
+                continue;
+            }
+            exchange.template operator()<PeriodicExchange::send, PeriodicExchange::receive>(d); // ghosts from images
+            exchange.template operator()<PeriodicExchange::receive, PeriodicExchange::send>(d); // images from ghosts
 #endif
         }
     }
