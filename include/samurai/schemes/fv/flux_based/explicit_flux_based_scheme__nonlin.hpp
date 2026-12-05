@@ -155,8 +155,7 @@ namespace samurai
                 }
             }
 
-            const auto& flux_def = scheme().flux_definition()[d];
-            auto flux_function   = flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
+            const auto flux_function = scheme().applied_flux_function(d);
             if (flux_function)
             {
                 apply_legacy(d, output_field, input_field, flux_function);

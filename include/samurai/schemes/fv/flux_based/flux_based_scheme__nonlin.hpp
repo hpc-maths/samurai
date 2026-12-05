@@ -1,6 +1,7 @@
 #pragma once
 #include "../../../field/concepts.hpp"
 #include "flux_based_scheme.hpp"
+#include "flux_levels.hpp"
 
 #include <cassert>
 
@@ -83,6 +84,16 @@ namespace samurai
         bool flux_tables_requested() const
         {
             return m_flux_tables;
+        }
+
+        /**
+         * The flux function the traversal of the interfaces calls in the direction d: the non-conservative one if there is
+         * one, otherwise the conservative one as a pair of opposite fluxes; empty if there is neither.
+         */
+        auto applied_flux_function(std::size_t d) const
+        {
+            const auto& flux_def = flux_definition()[d];
+            return flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
         }
 
       private:
@@ -366,8 +377,7 @@ namespace samurai
         template <Run run_type = Run::Sequential, bool enable_finer_level_flux, class Func>
         void for_each_interior_interface(std::size_t d, input_field_t& field, Func&& apply_contrib)
         {
-            const auto& flux_def = flux_definition()[d];
-            auto flux_function   = flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
+            const auto flux_function = applied_flux_function(d);
             if (!flux_function)
             {
                 return;
@@ -384,11 +394,7 @@ namespace samurai
         {
             auto& mesh = field.mesh();
 
-            // The neighbor subdomain may have a finer level or a coarser level than the current subdomain.
-            // To ensure that we compute the fluxes at every jump interface, we need to go one level below the min_level and one level above
-            // the max_level of the current subdomain.
-            auto min_level = std::max(mesh.min_level(), mesh[mesh_id_t::cells].min_level() - 1);
-            auto max_level = std::min(mesh.max_level(), mesh[mesh_id_t::cells].max_level() + 1);
+            const auto levels = detail::flux_levels(mesh);
 
             auto& flux_def = flux_definition()[d];
 
@@ -398,7 +404,7 @@ namespace samurai
             flux_params.finer_level_flux = m_finer_level_flux;
 
             // Same level
-            for (std::size_t level = min_level; level <= max_level; ++level)
+            for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)
             {
                 auto h = mesh.cell_length(level);
                 auto h_face = mesh.cell_length(detail::get_dest_level<enable_finer_level_flux>(level, m_finer_level_flux, mesh.max_level()));
@@ -426,15 +432,7 @@ namespace samurai
             }
 
             // Level jumps (level -- level+1)
-            // Using MPI the max_level of the subdomain can be lower than the global max_level.
-            // If a jump occurs with a neighbor subdomain, we have to check if max_level + 1 is reached.
-            // There is no jump above the max_level of the mesh.
-#ifdef SAMURAI_WITH_MPI
-            const auto jump_max_level = std::min(max_level + 1, mesh.max_level());
-#else
-            const auto jump_max_level = max_level;
-#endif
-            for (std::size_t level = min_level; level < jump_max_level; ++level)
+            for (std::size_t level = levels.min_level; level < levels.jump_max_level; ++level)
             {
                 auto h_l   = mesh.cell_length(level);
                 auto h_lp1 = mesh.cell_length(level + 1);
@@ -501,8 +499,7 @@ namespace samurai
         template <Run run_type = Run::Sequential, bool enable_finer_level_flux, class Func>
         void for_each_boundary_interface(std::size_t d, input_field_t& field, Func&& apply_contrib)
         {
-            const auto& flux_def = flux_definition()[d];
-            auto flux_function   = flux_def.flux_function ? flux_def.flux_function : flux_def.flux_function_as_conservative();
+            const auto flux_function = applied_flux_function(d);
             if (!flux_function)
             {
                 return;
