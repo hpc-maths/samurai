@@ -1,0 +1,202 @@
+// Copyright 2018-2025 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
+// What the tests of the flux tables and of the flux kernels share: a nonlinear flux, the meshes with level
+// jumps they run on, and the fields they apply the schemes to.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <type_traits>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <samurai/bc.hpp>
+#include <samurai/domain_builder.hpp>
+#include <samurai/field.hpp>
+#include <samurai/mr/adapt.hpp>
+#include <samurai/mr/mesh.hpp>
+#include <samurai/schemes/fv.hpp>
+
+#include "entry_table_test_utils.hpp"
+
+namespace samurai::test
+{
+    // A conservative flux, nonlinear in the values of the stencil and coupling the components, that depends on
+    // the direction and on the length of the cells.
+    template <std::size_t S, std::size_t n_comp>
+    void test_flux(std::size_t d, const std::array<std::array<double, n_comp>, S>& u, double h, std::array<double, n_comp>& flux)
+    {
+        constexpr std::size_t left  = S / 2 - 1;
+        constexpr std::size_t right = S / 2;
+        for (std::size_t c = 0; c < n_comp; ++c)
+        {
+            const double l = u[left][c];
+            const double r = u[right][c];
+            flux[c] = (1. + 0.3 * static_cast<double>(d)) * 0.5 * (l * l + r * r) + 0.1 * l * u[right][(c + 1) % n_comp] - 0.02 * h * (r - l);
+            if constexpr (S == 4)
+            {
+                flux[c] += 0.05 * (u[0][c] - u[3][c]);
+            }
+        }
+    }
+
+    template <class Field, std::size_t S>
+    auto make_test_scheme()
+    {
+        using cfg                = FluxConfig<SchemeType::NonLinear, S, Field, Field>;
+        constexpr std::size_t nc = Field::n_comp;
+
+        FluxDefinition<cfg> flux;
+        static_for<0, Field::dim>::apply(
+            [&](auto integral_constant_d)
+            {
+                static constexpr std::size_t d = decltype(integral_constant_d)::value;
+                flux[d].cons_flux_function     = [](FluxValue<cfg>& f, const StencilData<cfg>& data, const StencilValues<cfg>& values)
+                {
+                    std::array<std::array<double, nc>, S> u;
+                    for (std::size_t s = 0; s < S; ++s)
+                    {
+                        for (std::size_t c = 0; c < nc; ++c)
+                        {
+                            u[s][c] = values[s][c];
+                        }
+                    }
+                    std::array<double, nc> result;
+                    test_flux<S, nc>(d, u, data.cell_length, result);
+                    for (std::size_t c = 0; c < nc; ++c)
+                    {
+                        f[c] = result[c];
+                    }
+                };
+            });
+        return make_flux_based_scheme(flux);
+    }
+
+    // 2D mesh of the unit square adapted around a blob at the corner, so that every level has jumps in all directions
+    template <class Func>
+    void with_box_mesh(std::size_t radius, Func&& f)
+    {
+        constexpr std::size_t dim = 2;
+        auto config = mesh_config<dim>().min_level(2).max_level(6).max_stencil_radius(static_cast<int>(radius)).disable_args_parse();
+        auto mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        auto u      = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          const double x = cell.center(0) - 0.1;
+                          const double y = cell.center(1) - 0.3;
+                          u[cell]        = std::exp(-100 * (x * x + y * y)) + std::tanh(40 * (cell.center(0) - 0.7))
+                                  + 0.3 * std::tanh(60 * (cell.center(0) * cell.center(1) - 0.35));
+                      });
+        make_bc<Dirichlet<1>>(u, 0.);
+        make_MRAdapt(u)(mra_config().epsilon(1e-3));
+        f(u.mesh());
+    }
+
+    // A square with a square hole: a domain that is not a rectangle
+    template <class Func>
+    void with_hole_mesh(std::size_t radius, Func&& f)
+    {
+        constexpr std::size_t dim = 2;
+        DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+        domain.remove({0.25, 0.25}, {0.75, 0.75});
+        auto config = mesh_config<dim>()
+                          .min_level(4)
+                          .max_level(6)
+                          .max_stencil_radius(static_cast<int>(radius))
+                          .scaling_factor(1.)
+                          .disable_args_parse();
+        auto mesh = mra::make_mesh(domain, config);
+        auto u    = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          u[cell] = std::tanh(100 * (cell.center(0) - 0.85));
+                      });
+        make_bc<Neumann<1>>(u, 0.);
+        make_MRAdapt(u)(mra_config().epsilon(1e-3));
+        f(u.mesh());
+    }
+
+    // 2D mesh of the unit square adapted around a blob, periodic in the directions given, with level jumps
+    template <class Func>
+    void with_periodic_mesh(const std::array<bool, 2>& periodic, Func&& f)
+    {
+        constexpr std::size_t dim = 2;
+        auto config = mesh_config<dim>().min_level(2).max_level(6).max_stencil_radius(1).periodic(periodic).disable_args_parse();
+        auto mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        auto u      = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          const double x = cell.center(0) - 0.4;
+                          const double y = cell.center(1) - 0.6;
+                          u[cell]        = std::tanh(40 * (std::sqrt(x * x + y * y) - 0.2));
+                      });
+        make_bc<Neumann<1>>(u, 0.);
+        make_MRAdapt(u)(mra_config().epsilon(1e-3));
+        f(u.mesh());
+    }
+
+    template <std::size_t dim, class Func>
+    void with_3d_mesh(Func&& f)
+    {
+        auto config = mesh_config<dim>().min_level(2).max_level(4).max_stencil_radius(1).disable_args_parse();
+        auto mesh   = mra::make_mesh(Box<double, dim>(xt::zeros<double>({dim}), xt::ones<double>({dim})), config);
+        auto u      = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          double r2 = 0;
+                          for (std::size_t k = 0; k < dim; ++k)
+                          {
+                              r2 += (cell.center(k) - 0.3) * (cell.center(k) - 0.3);
+                          }
+                          u[cell] = std::tanh(30 * (std::sqrt(r2) - 0.2));
+                      });
+        make_bc<Dirichlet<1>>(u, 0.);
+        make_MRAdapt(u)(mra_config().epsilon(1e-2));
+        f(u.mesh());
+    }
+
+    // An input field of a scheme with different values in every cell and ghost, and its ghosts "up to date" so that
+    // the scheme reads them as they are
+    template <class Field, class Mesh>
+    Field make_input(Mesh& mesh, double seed)
+    {
+        auto u = make_vector_field<double, Field::n_comp>("u", mesh);
+        fill_all(u, seed);
+        u.ghosts_updated() = true;
+        return u;
+    }
+
+    template <class Field>
+    std::vector<double> evaluate(auto&& scheme, const Field& input)
+    {
+        auto u = input;
+        auto v = scheme(u);
+        return std::vector<double>(v.data(), v.data() + v.array().size());
+    }
+
+    // The values of a scheme evaluated from the flux tables against the same scheme evaluated by the legacy
+    // application. Both add the fluxes of a cell in the same order, so the values are equal bit for bit, except
+    // with OpenMP: the legacy application then adds the contributions of the interfaces with atomic updates,
+    // in an order of its own (a difference of a few ulps), while the tables keep one order.
+    inline void expect_same_as_legacy(const std::vector<double>& values, const std::vector<double>& legacy)
+    {
+#ifdef SAMURAI_WITH_OPENMP
+        ASSERT_EQ(values.size(), legacy.size());
+        for (std::size_t i = 0; i < values.size(); ++i)
+        {
+            EXPECT_NEAR(values[i], legacy[i], 1e-11 * (1. + std::abs(legacy[i]))) << "at " << i;
+        }
+#else
+        EXPECT_EQ(values, legacy);
+#endif
+    }
+}
