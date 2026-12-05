@@ -109,9 +109,9 @@ namespace samurai::detail
     }
 
     // The arithmetic of predict_rows on one row of the prediction table: the
-    // first cell of each run is the ghost, then the first coarse cell of each
-    // source row, x/2 - radius. The table has checked that each source row is
-    // in one interval of the reference mesh.
+    // first run starts at the ghost, each other run at the first coarse cell
+    // of one source row, x/2 - radius. The table has checked that each source
+    // row is in one interval of the reference mesh.
     template <std::size_t radius, class Field, std::size_t dim>
     SAMURAI_INLINE void predict_row(Field& field, const StencilRow<dim>& row, std::span<const std::size_t> pool)
     {
@@ -130,6 +130,8 @@ namespace samurai::detail
             starts.data() + 1,
             data,
             (lo >> 1) - static_cast<std::ptrdiff_t>(radius)};
+        // no parent row: listed_stencil_rows ignores the coordinates, each run
+        // already gives its coarse row
         predict_rows_from<1, radius, Field::n_comp, dim>(data, {starts[0]}, stencil_rows, lo, hi, {}, parity);
     }
 }
