@@ -6,6 +6,7 @@
 // expression, the same with and without tables, and the kernel reads and
 // writes scalar and vector fields through CellRef.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1311,7 +1312,7 @@ namespace samurai
                                                         0, // run 0, again
                                                         0,
                                                         0}; // run 3: another level
-        const auto runs = detail::stencil_runs<N, 2>(shifts, offsets);
+        const auto runs = detail::stencil_runs(detail::StencilLayout<N, 2>{shifts, offsets});
         ASSERT_EQ(runs.count, 4u);
         EXPECT_EQ(runs.x_min[0], -1);
         EXPECT_EQ(runs.x_max[0], 1);
@@ -1319,7 +1320,10 @@ namespace samurai
         EXPECT_EQ(runs.x_max[1], 3);
         EXPECT_EQ(runs.x_min[2], 0);
         EXPECT_EQ(runs.x_max[2], 1);
-        EXPECT_EQ(runs.shift[3], -1);
+        EXPECT_EQ(shifts[runs.cell[3]], -1);
+        // runs 0 and 1 are on one row, apart: they share its lookup
+        const std::array<std::size_t, 4> lookup{0, 0, 2, 3};
+        EXPECT_TRUE(std::equal(lookup.begin(), lookup.end(), runs.lookup.begin()));
         const std::array<std::size_t, N> run{0, 0, 0, 1, 2, 2, 0, 3};
         const std::array<std::ptrdiff_t, N> dx{1, 2, 0, 0, 0, 1, 2, 0};
         EXPECT_EQ(runs.run, run);
