@@ -46,16 +46,6 @@ namespace samurai
             m_kernel.prepare(direction, input, n_cells, buffer);
         }
 
-        const Kernel& kernel() const
-        {
-            return m_kernel;
-        }
-
-        double scalar() const
-        {
-            return m_scalar;
-        }
-
       private:
 
         Kernel m_kernel;
@@ -87,16 +77,6 @@ namespace samurai
             {
                 flux[c] += other[c];
             }
-        }
-
-        const First& first() const
-        {
-            return m_first;
-        }
-
-        const Second& second() const
-        {
-            return m_second;
         }
 
       private:

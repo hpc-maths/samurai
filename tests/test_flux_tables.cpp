@@ -124,9 +124,12 @@ namespace samurai
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                          EXPECT_TRUE(detail::flux_tables_applicable<cfg>(mesh, 0));
-                          EXPECT_FALSE(detail::flux_tables_applicable<cfg>(mesh, 1));
-                          EXPECT_FALSE(detail::flux_tables_applicable<cfg>(mesh, -1));
+                          for (std::size_t d = 0; d < 2; ++d)
+                          {
+                              EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, d), FluxTablesFallback::none);
+                              EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, d), FluxTablesFallback::finer_level_flux);
+                              EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, -1, d), FluxTablesFallback::finer_level_flux);
+                          }
 
                           auto input = make_input<Field>(mesh, 0.5);
 
@@ -150,7 +153,7 @@ namespace samurai
 
                           // a stencil larger than the ghost width of the mesh is left to the explicit application, which throws
                           using wide_cfg = FluxConfig<SchemeType::NonLinear, 6, Field, Field>;
-                          EXPECT_FALSE(detail::flux_tables_applicable<wide_cfg>(mesh, 0));
+                          EXPECT_EQ(detail::flux_tables_fallback<wide_cfg>(mesh, 0, 0), FluxTablesFallback::stencil_too_large);
                       });
 
         // a periodic direction
@@ -158,7 +161,7 @@ namespace samurai
         auto mesh   = mra::make_mesh(Box<double, 2>({0., 0.}, {1., 1.}), config);
         using Field = VectorField<decltype(mesh), double, 2>;
         using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-        EXPECT_FALSE(detail::flux_tables_applicable<cfg>(mesh, 0));
+        EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 0), FluxTablesFallback::periodic_direction);
     }
 
     // the flux tables are not recorded while a mesh without the flag evaluates the scheme
@@ -192,7 +195,6 @@ namespace samurai
                                using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
                                EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 0), FluxTablesFallback::periodic_direction);
                                EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 1), FluxTablesFallback::none);
-                               EXPECT_FALSE(detail::flux_tables_applicable<cfg>(mesh, 0));
                                EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, 1), FluxTablesFallback::finer_level_flux);
 
                                auto input  = make_input<Field>(mesh, 0.5);

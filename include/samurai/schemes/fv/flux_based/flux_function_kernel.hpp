@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <type_traits>
 
 #include "../../../arguments.hpp"
 #include "../../../field/concepts.hpp"
@@ -221,22 +222,6 @@ namespace samurai
                 }
                 return FluxTablesFallback::none;
             }
-        }
-
-        /**
-         * Whether the flux tables evaluate all the directions of the scheme on this mesh.
-         */
-        template <class cfg, class Mesh>
-        bool flux_tables_applicable(const Mesh& mesh, int finer_level_flux)
-        {
-            for (std::size_t d = 0; d < cfg::dim; ++d)
-            {
-                if (flux_tables_fallback<cfg>(mesh, finer_level_flux, d) != FluxTablesFallback::none)
-                {
-                    return false;
-                }
-            }
-            return true;
         }
 
         /**
