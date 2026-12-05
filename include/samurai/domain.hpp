@@ -4,10 +4,9 @@
 #pragma once
 
 #include <array>
-#include <cassert>
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
-#include <vector>
 
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
@@ -51,12 +50,24 @@ namespace samurai
         // The domain at every level.
         const ca_type& cells() const;
 
-        // The inner cells of the domain at the finest level reachable from
-        // outside through the diagonal `direction` only.
+        /**
+         * The cells of the domain at the finest level whose neighbours along
+         * every non-zero component of `direction` are outside the domain.
+         *
+         * @param direction components in {-1, 0, 1}, at least two of them
+         * non-zero: a corner in 2D, a corner or an edge in 3D.
+         * @throws std::invalid_argument for any other direction.
+         */
         const lca_type& corner(const DirectionVector<dim>& direction) const;
 
-        // The cells of the domain at `level` whose neighbour in the cartesian
-        // `direction` is outside the domain.
+        /**
+         * The cells of the domain at `level` whose neighbour in `direction` is
+         * outside the domain.
+         *
+         * @param direction a cartesian direction: one component equal to 1 or
+         * -1, the others 0.
+         * @throws std::invalid_argument for any other direction.
+         */
         const lca_type& face(std::size_t level, const DirectionVector<dim>& direction) const;
 
         void set_origin_point(const coords_t& origin_point);
@@ -68,10 +79,24 @@ namespace samurai
         void construct_corners(std::size_t max_level);
         void construct_faces();
 
+        // A direction with components in {-1, 0, 1} read as a number in base 3.
+        static constexpr std::size_t n_direction_codes = []
+        {
+            std::size_t n = 1;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                n *= 3;
+            }
+            return n;
+        }();
+
+        static std::size_t n_unit_components(const DirectionVector<dim>& direction);
+        static std::size_t corner_index(const DirectionVector<dim>& direction);
         static std::size_t face_index(const DirectionVector<dim>& direction);
 
         ca_type m_cells;
-        std::vector<lca_type> m_corners;
+        // Indexed by corner_index: the slots of the other directions stay empty.
+        std::array<lca_type, n_direction_codes> m_corners;
         std::array<ca_type, 2 * dim> m_faces;
     };
 
@@ -89,34 +114,58 @@ namespace samurai
         return m_cells;
     }
 
+    // The number of non-zero components of `direction`, or 0 when one of its
+    // components is not in {-1, 0, 1}.
     template <class CellArray>
-    auto Domain<CellArray>::corner(const DirectionVector<dim>& direction) const -> const lca_type&
+    std::size_t Domain<CellArray>::n_unit_components(const DirectionVector<dim>& direction)
     {
-        std::size_t i           = 0;
-        std::size_t i_direction = 0;
-        for_each_diagonal_direction<dim>(
-            [&](const auto& dir)
+        std::size_t n = 0;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            if (direction[d] < -1 || direction[d] > 1)
             {
-                if (dir == direction)
-                {
-                    i_direction = i;
-                }
-                ++i;
-            });
-
-        return m_corners[i_direction];
+                return 0;
+            }
+            n += direction[d] != 0 ? std::size_t{1} : std::size_t{0};
+        }
+        return n;
     }
 
     template <class CellArray>
-    SAMURAI_INLINE std::size_t Domain<CellArray>::face_index(const DirectionVector<dim>& direction)
+    std::size_t Domain<CellArray>::corner_index(const DirectionVector<dim>& direction)
     {
-        assert(is_cartesian(direction) && "a face of the domain needs a cartesian direction");
+        if (n_unit_components(direction) < 2)
+        {
+            throw std::invalid_argument(
+                "a corner of the domain needs a direction with components in {-1, 0, 1}, at least two of them non-zero");
+        }
+        std::size_t code = 0;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            code = 3 * code + static_cast<std::size_t>(direction[d] + 1);
+        }
+        return code;
+    }
+
+    template <class CellArray>
+    std::size_t Domain<CellArray>::face_index(const DirectionVector<dim>& direction)
+    {
+        if (n_unit_components(direction) != 1)
+        {
+            throw std::invalid_argument("a face of the domain needs a cartesian direction");
+        }
         const std::size_t d = find_direction_index(direction);
         return 2 * d + (direction[d] > 0 ? 0 : 1);
     }
 
     template <class CellArray>
-    SAMURAI_INLINE auto Domain<CellArray>::face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
+    auto Domain<CellArray>::corner(const DirectionVector<dim>& direction) const -> const lca_type&
+    {
+        return m_corners[corner_index(direction)];
+    }
+
+    template <class CellArray>
+    auto Domain<CellArray>::face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
     {
         return m_faces[face_index(direction)][level];
     }
@@ -164,7 +213,6 @@ namespace samurai
             // translate(domain, 0) = domain, making the union contain the domain itself
             // and the difference empty. This is the correct formula for both true corner
             // directions (all components ±1) and edge directions in 3D (one zero component).
-            m_corners.clear();
             const auto& domain_lca = m_cells[max_level];
             for_each_diagonal_direction<dim>(
                 [&](const auto& direction)
@@ -192,7 +240,9 @@ namespace samurai
                             {
                                 [&]<std::size_t... I>(std::index_sequence<I...>)
                                 {
-                                    m_corners.push_back(difference(domain_lca, union_(translate(domain_lca, nonzero_shifts[I])...)).to_lca());
+                                    m_corners[corner_index(direction)] = difference(domain_lca,
+                                                                                    union_(translate(domain_lca, nonzero_shifts[I])...))
+                                                                             .to_lca();
                                 }(std::make_index_sequence<n_shifts()>{});
                             }
                         });
@@ -208,10 +258,9 @@ namespace samurai
         ScopedTimer timer("construct_domain_faces");
 
         for_each_cartesian_direction<dim>(
-            [&](std::size_t, const auto& direction)
+            [&](const auto& direction)
             {
                 auto& faces = m_faces[face_index(direction)];
-                faces.clear();
                 faces.set_origin_point(m_cells.origin_point());
                 faces.set_scaling_factor(m_cells.scaling_factor());
                 for (std::size_t level = 0; level <= ca_type::max_size; ++level)

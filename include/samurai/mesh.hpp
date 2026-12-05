@@ -1103,6 +1103,8 @@ namespace samurai
         return lca_type(lcl);
     }
 
+    // See Domain::corner: throws std::invalid_argument unless `direction` has
+    // components in {-1, 0, 1}, at least two of them non-zero.
     template <class D, class Config>
     auto Mesh_base<D, Config>::corner(const DirectionVector<dim>& direction) const -> const lca_type&
     {
@@ -1111,7 +1113,7 @@ namespace samurai
 
     // The cells of the domain at `level` next to its face in the cartesian
     // `direction`: those whose neighbour in that direction is outside the
-    // domain.
+    // domain. Throws std::invalid_argument for a non-cartesian `direction`.
     template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::domain_face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
     {
