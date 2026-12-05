@@ -13,6 +13,7 @@ The page has one section per part of the implementation:
 - {ref}`reference-entry-tables-family` states the contract of a family;
 - {ref}`reference-entry-tables-stencil` and {ref}`reference-entry-tables-children` describe the two families of the library;
 - {ref}`reference-entry-tables-cells` describes how a kernel reads and writes fields;
+- {ref}`reference-entry-tables-ghosts` lists the tables of the ghost update;
 - {ref}`reference-entry-tables-errors`, {ref}`reference-entry-tables-tests` and {ref}`reference-entry-tables-limits` list the errors, the tests and the known limits.
 
 (reference-entry-tables-design)=
@@ -306,7 +307,7 @@ The pool of the table opens with `run[k]` and `dx[k]` for each stencil cell `k`,
 Then it holds, from `at`, the storage index `start[g]` of the first cell of each run `g` of the stencil of the cell `first`.
 The cell `x` of the row has its stencil cell `k` at the storage index `start[run[k]] + dx[k] + shifted_position(x, shift[k]) - shifted_position(first[0], shift[k])`, `dx[k]` being its offset along $x$ from the first cell of its run.
 A row is valid only when this formula holds for all its cells, that is when each run stays in one interval of the reference mesh along the row.
-A kernel that reads rows, such as `predict_row`, gets the starts with `detail::run_starts(row, pool, n_runs)`.
+A kernel that reads rows, such as `project_row` or `predict_row`, gets the starts with `detail::run_starts<n_runs>(row, pool)`, a `std::span` of `n_runs` storage indices.
 
 ### Recording
 
@@ -405,6 +406,31 @@ Taking the operands by value also copies a number operand once: `v[c] /= v[c][0]
 The concept `detail::cell_operands<A, B>` keeps an operator only when one operand at least is a cell and the cells have the same size; otherwise the operator leaves the overload set.
 `zero_value(field)` is a zero of the type of one cell: a number, or a `CellValue` of `n_comp` zeros.
 
+(reference-entry-tables-ghosts)=
+
+## Tables of the ghost update
+
+The projection, prediction, boundary conditions and periodic copies of the ghost update read their cells from these tables, all in `samurai::detail`.
+Their parameters are the level and, where they apply, the direction and the ghost layer.
+
+| Table | Header | Family | Cells | Read by |
+| --- | --- | --- | --- | --- |
+| `field_projection_table<dim>` | `algorithm/ghost_entries.hpp` | stencil | the projection ghosts and their children | `update_ghost_mr`, row kernel `project_row` |
+| `field_prediction_table<dim, radius>` | `algorithm/ghost_entries.hpp` | stencil | the prediction ghosts and the coarse cells within `radius` of their parent | `update_ghost_mr`, row kernel `predict_row` |
+| `bc_projection_table` | `bc/outer_ghost_tables.hpp` | children | the B.C. ghosts filled with the mean of their children | `project_bc` |
+| `bc_prediction_table` | `bc/outer_ghost_tables.hpp` | stencil | the B.C. ghosts below a coarser B.C. layer, after their parent | `predict_bc` |
+| `boundary_cell_extrapolation_table`, `inner_ghost_extrapolation_table` | `bc/outer_ghost_tables.hpp` | stencil | the line stencils of the further ghost layers | `update_further_ghosts_by_polynomial_extrapolation` |
+| `corner_extrapolation_table`, `corner_mirror_table` | `bc/outer_ghost_tables.hpp` | stencil | the diagonal corner ghosts, extrapolated or mirrored | `update_outer_corners_by_polynomial_extrapolation` |
+| `corner_copies_table` | `bc/outer_ghost_tables.hpp` | `CornerCopiesFamily` | the off-diagonal corner ghosts, copies of the diagonal one | `update_outer_corners_by_polynomial_extrapolation` |
+| `corner_below_table` | `bc/outer_ghost_tables.hpp` | stencil | the corner ghosts of the coarser levels, after their corner-most child | `project_corner_below` |
+| `periodic_copies` | `algorithm/update_periodic.hpp` | key written by hand | the rows of periodic ghosts and of their images on this rank | `update_ghost_periodic`, `update_tag_periodic` |
+| `periodic_exchange_rows<from>` | `algorithm/update_periodic.hpp` | key written by hand | the rows sent to or received from one MPI neighbour | `update_ghost_periodic`, `update_tag_periodic` |
+
+`bc_projection_table` and `bc_prediction_table` find the cells along the boundary through `domain_boundary_outer_layer`, which intersects the cells of a level with the face of the domain, `mesh.domain_face(level, direction)`.
+The mesh computes the faces once for every level, as it does for its corners.
+`CornerCopiesFamily` keeps a pool range per corner cell, since the number of copies depends on the ghost width and on the direction.
+The periodic keys emit pairs of rows, `at[0]` and `at[1]`, in the same order on both ranks of an exchange.
+
 (reference-entry-tables-errors)=
 
 ## Errors
@@ -428,9 +454,12 @@ With tables, no kernel has run when the exception comes out; without tables, the
 
 | File | What it checks |
 | --- | --- |
-| `tests/test_entry_table.cpp` | the engine with keys written by hand: the same entries with and without tables, one table per key, eight threads, copy, move and swap of the store |
-| `tests/test_stencil_table.cpp` | the families: the cells of `for_each_stencil` in 1D, 2D and 3D, periodic or not; `LevelStencil`; `MissingCells::skip` and the exceptions; parameters; a family written in the test; cell references |
-| `tests/entry_table_test_utils.hpp` | what the tests share: `WithEntryTables`, `fill_all`, `same_bits`, `with_adapted_field` |
+| `tests/test_entry_table.cpp` | the engine with keys written by hand: the same entries with and without tables, one table per key, eight threads, copy, move and swap of the store; the ghost update of fields on different meshes, or sharing a mesh from two threads; the NaN check of the extrapolation |
+| `tests/test_stencil_table.cpp` | the families: the cells of `for_each_stencil` in 1D, 2D and 3D, periodic or not; `LevelStencil`; `MissingCells::skip` and the exceptions; parameters; a family written in the test; cell references; the runs of a stencil and one pool index per run |
+| `tests/test_entry_table_ghosts.cpp`, `tests/test_entry_table_ghosts_3d.cpp` | the ghost update, scalar and vector fields: the ghosts inside the domain bit-identical to those of the field operators they replace, the ghosts outside the domain the same with and without tables |
+| `tests/test_periodic.cpp`, `tests/test_domain_with_hole.cpp` | `update_tag_periodic` when a row of ghosts overlaps its images; the faces of a domain with a hole, before and after adaptation |
+| `tests/mpi/test_ghost_update_parallel.cpp` | the periodic tags do not depend on the decomposition |
+| `tests/entry_table_test_utils.hpp`, `tests/entry_table_ghost_test_utils.hpp` | what the tests share: `WithEntryTables`, `fill_all`, `same_bits`, `with_adapted_field`; the comparison of the ghosts with the field operators |
 
 Each test of the families runs with and without tables, through `WithEntryTables`, which overrides `SAMURAI_ENTRY_TABLES`; the tests that count recordings run with tables only.
 A change to a family is checked by comparing what the table gives with what the operation it replaces gives, bit for bit, on an adapted mesh.
