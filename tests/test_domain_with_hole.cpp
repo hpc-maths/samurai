@@ -7,6 +7,7 @@
 #include <samurai/algorithm/update.hpp>
 #include <samurai/bc.hpp>
 #include <samurai/domain_builder.hpp>
+#include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
 #include <samurai/schemes/fv.hpp>
 
@@ -203,4 +204,50 @@ namespace samurai
         check_ghost_update_at_reentrant_corner(true);
     }
 
+    // mesh.domain_face(level, direction) is computed once from the domain and
+    // carried over when the mesh adapts: it stays the cells of the domain
+    // whose neighbour in that direction is outside the domain, around the hole
+    // too, at every level.
+    TEST(domain_builder, domain_faces_follow_the_domain)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = 2;
+        DomainBuilder<dim> domain({-2., -2.}, {2., 2.});
+        domain.remove({-1., -1.}, {1., 1.});
+
+        auto mesh_cfg = mesh_config<dim>().min_level(2).max_level(5).disable_args_parse();
+        auto mesh     = mra::make_mesh(domain, mesh_cfg);
+        using lca_t   = typename decltype(mesh)::lca_type;
+
+        auto check = [&](const char* when)
+        {
+            for (std::size_t level = 0; level <= mesh.max_level(); ++level)
+            {
+                const auto& d = mesh.domain(level);
+                for_each_cartesian_direction<dim>(
+                    [&](const auto& direction)
+                    {
+                        const lca_t expected(difference(d, translate(d, -direction)));
+                        EXPECT_TRUE(mesh.domain_face(level, direction) == expected)
+                            << when << ", level " << level << ", direction " << direction[0] << " " << direction[1];
+                    });
+            }
+        };
+        check("built");
+
+        auto u = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          u[cell] = std::tanh(20. * (cell.center(0) + cell.center(1)));
+                      });
+        u.get_bc().clear();
+        make_bc<Dirichlet<1>>(u, 0.);
+        auto adapt      = make_MRAdapt(u);
+        auto mra_config = samurai::mra_config().epsilon(1e-3);
+        adapt(mra_config);
+        check("adapted");
+    }
 }

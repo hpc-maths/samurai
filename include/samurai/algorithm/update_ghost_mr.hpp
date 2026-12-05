@@ -34,7 +34,9 @@
 //     accumulate at corners — hence the subdomain -> periodic -> dim ordering.
 
 #include <algorithm>
+#include <cassert>
 #include <iterator>
+#include <type_traits>
 #include <vector>
 
 #include "../algorithm.hpp"
@@ -43,6 +45,7 @@
 #include "../numeric/projection.hpp"
 #include "../timers.hpp"
 
+#include "ghost_entries.hpp"      // field_projection_table, field_prediction_table
 #include "update_outer_ghost.hpp" // update_outer_ghosts
 #include "update_periodic.hpp"    // update_ghost_periodic
 #include "update_subdomain.hpp"   // outer_subdomain_corner
@@ -194,10 +197,34 @@ namespace samurai::detail
     template <class Field, class... Fields>
     void update_ghost_mr_aggregated(Field& field, Fields&... other_fields)
     {
-        using mesh_id_t                  = typename Field::mesh_t::mesh_id_t;
+        constexpr std::size_t dim        = Field::dim;
         constexpr std::size_t pred_order = Field::mesh_t::config_t::prediction_stencil_radius;
+        const auto projected_ghosts      = field_projection_table<dim>();
+        const auto predicted_ghosts      = field_prediction_table<dim, pred_order>();
 
-        auto& mesh            = field.mesh();
+        // Field by field, each on the tables of its own mesh: the fields need
+        // not share a mesh.
+        // row kernels: the rows the tables keep, not one entry per cell
+        auto project = [&](auto& f, std::size_t level)
+        {
+            for_each_table_entry(f.mesh(),
+                                 projected_ghosts(level),
+                                 [&](const auto& row, std::span<const std::size_t> pool)
+                                 {
+                                     project_row(f, row, pool);
+                                 });
+        };
+        auto predict = [&](auto& f, std::size_t level)
+        {
+            for_each_table_entry(f.mesh(),
+                                 predicted_ghosts(level),
+                                 [&](const auto& row, std::span<const std::size_t> pool)
+                                 {
+                                     predict_row<pred_order>(f, row, pool);
+                                 });
+        };
+
+        const auto& mesh      = field.mesh();
         auto max_level        = mesh.max_level();
         std::size_t min_level = 0;
 
@@ -222,18 +249,15 @@ namespace samurai::detail
 
             if (level > min_level)
             {
-                auto set_at_levelm1 = intersection(mesh[mesh_id_t::reference][level], mesh[mesh_id_t::proj_cells][level - 1]).on(level - 1);
-                set_at_levelm1.apply_op(variadic_projection(field, other_fields...));
+                project(field, level - 1);
+                (project(other_fields, level - 1), ...);
             }
         }
 
         for (std::size_t level = min_level + 1; level <= max_level; ++level)
         {
-            auto pred_ghosts = difference(mesh[mesh_id_t::all_cells][level],
-                                          union_(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::proj_cells][level]));
-            auto expr        = intersection(pred_ghosts, mesh.subdomain(level), mesh[mesh_id_t::all_cells][level - 1]).on(level);
-
-            expr.apply_op(variadic_prediction<pred_order, false>(field, other_fields...));
+            predict(field, level);
+            (predict(other_fields, level), ...);
             exchange_subdomains_merged(level, field, other_fields...);
             update_ghost_periodic(level, field, other_fields...);
         }

@@ -6,6 +6,7 @@
 // expression, the same with and without tables, and the kernel reads and
 // writes scalar and vector fields through CellRef.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1303,5 +1304,91 @@ namespace samurai
                 EXPECT_EQ(count(shifted(level, direction_t{100000, -100000}, Side::right, none)), 0u);
                 EXPECT_EQ(count(shifted(level, right, Side::right, std::array<int, 2>{-1, 0})), mesh[mesh_id_t::cells][level].nb_cells());
             });
+    }
+
+    // The cells of a stencil grouped in runs: same level shift, same offsets
+    // along y, consecutive offsets along x, whatever their order.
+    TEST(stencil_table, runs_of_a_stencil)
+    {
+        constexpr std::size_t N = 8;
+        //                              0  1   2  3  4   5  6  7
+        const std::array<std::ptrdiff_t, N> shifts{0, 0, 0, 0, 0, 0, 0, -1};
+        const std::array<std::ptrdiff_t, N * 2> offsets{0,
+                                                        0, // run 0, the cell
+                                                        1,
+                                                        0, // run 0
+                                                        -1,
+                                                        0, // run 0
+                                                        3,
+                                                        0, // run 1: a gap at x = 2
+                                                        0,
+                                                        1, // run 2: another row
+                                                        1,
+                                                        1, // run 2
+                                                        1,
+                                                        0, // run 0, again
+                                                        0,
+                                                        0}; // run 3: another level
+        const auto runs = detail::stencil_runs(detail::StencilLayout<N, 2>{shifts, offsets});
+        ASSERT_EQ(runs.count, 4u);
+        EXPECT_EQ(runs.x_min[0], -1);
+        EXPECT_EQ(runs.x_max[0], 1);
+        EXPECT_EQ(runs.x_min[1], 3);
+        EXPECT_EQ(runs.x_max[1], 3);
+        EXPECT_EQ(runs.x_min[2], 0);
+        EXPECT_EQ(runs.x_max[2], 1);
+        EXPECT_EQ(shifts[runs.cell[3]], -1);
+        // runs 0 and 1 are on one row, apart: they share its lookup
+        const std::array<std::size_t, 4> lookup{0, 0, 2, 3};
+        EXPECT_TRUE(std::equal(lookup.begin(), lookup.end(), runs.lookup.begin()));
+        const std::array<std::size_t, N> run{0, 0, 0, 1, 2, 2, 0, 3};
+        const std::array<std::ptrdiff_t, N> dx{1, 2, 0, 0, 0, 1, 2, 0};
+        EXPECT_EQ(runs.run, run);
+        EXPECT_EQ(runs.dx, dx);
+    }
+
+    // A row of a stencil table keeps one storage index per run of the
+    // stencil, and the kernel still sees every cell of it.
+    TEST(stencil_table, one_index_per_run)
+    {
+        with_adapted_field<2>(false,
+                              [](auto& u)
+                              {
+                                  const WithEntryTables on(true);
+                                  const auto& mesh = u.mesh();
+                                  using value_t    = typename std::decay_t<decltype(mesh)>::interval_t::value_t;
+                                  auto offset      = [&](std::size_t level, std::ptrdiff_t x, std::ptrdiff_t y)
+                                  {
+                                      return memory_offset(mesh, {level, static_cast<value_t>(x), static_cast<value_t>(y)});
+                                  };
+                                  // the star stencil: 3 runs, the row of the cell and the rows above and below
+                                  const auto star = stencil_table(
+                                      [](const auto& m, std::size_t level)
+                                      {
+                                          using m_id_t = typename std::decay_t<decltype(m)>::mesh_id_t;
+                                          return self(m[m_id_t::cells][level]);
+                                      },
+                                      star_stencil<2, 1>(),
+                                      MissingCells::skip);
+                                  const auto level = mesh.max_level();
+                                  const auto key   = star(level);
+                                  std::size_t n    = 0;
+                                  for_each_entry(mesh,
+                                                 key,
+                                                 [&](const auto& s)
+                                                 {
+                                                     // left, center, right are next to each other in storage
+                                                     EXPECT_EQ(s[0].index + 1, s[1].index);
+                                                     EXPECT_EQ(s[1].index + 1, s[2].index);
+                                                     EXPECT_EQ(s[1].index, offset(level, s.coords[0], s.coords[1]));
+                                                     EXPECT_EQ(s[3].index, offset(level, s.coords[0], s.coords[1] - 1));
+                                                     EXPECT_EQ(s[4].index, offset(level, s.coords[0], s.coords[1] + 1));
+                                                     ++n;
+                                                 });
+                                  EXPECT_GT(n, 0u);
+                                  const auto& table = mesh.entry_tables().get(key, mesh);
+                                  // the run and the offset along x of the 5 cells, then 3 indices per row
+                                  EXPECT_EQ(table.pool.size(), 2 * 5 + 3 * table.entries.size());
+                              });
     }
 }

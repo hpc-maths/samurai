@@ -234,6 +234,7 @@ namespace samurai
         void to_stream(std::ostream& os) const;
 
         const lca_type& corner(const DirectionVector<dim>& direction) const;
+        const lca_type& domain_face(std::size_t level, const DirectionVector<dim>& direction) const;
 
         CellOwnership& cell_ownership();
         const CellOwnership& cell_ownership() const;
@@ -267,6 +268,7 @@ namespace samurai
         void complete_reference_from_neighbours();
         lca_type outer_ghost_sources(std::size_t fine_level) const;
         void construct_corners();
+        void construct_domain_faces();
         void update_sub_mesh();
         void renumbering();
         void find_neighbourhood();
@@ -296,6 +298,7 @@ namespace samurai
         mesh_t m_cells;
         ca_type m_union;
         std::vector<lca_type> m_corners;
+        std::array<ca_type, 2 * dim> m_domain_faces; // see domain_face()
         std::vector<mpi_subdomain_t> m_mpi_neighbourhood;
         coords_t m_gravity_center;
 
@@ -373,6 +376,7 @@ namespace samurai
 
         construct_subdomain();
         construct_corners();
+        construct_domain_faces();
         exchange_neighbour_meshes();
         finalize_mesh(domain_ref.origin_point(), domain_ref.scaling_factor());
     }
@@ -411,6 +415,7 @@ namespace samurai
         construct_subdomain();
         m_domain = m_subdomain;
         construct_corners();
+        construct_domain_faces();
         exchange_neighbour_meshes();
         finalize_mesh(domain_builder.origin_point(), m_config.scaling_factor());
     }
@@ -430,6 +435,7 @@ namespace samurai
         construct_subdomain();
         construct_domain();
         construct_corners();
+        construct_domain_faces();
         exchange_neighbour_meshes();
         finalize_mesh(ca.origin_point(), ca.scaling_factor());
     }
@@ -438,6 +444,7 @@ namespace samurai
     SAMURAI_INLINE Mesh_base<D, Config>::Mesh_base(const ca_type& ca, const self_type& ref_mesh)
         : m_domain(ref_mesh.m_domain)
         , m_corners(ref_mesh.m_corners) // they depend on the domain alone
+        , m_domain_faces(ref_mesh.m_domain_faces)
         , m_mpi_neighbourhood(ref_mesh.m_mpi_neighbourhood)
         , m_config(ref_mesh.m_config)
     {
@@ -752,6 +759,10 @@ namespace samurai
         m_domain.set_origin_point(origin_point);
         m_subdomain.set_origin_point(origin_point);
         m_union.set_origin_point(origin_point);
+        for (auto& faces : m_domain_faces)
+        {
+            faces.set_origin_point(origin_point);
+        }
         for (std::size_t i = 0; i < static_cast<std::size_t>(mesh_id_t::count); ++i)
         {
             m_cells[i].set_origin_point(origin_point);
@@ -770,6 +781,10 @@ namespace samurai
         m_domain.set_scaling_factor(scaling_factor);
         m_subdomain.set_scaling_factor(scaling_factor);
         m_union.set_scaling_factor(scaling_factor);
+        for (auto& faces : m_domain_faces)
+        {
+            faces.set_scaling_factor(scaling_factor);
+        }
         for (std::size_t i = 0; i < static_cast<std::size_t>(mesh_id_t::count); ++i)
         {
             m_cells[i].set_scaling_factor(scaling_factor);
@@ -982,6 +997,7 @@ namespace samurai
         swap(m_mpi_neighbourhood, mesh.m_mpi_neighbourhood);
         swap(m_union, mesh.m_union);
         swap(m_corners, mesh.m_corners);
+        swap(m_domain_faces, mesh.m_domain_faces);
         swap(m_gravity_center, mesh.m_gravity_center);
         swap(m_config, mesh.m_config);
         m_entry_tables.swap(mesh.m_entry_tables);
@@ -1150,6 +1166,41 @@ namespace samurai
         return m_corners[i_direction];
     }
 
+    // The cells of the domain at `level` next to its face in the cartesian
+    // `direction`: those whose neighbour in that direction is outside the
+    // domain. Like the corners, they depend on the domain alone, and are
+    // computed once for every level instead of at each use.
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::construct_domain_faces()
+    {
+        ScopedTimer timer("construct_domain_faces");
+
+        for_each_cartesian_direction<dim>(
+            [&](std::size_t d, const auto& direction)
+            {
+                auto& faces = m_domain_faces[2 * d + (direction[d] > 0 ? 0 : 1)];
+                faces.clear();
+                faces.set_origin_point(m_domain.origin_point());
+                faces.set_scaling_factor(m_domain.scaling_factor());
+                for (std::size_t level = 0; level <= ca_type::max_size; ++level)
+                {
+                    const auto& domain = m_domain[level];
+                    if (!domain.empty())
+                    {
+                        faces[level] = lca_type(difference(domain, translate(domain, -direction)));
+                    }
+                }
+            });
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::domain_face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
+    {
+        assert(is_cartesian(direction) && "domain_face: a cartesian direction");
+        const std::size_t d = find_direction_index(direction);
+        return m_domain_faces[2 * d + (direction[d] > 0 ? 0 : 1)][level];
+    }
+
 #ifdef SAMURAI_WITH_PETSC
     template <class D, class Config>
     SAMURAI_INLINE samurai::petsc::CellOwnership& Mesh_base<D, Config>::cell_ownership()
@@ -1194,7 +1245,8 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh);
-            neighbour.mesh.clear_entry_tables(); // the cells were received in place
+            neighbour.mesh.m_domain_faces = m_domain_faces; // they depend on the domain alone
+            neighbour.mesh.clear_entry_tables();            // the cells were received in place
         }
 
         mpi::wait_all(req.begin(), req.end());
@@ -1239,7 +1291,8 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh.m_subdomain);
-            neighbour.mesh.m_domain = m_domain;
+            neighbour.mesh.m_domain       = m_domain;
+            neighbour.mesh.m_domain_faces = m_domain_faces;
             neighbour.mesh.clear_entry_tables(); // the subdomain was received in place
 #ifdef SAMURAI_WITH_PETSC
             neighbour.mesh.compute_gravity_center();

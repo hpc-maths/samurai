@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -35,6 +36,11 @@
 // alone name the table. The function runs when the table is recorded and, when
 // it returns a LevelStencil, at each call too, for the level shifts the kernel
 // sees.
+//
+// The kernel sees every cell of the stencil, but a row of the table keeps one
+// storage index per run of the stencil only, the cells that differ by
+// consecutive offsets along x on one row of one level (detail::StencilRuns):
+// they are next to each other in storage.
 namespace samurai
 {
     // A stencil whose cells may sit at other levels than the cell it is laid
@@ -85,22 +91,119 @@ namespace samurai
             return shift >= 0 ? v * (std::ptrdiff_t{1} << shift) : v >> (-shift);
         }
 
-        // Consecutive cells of a set, from `first`, and their stencils: the
-        // cell x of the row has the stencil cell k at the storage index
-        // at[k] + shifted_position(x, shift[k]) - shifted_position(first[0], shift[k]).
-        template <std::size_t N, std::size_t dim>
+        // Consecutive cells of a set, from `first`, and their stencils: `at` is
+        // where the pool of the table keeps, for the cell `first`, the storage
+        // index of the first cell of each run of the stencil (StencilRuns).
+        template <std::size_t dim>
         struct StencilRow
         {
             std::size_t len;
             std::array<std::ptrdiff_t, dim> first;
-            std::array<std::size_t, N> at;
+            std::size_t at;
         };
 
-        // The storage index of the stencil cell k of the cell x of `row`.
-        template <std::size_t N, std::size_t dim>
-        std::size_t stencil_index(const StencilRow<N, dim>& row, std::size_t k, std::ptrdiff_t x, std::ptrdiff_t shift)
+        // The storage indices of the first cells of the `n_runs` runs of the
+        // stencil of the first cell of `row`, for a kernel that reads rows.
+        template <std::size_t n_runs, std::size_t dim>
+        std::span<const std::size_t, n_runs> run_starts(const StencilRow<dim>& row, std::span<const std::size_t> pool)
         {
-            return row.at[k] + static_cast<std::size_t>(shifted_position(x, shift) - shifted_position(row.first[0], shift));
+            return pool.subspan(row.at).template first<n_runs>();
+        }
+
+        // A stencil as the tables keep it: the level shift of each cell, and
+        // its offsets, offsets[k * dim + d] for the cell k.
+        template <std::size_t N, std::size_t dim>
+        struct StencilLayout
+        {
+            std::array<std::ptrdiff_t, N> shifts;
+            std::array<std::ptrdiff_t, N * dim> offsets;
+        };
+
+        // The runs of a stencil: its cells grouped by level shift and offsets
+        // along y and z, then by consecutive offsets along x. The cells of a run
+        // that are all in the reference mesh are in one of its intervals, next
+        // to each other in storage, so that a row keeps one storage index per
+        // run, the one of its first cell, and finds the others from it. The runs
+        // come in the order of their first cell in the stencil, then along x.
+        template <std::size_t N>
+        struct StencilRuns
+        {
+            std::size_t count = 0;
+            std::array<std::size_t, N> cell{};     // a cell of each run, for its level shift and its offsets along y and z
+            std::array<std::size_t, N> lookup{};   // the first run on the row of each run: they share its lookup
+            std::array<std::ptrdiff_t, N> x_min{}; // the offsets along x of the first and the last cell of each run
+            std::array<std::ptrdiff_t, N> x_max{};
+            std::array<std::size_t, N> run{};   // the run of each cell of the stencil
+            std::array<std::ptrdiff_t, N> dx{}; // its offset along x from the first cell of its run
+        };
+
+        // Whether the stencil cells j and k are on one row: same level shift,
+        // same offsets along y and z.
+        template <std::size_t N, std::size_t dim>
+        bool same_stencil_row(const StencilLayout<N, dim>& layout, std::size_t j, std::size_t k)
+        {
+            bool same = layout.shifts[j] == layout.shifts[k];
+            for (std::size_t d = 1; d < dim && same; ++d)
+            {
+                same = layout.offsets[j * dim + d] == layout.offsets[k * dim + d];
+            }
+            return same;
+        }
+
+        // The cells on one row of the stencil are all grouped when its first
+        // cell comes: the runs of a row are made together.
+        template <std::size_t N, std::size_t dim>
+        StencilRuns<N> stencil_runs(const StencilLayout<N, dim>& layout)
+        {
+            StencilRuns<N> runs;
+            std::array<bool, N> done{};
+            for (std::size_t k = 0; k < N; ++k)
+            {
+                if (done[k])
+                {
+                    continue;
+                }
+                // the offsets along x of the cells on the row of the cell k
+                std::array<std::ptrdiff_t, N> xs{};
+                std::size_t n = 0;
+                for (std::size_t j = k; j < N; ++j)
+                {
+                    if (!done[j] && same_stencil_row(layout, j, k))
+                    {
+                        xs[n++] = layout.offsets[j * dim];
+                    }
+                }
+                std::sort(xs.begin(), xs.begin() + static_cast<std::ptrdiff_t>(n));
+                const std::size_t first_run = runs.count;
+                for (std::size_t m = 0; m < n; ++m)
+                {
+                    if (m == 0 || xs[m] > xs[m - 1] + 1)
+                    {
+                        runs.cell[runs.count]   = k;
+                        runs.lookup[runs.count] = first_run;
+                        runs.x_min[runs.count]  = xs[m];
+                        ++runs.count;
+                    }
+                    runs.x_max[runs.count - 1] = xs[m];
+                }
+                for (std::size_t j = k; j < N; ++j)
+                {
+                    if (done[j] || !same_stencil_row(layout, j, k))
+                    {
+                        continue;
+                    }
+                    const auto x  = layout.offsets[j * dim];
+                    std::size_t g = first_run;
+                    while (x > runs.x_max[g])
+                    {
+                        ++g;
+                    }
+                    runs.run[j] = g;
+                    runs.dx[j]  = x - runs.x_min[g];
+                    done[j]     = true;
+                }
+            }
+            return runs;
         }
 
         // A stencil given as a Stencil, on the level of the cell, or as a LevelStencil.
@@ -117,17 +220,25 @@ namespace samurai
         }
 
         template <std::size_t N, std::size_t dim>
-        void
-        split_stencil(const LevelStencil<N, dim>& stencil, std::array<std::ptrdiff_t, N>& shifts, std::array<std::ptrdiff_t, N * dim>& offsets)
+        std::array<std::ptrdiff_t, N> level_shifts_of(const LevelStencil<N, dim>& stencil)
         {
+            std::array<std::ptrdiff_t, N> shifts;
+            std::copy(stencil.level_shift.begin(), stencil.level_shift.end(), shifts.begin());
+            return shifts;
+        }
+
+        template <std::size_t N, std::size_t dim>
+        StencilLayout<N, dim> make_stencil_layout(const LevelStencil<N, dim>& stencil)
+        {
+            StencilLayout<N, dim> layout{level_shifts_of(stencil), {}};
             for (std::size_t k = 0; k < N; ++k)
             {
-                shifts[k] = stencil.level_shift[k];
                 for (std::size_t d = 0; d < dim; ++d)
                 {
-                    offsets[k * dim + d] = stencil.offsets(k, d);
+                    layout.offsets[k * dim + d] = stencil.offsets(k, d);
                 }
             }
+            return layout;
         }
 
         template <class Stencil>
@@ -157,153 +268,182 @@ namespace samurai
                  + " is not in the reference mesh: restrict the set to complete stencils, or pass MissingCells::skip to stencil_table";
         }
 
-        // Records the rows of the stencil (shifts, offsets) laid on the cells of `set`.
-        template <std::size_t N, std::size_t dim, bool skip, class Mesh, class Set, class Emit>
-        void record_stencil_rows(const Mesh& mesh,
-                                 Set& set,
-                                 const std::array<std::ptrdiff_t, N>& shifts,
-                                 const std::array<std::ptrdiff_t, N * dim>& offsets,
-                                 Emit& emit)
+        // Records the rows of the stencil laid on the cells of `set`.
+        template <bool skip, std::size_t N, std::size_t dim, class Mesh, class Set, class Emit>
+        void record_stencil_rows(const Mesh& mesh, Set& set, const StencilLayout<N, dim>& layout, Emit& emit)
         {
             static_assert(dim == Mesh::dim, "the stencil of a stencil table has the dimension of the mesh");
             using mesh_id_t = typename Mesh::mesh_id_t;
             using lca_t     = typename Mesh::lca_type;
             using value_t   = typename lca_t::value_t;
             const auto& ref = mesh[mesh_id_t::reference];
+            const auto runs = stencil_runs(layout);
+            auto shift      = [&](std::size_t g)
+            {
+                return layout.shifts[runs.cell[g]];
+            };
 
-            for_each_table_interval(mesh,
-                                    set,
-                                    [&](const auto& mesh_interval)
-                                    {
-                                        const auto level  = static_cast<std::ptrdiff_t>(mesh_interval.level);
-                                        const auto& i     = mesh_interval.i;
-                                        const auto& index = mesh_interval.index;
+            // The pool starts with the run of each stencil cell and its offset
+            // along x from the first cell of the run, for the visitor: the runs
+            // are computed once per table, not at each call.
+            auto header = emit.new_range();
+            assert(header.first == 0 && "the stencil runs open the pool of the table");
+            for (std::size_t k = 0; k < N; ++k)
+            {
+                emit.add(header, runs.run[k]);
+                emit.add(header, static_cast<std::size_t>(runs.dx[k]));
+            }
 
-                                        // the row of each stencil cell, at its level
-                                        std::array<std::ptrdiff_t, dim> coords{};
-                                        for (std::size_t d = 1; d < dim; ++d)
-                                        {
-                                            coords[d] = index[d - 1];
-                                        }
-                                        // the stencil cells that only differ along x share the lookup of their row
-                                        std::array<std::optional<RowLookup<lca_t>>, N> lookups;
-                                        std::array<RowLookup<lca_t>*, N> rows;
-                                        // a stencil cell below level 0 or above the finest level of the
-                                        // reference mesh is missing: the cells of the interval get no entry
-                                        for (std::size_t k = 0; k < N; ++k)
-                                        {
-                                            const auto target_level = level + shifts[k];
-                                            if (target_level < 0 || target_level > static_cast<std::ptrdiff_t>(ref.max_level()))
-                                            {
-                                                if constexpr (!skip)
-                                                {
-                                                    throw std::out_of_range(describe_stencil_cell(level, i.start, coords, k));
-                                                }
-                                                return;
-                                            }
-                                        }
-                                        for (std::size_t k = 0; k < N; ++k)
-                                        {
-                                            std::size_t same = k;
-                                            for (std::size_t j = 0; j < k && same == k; ++j)
-                                            {
-                                                bool same_row = shifts[j] == shifts[k];
-                                                for (std::size_t d = 1; d < dim && same_row; ++d)
-                                                {
-                                                    same_row = offsets[j * dim + d] == offsets[k * dim + d];
-                                                }
-                                                same = same_row ? j : k;
-                                            }
-                                            if (same != k)
-                                            {
-                                                rows[k] = rows[same];
-                                                continue;
-                                            }
-                                            const auto target_level = level + shifts[k];
-                                            std::array<std::ptrdiff_t, dim> target{};
-                                            for (std::size_t d = 1; d < dim; ++d)
-                                            {
-                                                target[d] = shifted_position(coords[d], shifts[k]) + offsets[k * dim + d];
-                                            }
-                                            lookups[k].emplace(ref[static_cast<std::size_t>(target_level)], target);
-                                            rows[k] = &*lookups[k];
-                                        }
+            // a row keeps in the pool the storage index of the first cell of each run
+            auto emit_row = [&](std::size_t len, const std::array<std::ptrdiff_t, dim>& first, const std::array<std::size_t, N>& starts)
+            {
+                auto range = emit.new_range();
+                for (std::size_t g = 0; g < runs.count; ++g)
+                {
+                    emit.add(range, starts[g]);
+                }
+                emit(StencilRow<dim>{len, first, range.first});
+            };
 
-                                        StencilRow<N, dim> current{0, coords, {}};
+            // Sized by the stencil, made once: a row only uses the first runs.count of them.
+            std::array<std::optional<RowLookup<lca_t>>, N> lookups;
+            std::array<RowLookup<lca_t>*, N> rows;
+            std::array<std::size_t, N> starts{};
+            std::array<std::size_t, N> at{};
 
-                                        // When the stencil cells of the first and of the last cell of
-                                        // the interval sit in one interval of their row, so do those of
-                                        // all its cells: one row, without looking them up one by one.
-                                        bool whole = true;
-                                        for (std::size_t k = 0; k < N && whole; ++k)
-                                        {
-                                            const auto first_x = shifted_position(i.start, shifts[k]) + offsets[k * dim];
-                                            const auto last_x  = shifted_position(i.end - 1, shifts[k]) + offsets[k * dim];
-                                            const auto* found  = rows[k]->interval_of(static_cast<value_t>(first_x));
-                                            whole              = found != nullptr && found->contains(static_cast<value_t>(last_x));
-                                            if (whole)
-                                            {
-                                                current.at[k] = static_cast<std::size_t>(found->index + first_x);
-                                            }
-                                        }
-                                        if (whole)
-                                        {
-                                            current.first[0] = i.start;
-                                            current.len      = static_cast<std::size_t>(i.end - i.start);
-                                            emit(current);
-                                            return;
-                                        }
+            for_each_table_interval(
+                mesh,
+                set,
+                [&](const auto& mesh_interval)
+                {
+                    const auto level  = static_cast<std::ptrdiff_t>(mesh_interval.level);
+                    const auto& i     = mesh_interval.i;
+                    const auto& index = mesh_interval.index;
 
-                                        auto flush = [&]
-                                        {
-                                            if (current.len > 0)
-                                            {
-                                                emit(current);
-                                            }
-                                            current.len = 0;
-                                        };
-                                        for (std::ptrdiff_t x = i.start; x < i.end; ++x)
-                                        {
-                                            std::array<std::size_t, N> at{};
-                                            std::size_t missing = N;
-                                            for (std::size_t k = 0; k < N && missing == N; ++k)
-                                            {
-                                                const auto target_x = shifted_position(x, shifts[k]) + offsets[k * dim];
-                                                const auto* found   = rows[k]->interval_of(static_cast<value_t>(target_x));
-                                                if (found == nullptr)
-                                                {
-                                                    missing = k;
-                                                }
-                                                else
-                                                {
-                                                    at[k] = static_cast<std::size_t>(found->index + target_x);
-                                                }
-                                            }
-                                            if (missing != N)
-                                            {
-                                                if constexpr (!skip)
-                                                {
-                                                    throw std::out_of_range(describe_stencil_cell(level, x, coords, missing));
-                                                }
-                                                flush();
-                                                continue;
-                                            }
-                                            bool follows = current.len > 0
-                                                        && x == current.first[0] + static_cast<std::ptrdiff_t>(current.len);
-                                            for (std::size_t k = 0; k < N && follows; ++k)
-                                            {
-                                                follows = at[k] == stencil_index(current, k, x, shifts[k]);
-                                            }
-                                            if (!follows)
-                                            {
-                                                flush();
-                                                current.first[0] = x;
-                                                current.at       = at;
-                                            }
-                                            ++current.len;
-                                        }
-                                        flush();
-                                    });
+                    std::array<std::ptrdiff_t, dim> coords{};
+                    for (std::size_t d = 1; d < dim; ++d)
+                    {
+                        coords[d] = index[d - 1];
+                    }
+                    // a stencil cell below level 0 or above the finest level of the
+                    // reference mesh is missing: the cells of the interval get no entry
+                    for (std::size_t g = 0; g < runs.count; ++g)
+                    {
+                        const auto target_level = level + shift(g);
+                        if (target_level < 0 || target_level > static_cast<std::ptrdiff_t>(ref.max_level()))
+                        {
+                            if constexpr (!skip)
+                            {
+                                throw std::out_of_range(describe_stencil_cell(level, i.start, coords, runs.cell[g]));
+                            }
+                            return;
+                        }
+                    }
+                    // the row of each run, at its level; the runs on one row share its lookup
+                    for (std::size_t g = 0; g < runs.count; ++g)
+                    {
+                        if (runs.lookup[g] != g)
+                        {
+                            rows[g] = rows[runs.lookup[g]];
+                            continue;
+                        }
+                        std::array<std::ptrdiff_t, dim> target{};
+                        for (std::size_t d = 1; d < dim; ++d)
+                        {
+                            target[d] = shifted_position(coords[d], shift(g)) + layout.offsets[runs.cell[g] * dim + d];
+                        }
+                        lookups[g].emplace(ref[static_cast<std::size_t>(level + shift(g))], target);
+                        rows[g] = &*lookups[g];
+                    }
+
+                    // The storage index of the first cell of the run g of the cell x,
+                    // when the whole run sits in one interval of its row.
+                    auto run_start = [&](std::size_t g, std::ptrdiff_t first_cell, std::ptrdiff_t last_cell, std::size_t& start)
+                    {
+                        const auto first_x = shifted_position(first_cell, shift(g)) + runs.x_min[g];
+                        const auto last_x  = shifted_position(last_cell, shift(g)) + runs.x_max[g];
+                        const auto* found  = rows[g]->interval_of(static_cast<value_t>(first_x));
+                        if (found == nullptr || !found->contains(static_cast<value_t>(last_x)))
+                        {
+                            return false;
+                        }
+                        start = static_cast<std::size_t>(found->index + first_x);
+                        return true;
+                    };
+
+                    // When each run of the first and of the last cell of the interval
+                    // sits in one interval of its row, so do those of all its cells:
+                    // one row, without looking them up one by one.
+                    bool whole = true;
+                    for (std::size_t g = 0; g < runs.count && whole; ++g)
+                    {
+                        whole = run_start(g, i.start, i.end - 1, starts[g]);
+                    }
+                    std::array<std::ptrdiff_t, dim> first = coords;
+                    if (whole)
+                    {
+                        first[0] = i.start;
+                        emit_row(static_cast<std::size_t>(i.end - i.start), first, starts);
+                        return;
+                    }
+
+                    // The stencil cell of the run g that the cell x misses, for the error message.
+                    auto missing_cell = [&](std::size_t g, std::ptrdiff_t x)
+                    {
+                        for (std::size_t k = 0; k < N; ++k)
+                        {
+                            if (runs.run[k] == g
+                                && rows[g]->interval_of(static_cast<value_t>(shifted_position(x, shift(g)) + layout.offsets[k * dim]))
+                                       == nullptr)
+                            {
+                                return k;
+                            }
+                        }
+                        return runs.cell[g];
+                    };
+
+                    std::size_t len = 0;
+                    auto flush      = [&]
+                    {
+                        if (len > 0)
+                        {
+                            emit_row(len, first, starts);
+                        }
+                        len = 0;
+                    };
+                    for (std::ptrdiff_t x = i.start; x < i.end; ++x)
+                    {
+                        std::size_t missing = runs.count;
+                        for (std::size_t g = 0; g < runs.count && missing == runs.count; ++g)
+                        {
+                            missing = run_start(g, x, x, at[g]) ? runs.count : g;
+                        }
+                        if (missing != runs.count)
+                        {
+                            if constexpr (!skip)
+                            {
+                                throw std::out_of_range(describe_stencil_cell(level, x, coords, missing_cell(missing, x)));
+                            }
+                            flush();
+                            continue;
+                        }
+                        bool follows = len > 0 && x == first[0] + static_cast<std::ptrdiff_t>(len);
+                        for (std::size_t g = 0; g < runs.count && follows; ++g)
+                        {
+                            follows = at[g]
+                                   == starts[g]
+                                          + static_cast<std::size_t>(shifted_position(x, shift(g)) - shifted_position(first[0], shift(g)));
+                        }
+                        if (!follows)
+                        {
+                            flush();
+                            first[0] = x;
+                            std::copy_n(at.begin(), runs.count, starts.begin());
+                        }
+                        ++len;
+                    }
+                    flush();
+                });
         }
 
         // Calls the kernel once per cell of a row, with the cells of its stencil:
@@ -325,9 +465,18 @@ namespace samurai
             }
 
             template <class Kernel>
-            void operator()(const StencilRow<N, dim>& row, std::span<const std::size_t>, Kernel& kernel) const
+            void operator()(const StencilRow<dim>& row, std::span<const std::size_t> pool, Kernel& kernel) const
             {
-                StencilEntry<N, dim> s{row.at, row.first};
+                // the stencil cells of the first cell of the row, from the first
+                // cell of their run, with the runs that open the pool
+                assert(pool.size() >= 2 * N && "the stencil runs open the pool of the table");
+                const std::size_t* runs   = pool.data();
+                const std::size_t* starts = pool.data() + row.at;
+                StencilEntry<N, dim> s{{}, row.first};
+                for (std::size_t r = 0; r < N; ++r)
+                {
+                    s.indices[r] = starts[runs[2 * r]] + runs[2 * r + 1];
+                }
                 if (m_on_one_level)
                 {
                     for (std::size_t k = 0; k < row.len; ++k)
@@ -344,6 +493,8 @@ namespace samurai
                     }
                     return;
                 }
+                // the stencil cells of the first cell, from which those of each cell follow
+                const auto at = s.indices;
                 const auto x0 = row.first[0];
                 for (std::size_t k = 0; k < row.len; ++k)
                 {
@@ -351,7 +502,7 @@ namespace samurai
                     s.coords[0]  = x;
                     for (std::size_t r = 0; r < N; ++r)
                     {
-                        s.indices[r] = row.at[r]
+                        s.indices[r] = at[r]
                                      + (m_steps[r] != 0 ? k * m_steps[r]
                                                         : static_cast<std::size_t>((x >> m_shifts_down[r]) - (x0 >> m_shifts_down[r])));
                     }
@@ -374,21 +525,20 @@ namespace samurai
     struct StencilFamily
     {
         template <class...>
-        using row_type = detail::StencilRow<N, dim>;
+        using row_type = detail::StencilRow<dim>;
 
-        std::array<std::ptrdiff_t, N> shifts;
-        std::array<std::ptrdiff_t, N * dim> offsets;
+        detail::StencilLayout<N, dim> layout;
 
         template <class Mesh, class Set, class Emit, class... Params>
         void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
         {
-            detail::record_stencil_rows<N, dim, skip>(mesh, set, shifts, offsets, emit);
+            detail::record_stencil_rows<skip>(mesh, set, layout, emit);
         }
 
         template <class... Params>
         auto visitor(const Params&...) const
         {
-            return detail::StencilVisitor<N, dim>(shifts);
+            return detail::StencilVisitor<N, dim>(layout.shifts);
         }
     };
 
@@ -407,7 +557,7 @@ namespace samurai
         using shape = detail::stencil_shape<std::remove_cvref_t<decltype(detail::as_level_stencil(std::declval<stencil_type<Params...>>()))>>;
 
         template <class... Params>
-        using row_type = detail::StencilRow<shape<Params...>::size, shape<Params...>::dimension>;
+        using row_type = detail::StencilRow<shape<Params...>::dimension>;
 
         // A Stencil is on one level: the shifts are known without computing it.
         // A LevelStencil, or a type derived from it, has its shifts computed.
@@ -418,12 +568,7 @@ namespace samurai
         template <class Mesh, class Set, class Emit, class... Params>
         void record(const Mesh& mesh, Set& set, Emit& emit, const Params&... params) const
         {
-            constexpr std::size_t N   = shape<Params...>::size;
-            constexpr std::size_t dim = shape<Params...>::dimension;
-            std::array<std::ptrdiff_t, N> shifts{};
-            std::array<std::ptrdiff_t, N * dim> offsets{};
-            detail::split_stencil(detail::as_level_stencil(StencilFn{}(params...)), shifts, offsets);
-            detail::record_stencil_rows<N, dim, skip>(mesh, set, shifts, offsets, emit);
+            detail::record_stencil_rows<skip>(mesh, set, detail::make_stencil_layout(detail::as_level_stencil(StencilFn{}(params...))), emit);
         }
 
         template <class... Params>
@@ -434,8 +579,7 @@ namespace samurai
             std::array<std::ptrdiff_t, N> shifts{};
             if constexpr (!one_level<Params...>)
             {
-                std::array<std::ptrdiff_t, N * dim> offsets{};
-                detail::split_stencil(StencilFn{}(params...), shifts, offsets);
+                shifts = detail::level_shifts_of(StencilFn{}(params...));
             }
             return detail::StencilVisitor<N, dim>(shifts);
         }
@@ -449,8 +593,7 @@ namespace samurai
             if constexpr (stencil_value<StencilOrFn>)
             {
                 using shape = stencil_shape<std::remove_cvref_t<decltype(as_level_stencil(stencil))>>;
-                StencilFamily<shape::size, shape::dimension, skip> family{};
-                split_stencil(as_level_stencil(stencil), family.shifts, family.offsets);
+                StencilFamily<shape::size, shape::dimension, skip> family{make_stencil_layout(as_level_stencil(stencil))};
                 return samurai::table(set_fn, family);
             }
             else
