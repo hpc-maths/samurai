@@ -48,6 +48,7 @@ set(SAMURAI_TESTS
     test_cell_array.cpp
     test_cell_list.cpp
     test_corner_projection.cpp
+    test_domain.cpp
     test_domain_with_hole.cpp
     test_entry_table.cpp
     test_entry_table_ghosts.cpp
