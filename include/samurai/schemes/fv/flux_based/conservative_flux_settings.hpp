@@ -41,7 +41,7 @@ namespace samurai
     enum class FluxTablesFallback
     {
         none,                  // they are used
-        not_requested,         // use_flux_tables() was not called (a scheme with a flux kernel always asks)
+        not_requested,         // the scheme does not ask for them (see use_flux_tables())
         unsupported_fields,    // the fields are not stored by cells in xtensor containers
         parameter_field,       // the scheme has a parameter field
         finer_level_flux,      // the scheme or the command line asks for fluxes at finer levels
@@ -58,7 +58,7 @@ namespace samurai
             case FluxTablesFallback::none:
                 return "none";
             case FluxTablesFallback::not_requested:
-                return "use_flux_tables() was not called";
+                return "the scheme does not ask for them";
             case FluxTablesFallback::unsupported_fields:
                 return "the fields are not stored by cells in xtensor containers";
             case FluxTablesFallback::parameter_field:
@@ -94,13 +94,33 @@ namespace samurai
 
     /**
      * Settings of the non-linear conservative flux-based schemes (FluxBasedScheme and FluxKernelScheme): the fluxes at
-     * finer levels and the report of the flux tables. The boundary fluxes are in BoundaryFluxSettings, the boundary
+     * finer levels, the flux tables and their report. The boundary fluxes are in BoundaryFluxSettings, the boundary
      * conditions come from FVScheme.
      */
     template <std::size_t dim, std::size_t stencil_size>
     class NonLinearFluxSettings
     {
       public:
+
+        /**
+         * Evaluates the fluxes of the scheme from flux tables, recorded once per mesh, instead of traversing the set
+         * expressions of the interfaces at each call. In sequential, the result is the same bit for bit; with OpenMP, the
+         * legacy traversal adds the contributions of a cell in an order of its own, and the results differ by round-off.
+         *
+         * A scheme with a flux kernel asks for them by default; a FluxBasedScheme does not, because its flux function is
+         * then called with the cells of the StencilData left empty: a flux that reads the coordinates or the level of its
+         * cells cannot use the tables. They are not used, even if asked for, in a direction where something prevents them
+         * (see FluxTablesFallback), and use_flux_tables(false) runs the legacy traversal, for instance to compare both.
+         */
+        void use_flux_tables(bool use = true)
+        {
+            m_flux_tables = use;
+        }
+
+        bool flux_tables_requested() const
+        {
+            return m_flux_tables;
+        }
 
         int finer_level_flux() const
         {
@@ -174,15 +194,22 @@ namespace samurai
         void copy_nonlinear_settings_from(const Other& other)
         {
             m_finer_level_flux = other.finer_level_flux();
+            m_flux_tables      = other.flux_tables_requested();
             m_warn             = other.warns_on_flux_tables_fallback();
         }
 
       protected:
 
+        explicit NonLinearFluxSettings(bool use_flux_tables = false)
+            : m_flux_tables(use_flux_tables)
+        {
+        }
+
         int m_finer_level_flux = args::finer_level_flux;
 
       private:
 
+        bool m_flux_tables;
         bool m_warn = false;
         std::array<FluxTablesReport, dim> m_report{};
         std::array<bool, dim> m_warned{};
@@ -190,8 +217,8 @@ namespace samurai
 
     /**
      * Gives `destination` the settings of `source`, two non-linear conservative schemes (FluxBasedScheme or FluxKernelScheme,
-     * in either direction): name, symmetry, boundary fluxes, fluxes at finer levels and the warning on a fallback of the
-     * flux tables. The boundary conditions and the flux definition are not copied.
+     * in either direction): name, symmetry, boundary fluxes, fluxes at finer levels, flux tables and the warning on a fallback
+     * of the flux tables. The boundary conditions and the flux definition are not copied.
      */
     template <class Destination, class Source>
     void copy_flux_settings(Destination& destination, const Source& source)

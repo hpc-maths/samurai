@@ -683,6 +683,34 @@ namespace samurai
                       });
     }
 
+    // A scheme with a kernel asks for the tables by default, and runs the legacy traversal with use_flux_tables(false)
+    TEST(flux_kernel_scheme, tables_can_be_disabled)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto input  = make_field<Field>(mesh, 0.85);
+
+                          auto typed = kernel_scheme<Field, 2>();
+                          EXPECT_TRUE(typed.flux_tables_requested());
+                          const auto with_tables = evaluate(typed, input);
+
+                          typed.use_flux_tables(false);
+                          EXPECT_FALSE((2. * typed).flux_tables_requested());
+                          EXPECT_FALSE(erase_flux_kernel(typed).flux_tables_requested());
+                          EXPECT_FALSE(typed.to_flux_based_scheme().flux_tables_requested());
+                          EXPECT_LT(max_relative_difference(evaluate(typed, input), with_tables), relative_tolerance);
+                          for (std::size_t d = 0; d < 2; ++d)
+                          {
+                              EXPECT_FALSE(typed.flux_tables_report(d).requested);
+                              EXPECT_TRUE(typed.flux_tables_report(d).applicable);
+                              EXPECT_FALSE(typed.flux_tables_report(d).used);
+                              EXPECT_EQ(typed.flux_tables_report(d).reason, FluxTablesFallback::not_requested);
+                          }
+                      });
+    }
+
     // The settings are the ones of the other schemes: the getter of enable_max_level_flux, copied by the compositions
     TEST(flux_kernel_scheme, settings_are_shared_with_flux_based_scheme)
     {

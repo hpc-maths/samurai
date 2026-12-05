@@ -40,7 +40,7 @@ namespace samurai
     /**
      * Non-linear, conservative flux-based scheme whose flux is a flux kernel (see flux_kernel.hpp): a functor
      * whose type is a template parameter, so that the loop over the interfaces calls it without an indirection.
-     * The fluxes are evaluated from flux tables, recorded once per mesh.
+     * The fluxes are evaluated from flux tables, recorded once per mesh, unless use_flux_tables(false) was called.
      *
      *     using cfg = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
      *     auto scheme = make_flux_based_scheme<cfg>(my_kernel);
@@ -84,7 +84,8 @@ namespace samurai
         static_assert(!cfg::has_parameter_field, "A scheme with a flux kernel cannot have a parameter field.");
 
         explicit FluxKernelScheme(const Kernel& kernel, const FluxDefinition<cfg>& geometry = FluxDefinition<cfg>())
-            : m_kernel(kernel)
+            : NonLinearFluxSettings<cfg::dim, cfg::stencil_size>(true)
+            , m_kernel(kernel)
             , m_geometry(geometry)
         {
         }
@@ -168,9 +169,10 @@ namespace samurai
             assert(input_field.ghosts_updated());
 
             const auto blocker = detail::flux_tables_fallback<cfg>(input_field.mesh(), scheme().finer_level_flux(), d);
-            scheme().record_flux_tables_report(d, detail::make_flux_tables_report(true, blocker), scheme().name());
+            const auto report  = detail::make_flux_tables_report(scheme().flux_tables_requested(), blocker);
+            scheme().record_flux_tables_report(d, report, scheme().name());
 
-            if (blocker == FluxTablesFallback::none)
+            if (report.used)
             {
                 detail::apply_flux_tables<cfg>(scheme().kernel(),
                                                scheme().flux_definition()[d].stencil,
