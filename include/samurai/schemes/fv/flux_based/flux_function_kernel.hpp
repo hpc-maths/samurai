@@ -9,6 +9,7 @@
 
 #include "../../../arguments.hpp"
 #include "../../../field/concepts.hpp"
+#include "../../../stencil.hpp"
 #include "../../../tables/entry_table.hpp"
 #include "conservative_flux_settings.hpp"
 #include "flux_definition.hpp"

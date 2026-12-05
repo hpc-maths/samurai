@@ -11,6 +11,8 @@
 #include "fv/flux_based/explicit_flux_based_scheme__lin_het.hpp"
 #include "fv/flux_based/explicit_flux_based_scheme__lin_hom.hpp"
 #include "fv/flux_based/explicit_flux_based_scheme__nonlin.hpp"
+#include "fv/flux_based/explicit_flux_kernel_scheme.hpp"
+#include "fv/flux_based/flux_kernel_algebra.hpp"
 #include "fv/flux_based/flux_kernel_scheme.hpp"
 #include "fv/scheme_operators.hpp"
 

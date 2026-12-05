@@ -1,7 +1,7 @@
 // Copyright 2018-2025 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
-// Schemes with a flux kernel (schemes/fv/flux_based/flux_kernel_scheme.hpp): a functor type in place of the
+// Schemes with a flux kernel (schemes/fv/flux_based/flux_kernel_scheme.hpp and its algebra): a functor type in place of the
 // std::function of a FluxDefinition. A scheme with a kernel gives the result of the scheme of the same flux
 // function up to round-off, composes (`scalar * scheme`, sums, minus) and hides its kernel type on demand;
 // a kernel that prepares its values is given them once per stored cell and direction; when the flux tables do not

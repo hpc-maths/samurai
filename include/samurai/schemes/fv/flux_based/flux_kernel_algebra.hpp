@@ -3,16 +3,23 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 
-#include "flux_kernel.hpp"
+#include <fmt/format.h>
 
-// The algebra of flux kernels: the types of `scalar * scheme` and `scheme1 + scheme2` for schemes with a flux
-// kernel, and the type erasure of a kernel at the grain of a table.
+#include "../scaled_scheme_name.hpp"
+#include "flux_function_kernel.hpp"
+#include "flux_kernel.hpp"
+#include "flux_kernel_scheme.hpp"
+
+// The algebra of the schemes with a flux kernel: `scalar * scheme`, `-scheme`, `scheme1 + scheme2` and the type erasure of a
+// kernel at the grain of a table, with the kernels they hold.
 namespace samurai
 {
     /**
@@ -134,4 +141,117 @@ namespace samurai
         table_function m_table;
         point_function m_point;
     };
+
+    /**
+     * The same scheme with its kernel behind one type, whatever the kernel: for a container of schemes or a choice made
+     * at run time. The whole loop over the interfaces of a table is behind one indirect call.
+     */
+    template <class cfg, class bdry_cfg, class Kernel>
+    auto erase_flux_kernel(const FluxKernelScheme<cfg, bdry_cfg, Kernel>& scheme)
+    {
+        using traits = detail::flux_kernel_traits<cfg>;
+        using erased = ErasedFluxKernel<traits::dim, traits::stencil, traits::n_comp, traits::out_n_comp, typename traits::value_type>;
+
+        FluxKernelScheme<cfg, bdry_cfg, erased> result(erased(scheme.kernel()), scheme.flux_definition());
+        result.copy_settings_from(scheme);
+        return result;
+    }
+
+    /**
+     * `scalar * scheme`: a scheme whose kernel is the scaled kernel.
+     */
+    template <class cfg, class bdry_cfg, class Kernel>
+    auto operator*(double scalar, const FluxKernelScheme<cfg, bdry_cfg, Kernel>& scheme)
+    {
+        using scaled = ScaledFluxKernel<Kernel, cfg::output_field_t::n_comp>;
+
+        FluxKernelScheme<cfg, bdry_cfg, scaled> result(scaled(scheme.kernel(), scalar), scheme.flux_definition());
+        result.copy_settings_from(scheme);
+        result.is_spd(scheme.is_spd() && scalar != 0);
+        result.set_name(detail::scaled_scheme_name(scalar, scheme.name()));
+        return result;
+    }
+
+    template <class cfg, class bdry_cfg, class Kernel>
+    auto operator-(const FluxKernelScheme<cfg, bdry_cfg, Kernel>& scheme)
+    {
+        return (-1) * scheme;
+    }
+
+    namespace detail
+    {
+        // Throws if two schemes differ in a setting that changes the evaluation: the sum has one of each, so it would not be
+        // the sum of the results.
+        template <class Scheme1, class Scheme2>
+        void check_same_flux_settings(const Scheme1& first, const Scheme2& second)
+        {
+            if (first.include_boundary_fluxes() != second.include_boundary_fluxes())
+            {
+                throw std::invalid_argument(fmt::format("Cannot add two schemes with a flux kernel: include_boundary_fluxes() is {} for '{}' "
+                                                        "and {} for '{}'.",
+                                                        first.include_boundary_fluxes(),
+                                                        first.name(),
+                                                        second.include_boundary_fluxes(),
+                                                        second.name()));
+            }
+            if (first.finer_level_flux() != second.finer_level_flux())
+            {
+                throw std::invalid_argument(fmt::format("Cannot add two schemes with a flux kernel: finer_level_flux() is {} for '{}' and "
+                                                        "{} for '{}'.",
+                                                        first.finer_level_flux(),
+                                                        first.name(),
+                                                        second.finer_level_flux(),
+                                                        second.name()));
+            }
+        }
+
+        // Throws if two flux definitions differ in the direction or in the stencil of some direction.
+        template <class cfg>
+        void check_same_flux_geometry(const FluxDefinition<cfg>& first, const FluxDefinition<cfg>& second)
+        {
+            for (std::size_t d = 0; d < cfg::dim; ++d)
+            {
+                if (!std::equal(first[d].direction.begin(), first[d].direction.end(), second[d].direction.begin()))
+                {
+                    throw std::invalid_argument(fmt::format("Cannot add two schemes with a flux kernel: their directions differ in the "
+                                                            "direction {}.",
+                                                            d));
+                }
+                const auto key_first  = make_flux_rows_key(d, first[d].stencil, true);
+                const auto key_second = make_flux_rows_key(d, second[d].stencil, true);
+                if (key_first.stencil != key_second.stencil)
+                {
+                    throw std::invalid_argument(fmt::format("Cannot add two schemes with a flux kernel: their stencils differ in the "
+                                                            "direction {}. The sum reads the cells of the stencil of the first scheme, so "
+                                                            "the second kernel would read the wrong values.",
+                                                            d));
+                }
+            }
+        }
+    }
+
+    /**
+     * `scheme1 + scheme2`, of the same configuration: a scheme whose kernel is the sum of the kernels. Both schemes must have
+     * the same direction and the same stencil in every direction, since the sum reads the cells of one stencil and gives the
+     * same values to both kernels, and the same `include_boundary_fluxes()` and `finer_level_flux()`, since the sum has one of
+     * each: otherwise it throws `std::invalid_argument`. Kernels that prepare their values cannot be added.
+     */
+    template <class cfg, class bdry_cfg, class Kernel1, class Kernel2>
+    auto operator+(const FluxKernelScheme<cfg, bdry_cfg, Kernel1>& scheme1, const FluxKernelScheme<cfg, bdry_cfg, Kernel2>& scheme2)
+    {
+        using value_type = typename cfg::input_field_t::value_type;
+        static_assert(!preparing_flux_kernel<Kernel1, value_type> && !preparing_flux_kernel<Kernel2, value_type>,
+                      "Flux kernels that prepare their values cannot be added: they would need one buffer each.");
+        using sum = SumFluxKernel<Kernel1, Kernel2, cfg::output_field_t::n_comp>;
+
+        detail::check_same_flux_geometry<cfg>(scheme1.flux_definition(), scheme2.flux_definition());
+        detail::check_same_flux_settings(scheme1, scheme2);
+
+        FluxKernelScheme<cfg, bdry_cfg, sum> result(sum(scheme1.kernel(), scheme2.kernel()), scheme1.flux_definition());
+        result.copy_settings_from(scheme1);
+        result.set_name(scheme1.name() + " + " + scheme2.name());
+        result.is_symmetric(scheme1.is_symmetric() && scheme2.is_symmetric());
+        result.is_spd(scheme1.is_spd() && scheme2.is_spd());
+        return result;
+    }
 }
