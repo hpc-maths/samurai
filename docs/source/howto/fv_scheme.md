@@ -301,11 +301,7 @@ A kernel may also have `prepare(d, input, n_cells, buffer)`, which the scheme ca
 Kernels that prepare their values cannot be added to each other.
 
 A kernel whose formula depends on the direction can have it as a template parameter, so that the loop over the faces does not branch on the direction at each face.
-For that, give the kernel `template <class Loop> void bind_direction(std::size_t d, Loop&& loop) const`.
-The scheme calls it at each evaluation, once per direction, even when the tables are already recorded, so keep it cheap, and `bind_direction` calls `loop(bound)` with a kernel `bound` specialised for `d`.
-`bind_direction` must return `void`, explicitly or through deduction, and call `loop(bound)`.
-A non-void return type is rejected at compile time.
-`samurai::static_for` turns the direction known at run time into a template parameter.
+The scheme passes the direction `d` as a `samurai::flux_direction<d>`, which converts to `std::size_t`: a kernel that takes `std::size_t d`, as above, works unchanged, and a kernel that takes `samurai::flux_direction<d>` with `d` a template parameter gets a formula specialised for each direction.
 The complete example below compares the scheme with the same flux written as a `std::function`:
 
 ```{literalinclude} snippet/fv_scheme/fv_flux_kernel.cpp
@@ -319,8 +315,6 @@ The rest of the program builds the same scheme from a `FluxDefinition` and check
 ```{literalinclude} snippet/fv_scheme/fv_flux_kernel_output.txt
   :language: text
 ```
-
-The scaled and summed kernels do not bind the direction; an erased kernel binds the direction of the kernel it holds.
 
 To hold schemes with different kernels in one container, or to choose a kernel at run time, hide the kernel type with `samurai::erase_flux_kernel(scheme)`: the scheme then calls its kernel through one indirect call per table of faces instead of one per face.
 

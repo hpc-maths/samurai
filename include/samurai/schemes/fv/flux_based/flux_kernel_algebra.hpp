@@ -16,7 +16,7 @@
 namespace samurai
 {
     /**
-     * `scalar * kernel`.
+     * `scalar * kernel`. It passes its direction on, so that the kernel it holds keeps its specialisation per direction.
      */
     template <class Kernel, std::size_t output_n_comp>
     class ScaledFluxKernel
@@ -29,21 +29,21 @@ namespace samurai
         {
         }
 
-        template <class Values, class T>
-        void operator()(std::size_t d, const Values& values, double h, T* flux) const
+        template <class Direction, class Values, class T>
+        void operator()(Direction direction, const Values& values, double h, T* flux) const
         {
-            m_kernel(d, values, h, flux);
+            m_kernel(direction, values, h, flux);
             for (std::size_t c = 0; c < output_n_comp; ++c)
             {
                 flux[c] *= m_scalar;
             }
         }
 
-        template <class T>
+        template <class Direction, class T>
             requires preparing_flux_kernel<Kernel, T>
-        void prepare(std::size_t d, const T* input, std::size_t n_cells, T* buffer) const
+        void prepare(Direction direction, const T* input, std::size_t n_cells, T* buffer) const
         {
-            m_kernel.prepare(d, input, n_cells, buffer);
+            m_kernel.prepare(direction, input, n_cells, buffer);
         }
 
         const Kernel& kernel() const
@@ -63,8 +63,8 @@ namespace samurai
     };
 
     /**
-     * `first + second`. Two kernels that prepare their values would need two buffers: only kernels that read the input as it is can be
-     * added.
+     * `first + second`, which passes its direction on to both. Two kernels that prepare their values would need two buffers: only
+     * kernels that read the input as it is can be added.
      */
     template <class First, class Second, std::size_t output_n_comp>
     class SumFluxKernel
@@ -77,12 +77,12 @@ namespace samurai
         {
         }
 
-        template <class Values, class T>
-        void operator()(std::size_t d, const Values& values, double h, T* flux) const
+        template <class Direction, class Values, class T>
+        void operator()(Direction direction, const Values& values, double h, T* flux) const
         {
-            m_first(d, values, h, flux);
+            m_first(direction, values, h, flux);
             std::array<T, output_n_comp> other;
-            m_second(d, values, h, other.data());
+            m_second(direction, values, h, other.data());
             for (std::size_t c = 0; c < output_n_comp; ++c)
             {
                 flux[c] += other[c];
@@ -111,7 +111,7 @@ namespace samurai
      * Its operator() takes the raw values of the stencil and prepares them itself, which is slow: it is
      * there for the paths that do not run the table loop, and for composing.
      */
-    template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T>
+    template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T>
     class ErasedFluxKernel
     {
       public:
@@ -120,17 +120,21 @@ namespace samurai
         using point_function = std::function<void(std::size_t, const std::array<const T*, S>&, double, T*)>;
 
         template <class Kernel>
-            requires(flux_kernel<Kernel, T, S> && !std::is_same_v<std::remove_cvref_t<Kernel>, ErasedFluxKernel>)
+            requires(flux_kernel<Kernel, T, S, dim> && !std::is_same_v<std::remove_cvref_t<Kernel>, ErasedFluxKernel>)
         explicit ErasedFluxKernel(Kernel kernel)
             : m_table(
                   [kernel](std::span<const detail::FluxRow<S>> rows, std::size_t d, const T* input, std::size_t n_cells, T* output)
                   {
-                      detail::run_flux_rows<S, n_comp, output_n_comp>(kernel, rows, d, input, n_cells, output);
+                      detail::run_flux_rows<dim, S, n_comp, output_n_comp>(kernel, rows, d, input, n_cells, output);
                   })
             , m_point(
                   [kernel](std::size_t d, const std::array<const T*, S>& raw, double h, T* flux)
                   {
-                      detail::call_flux_kernel<S, n_comp>(kernel, d, raw, h, flux);
+                      detail::with_flux_direction<dim>(d,
+                                                       [&](auto direction)
+                                                       {
+                                                           detail::call_flux_kernel<S, n_comp>(kernel, direction, raw, h, flux);
+                                                       });
                   })
         {
         }

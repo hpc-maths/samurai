@@ -151,31 +151,25 @@ namespace samurai
             return diff / std::max(scale, 1e-300);
         }
 
-        // A kernel that binds the direction: the loop calls the bound kernel, which counts its calls
+        // A kernel with a formula for each direction known at compile time, and one for a direction known at run time: both
+        // count their calls, so that a test sees which one the scheme calls.
         template <std::size_t S, std::size_t n_comp>
-        struct BindingKernel : TestKernel<S, n_comp>
+        struct DirectionKernel : TestKernel<S, n_comp>
         {
-            std::size_t* n_binds;
-            std::size_t* n_bound_calls;
+            std::array<std::size_t, 3>* compile_time_calls;
+            std::size_t* run_time_calls;
 
-            struct Bound
+            template <std::size_t d>
+            void operator()(flux_direction<d>, const std::array<const double*, S>& values, double h, double* flux) const
             {
-                const BindingKernel& kernel;
-                std::size_t direction;
+                ++(*compile_time_calls)[d];
+                TestKernel<S, n_comp>::operator()(d, values, h, flux);
+            }
 
-                void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
-                {
-                    ++*kernel.n_bound_calls;
-                    EXPECT_EQ(d, direction);
-                    static_cast<const TestKernel<S, n_comp>&>(kernel)(d, values, h, flux);
-                }
-            };
-
-            template <class Loop>
-            void bind_direction(std::size_t d, Loop&& loop) const
+            void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
             {
-                ++*n_binds;
-                loop(Bound{*this, d});
+                ++*run_time_calls;
+                TestKernel<S, n_comp>::operator()(d, values, h, flux);
             }
         };
 
@@ -453,33 +447,89 @@ namespace samurai
                       });
     }
 
-    // bind_direction() is called once per application of a direction, and the loop calls the bound kernel
-    TEST(flux_kernel_scheme, direction_binding)
+    // The scheme calls a kernel with its direction known at compile time, on the tables and on the legacy path, and so do the
+    // scaled, negated, summed and erased kernels: a kernel keeps its specialisation per direction through the algebra
+    TEST(flux_kernel_scheme, direction_known_at_compile_time)
     {
         with_box_mesh(1,
                       [&](auto& mesh)
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                          static_assert(direction_binding_flux_kernel<BindingKernel<2, 2>>);
-                          static_assert(!direction_binding_flux_kernel<TestKernel<2, 2>>);
-                          auto input = make_field<Field>(mesh, 0.75);
+                          auto input  = make_field<Field>(mesh, 0.75);
 
-                          std::size_t n_binds = 0;
-                          std::size_t n_calls = 0;
-                          BindingKernel<2, 2> kernel{{}, &n_binds, &n_calls};
-                          auto binding   = make_flux_based_scheme<cfg>(kernel);
-                          auto reference = kernel_scheme<Field, 2>();
+                          std::array<std::size_t, 3> compile_time_calls{};
+                          std::size_t run_time_calls = 0;
+                          const DirectionKernel<2, 2> kernel{{}, &compile_time_calls, &run_time_calls};
+                          auto typed = make_flux_based_scheme<cfg>(kernel);
 
-                          EXPECT_EQ(evaluate(binding, input), evaluate(reference, input));
-                          EXPECT_EQ(n_binds, 2u); // one per direction
-                          EXPECT_GT(n_calls, 0u);
+                          // the number of calls of each overload by the evaluation of a scheme, and its result
+                          auto calls_of = [&](auto&& scheme)
+                          {
+                              compile_time_calls = {};
+                              run_time_calls     = 0;
+                              const auto values  = evaluate(scheme, input);
+                              EXPECT_EQ(run_time_calls, 0u);
+                              EXPECT_GT(compile_time_calls[0], 0u);
+                              EXPECT_GT(compile_time_calls[1], 0u);
+                              return std::make_pair(compile_time_calls, values);
+                          };
 
-                          // an erased kernel binds the direction of the kernel it holds
-                          n_binds     = 0;
-                          auto erased = erase_flux_kernel(make_flux_based_scheme<cfg>(kernel));
-                          EXPECT_EQ(evaluate(erased, input), evaluate(reference, input));
-                          EXPECT_EQ(n_binds, 2u);
+                          const auto [calls, values] = calls_of(typed);
+                          EXPECT_EQ(values, evaluate(kernel_scheme<Field, 2>(), input));
+                          EXPECT_EQ(calls_of(2. * typed).first, calls);
+                          EXPECT_EQ(calls_of(-typed).first, calls);
+                          EXPECT_EQ(calls_of(erase_flux_kernel(typed)).first, calls);
+                          const auto twice = calls_of(typed + typed).first;
+                          EXPECT_EQ(twice[0], 2 * calls[0]);
+                          EXPECT_EQ(twice[1], 2 * calls[1]);
+
+                          // the legacy path
+                          auto legacy               = typed;
+                          legacy.finer_level_flux() = 1;
+                          calls_of(legacy);
+                          calls_of(erase_flux_kernel(legacy));
+                      });
+    }
+
+    // A kernel written for the directions known at compile time only, or with the direction as `auto`, is a kernel
+    namespace
+    {
+        struct CompileTimeOnly
+        {
+            template <std::size_t d>
+            void operator()(flux_direction<d>, const std::array<const double*, 2>& values, double, double* flux) const
+            {
+                flux[0] = static_cast<double>(d + 1) * values[0][0];
+            }
+        };
+    }
+
+    TEST(flux_kernel_scheme, kernel_of_a_direction_known_at_compile_time)
+    {
+        auto generic = [](auto d, const std::array<const double*, 2>& values, double, double* flux)
+        {
+            flux[0] = static_cast<double>(d + 1) * values[0][0];
+        };
+        static_assert(flux_kernel<CompileTimeOnly, double, 2, 2>);
+        static_assert(flux_kernel<decltype(generic), double, 2, 2>);
+        static_assert(!flux_kernel<int, double, 2, 2>);
+
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = ScalarField<std::decay_t<decltype(mesh)>, double>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto u      = make_scalar_field<double>("u", mesh);
+                          fill_all(u, 0.9);
+                          u.ghosts_updated() = true;
+                          auto run_time      = [](std::size_t d, const std::array<const double*, 2>& values, double, double* flux)
+                          {
+                              flux[0] = static_cast<double>(d + 1) * values[0][0];
+                          };
+                          const auto expected = evaluate(make_flux_based_scheme<cfg>(run_time), u);
+                          EXPECT_EQ(evaluate(make_flux_based_scheme<cfg>(CompileTimeOnly{}), u), expected);
+                          EXPECT_EQ(evaluate(make_flux_based_scheme<cfg>(generic), u), expected);
                       });
     }
 
@@ -515,59 +565,6 @@ namespace samurai
                                   auto typed  = kernel_scheme<Field, 2>();
                                   EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
                               });
-    }
-
-    namespace
-    {
-        // A bind_direction that returns its bound kernel instead of calling loop(bound)
-        template <std::size_t S, std::size_t n_comp>
-        struct ReturningBindKernel : TestKernel<S, n_comp>
-        {
-            template <class Loop>
-            auto bind_direction(std::size_t, Loop&&) const
-            {
-                return 1;
-            }
-        };
-
-        // A bind_direction that does call the loop, with a deduced return type
-        template <std::size_t S, std::size_t n_comp>
-        struct DeducedBindKernel : TestKernel<S, n_comp>
-        {
-            template <class Loop>
-            auto bind_direction(std::size_t, Loop&& loop) const
-            {
-                loop(static_cast<const TestKernel<S, n_comp>&>(*this));
-            }
-        };
-    }
-
-    // A bind_direction that does not return void is a compile error in a scheme, since its return value is ignored and
-    // the kernel would silently lose the specialisation: the concepts tell it apart
-    TEST(flux_kernel_scheme, bind_direction_must_return_void)
-    {
-        static_assert(has_bind_direction<ReturningBindKernel<2, 2>>);
-        static_assert(!direction_binding_flux_kernel<ReturningBindKernel<2, 2>>);
-        static_assert(has_bind_direction<DeducedBindKernel<2, 2>>);
-        static_assert(direction_binding_flux_kernel<DeducedBindKernel<2, 2>>);
-        static_assert(!has_bind_direction<TestKernel<2, 2>>);
-
-        with_box_mesh(1,
-                      [&](auto& mesh)
-                      {
-                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                          auto input  = make_field<Field>(mesh, 0.55);
-
-                          auto reference = evaluate(kernel_scheme<Field, 2>(), input);
-                          EXPECT_EQ(evaluate(make_flux_based_scheme<cfg>(DeducedBindKernel<2, 2>{}), input), reference);
-                          bool non_zero = false;
-                          for (const double value : reference)
-                          {
-                              non_zero = non_zero || value != 0.;
-                          }
-                          EXPECT_TRUE(non_zero);
-                      });
     }
 
     // Two schemes with a kernel are added only if they read the same cells

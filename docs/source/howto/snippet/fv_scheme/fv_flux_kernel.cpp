@@ -22,53 +22,23 @@ SAMURAI_ALWAYS_INLINE double rusanov(std::size_t d, double left, double right)
                * (right - left);
 }
 
-// A flux kernel specialised for the direction D, known at compile time
-template <std::size_t D>
-struct BoundRusanov
-{
-    // The first argument, the direction, is ignored: it is D
-    void operator()(std::size_t,
-                    const std::array<const double*, 2>& u,
-                    double /* h */,
-                    double* flux) const
-    {
-        flux[0] = rusanov(D, u[0][0], u[1][0]);
-    }
-};
-
-// The same flux for any direction: it reads the direction at each face
+// A flux kernel whose formula is specialised for each direction d: the
+// scheme calls it with the direction known at compile time
 struct Rusanov
 {
-    void operator()(std::size_t d,
+    template <std::size_t d>
+    void operator()(samurai::flux_direction<d>,
                     const std::array<const double*, 2>& u,
                     double /* h */,
                     double* flux) const
     {
         flux[0] = rusanov(d, u[0][0], u[1][0]);
     }
-
-    // Called at each evaluation of the scheme, once per direction, even when
-    // the faces are recorded: keep it cheap. It must return void and call
-    // loop(bound) with a kernel specialised for d. static_for turns the
-    // direction known at run time into a template parameter.
-    template <class Loop>
-    void bind_direction(std::size_t d, Loop&& loop) const
-    {
-        samurai::static_for<0, dim>::apply(
-            [&](auto _d)
-            {
-                static constexpr std::size_t D = _d();
-                if (d == D)
-                {
-                    loop(BoundRusanov<D>{});
-                }
-            });
-    }
 };
 
 int main(int argc, char** argv)
 {
-    samurai::initialize("Flux kernel with a bound direction", argc, argv);
+    samurai::initialize("Flux kernel specialised per direction", argc, argv);
     SAMURAI_PARSE(argc, argv);
 
     samurai::Box<double, dim> box({0., 0.}, {1., 1.});
@@ -89,8 +59,8 @@ int main(int argc, char** argv)
     using field_t = decltype(u);
     using cfg = samurai::FluxConfig<SchemeType::NonLinear, 2, field_t, field_t>;
 
-    // The scheme with a kernel: the loop over the faces calls BoundRusanov<d>
-    // directly
+    // The scheme with a kernel: the loop over the faces of the direction d
+    // calls Rusanov with flux_direction<d>, without an indirection
     auto typed = samurai::make_flux_based_scheme<cfg>(Rusanov{});
 
     // The same flux as a std::function of a FluxDefinition, for comparison

@@ -77,13 +77,11 @@ namespace samurai
         static constexpr std::size_t dim          = base_class::dim;
         static constexpr std::size_t stencil_size = cfg::stencil_size;
 
-        static_assert(flux_kernel<Kernel, typename input_field_t::value_type, cfg::stencil_size>,
-                      "A flux kernel is callable as kernel(d, values, h, flux), see flux_kernel.hpp.");
+        static_assert(flux_kernel<Kernel, typename input_field_t::value_type, cfg::stencil_size, dim>,
+                      "A flux kernel is callable as kernel(direction, values, h, flux) in every direction, see flux_kernel.hpp.");
         static_assert(detail::flux_tables_supported<cfg>(),
                       "A scheme with a flux kernel needs fields stored by cells in xtensor containers.");
         static_assert(!cfg::has_parameter_field, "A scheme with a flux kernel cannot have a parameter field.");
-        static_assert(!has_bind_direction<Kernel> || direction_binding_flux_kernel<Kernel>,
-                      "bind_direction of a flux kernel must return void and call loop(bound): its return value is ignored.");
 
         explicit FluxKernelScheme(const Kernel& kernel, const FluxDefinition<cfg>& geometry = FluxDefinition<cfg>())
             : m_kernel(kernel)
@@ -215,7 +213,8 @@ namespace samurai
      * Scheme of the flux kernel `kernel`, on the default stencil of each direction or on the one of `flux_definition`.
      */
     template <class cfg, class Kernel>
-        requires(cfg::scheme_type == SchemeType::NonLinear && flux_kernel<Kernel, typename cfg::input_field_t::value_type, cfg::stencil_size>)
+        requires(cfg::scheme_type == SchemeType::NonLinear
+                 && flux_kernel<Kernel, typename cfg::input_field_t::value_type, cfg::stencil_size, cfg::dim>)
     auto make_flux_based_scheme(const Kernel& kernel, const FluxDefinition<cfg>& flux_definition = FluxDefinition<cfg>())
     {
         using bdry_cfg = BoundaryConfigFV<cfg::stencil_size / 2>;
@@ -230,7 +229,7 @@ namespace samurai
     auto erase_flux_kernel(const FluxKernelScheme<cfg, bdry_cfg, Kernel>& scheme)
     {
         using traits = detail::flux_kernel_traits<cfg>;
-        using erased = ErasedFluxKernel<traits::stencil, traits::n_comp, traits::out_n_comp, typename traits::value_type>;
+        using erased = ErasedFluxKernel<traits::dim, traits::stencil, traits::n_comp, traits::out_n_comp, typename traits::value_type>;
 
         FluxKernelScheme<cfg, bdry_cfg, erased> result(erased(scheme.kernel()), scheme.flux_definition());
         result.copy_settings_from(scheme);
