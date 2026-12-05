@@ -340,28 +340,35 @@ namespace samurai
         const auto& mesh         = tag.mesh();
         auto* data               = tag.data();
 
-        // dest[k] |= src[k] for the n values from dest and src, as the field
-        // views do: from the values src had before, even when the two overlap
-        // (a domain narrower than the ghost width).
+        // dest[k] |= src[k] for the n values from dest and src, which do not
+        // overlap.
+        auto merge_disjoint = [](tag_value_type* dest, const tag_value_type* src, std::size_t n)
+        {
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                dest[k] |= src[k];
+            }
+        };
+        // The same within the tag, as the field views do: from the values src
+        // had before, even when a ghost row and its image overlap (a domain
+        // narrower than the ghost width). Both pointers are in tag.data(), so
+        // comparing them is well defined.
         std::vector<tag_value_type> overlap;
-        auto merge_into = [&](tag_value_type* dest, const tag_value_type* src, std::size_t n)
+        auto merge_within = [&](tag_value_type* dest, const tag_value_type* src, std::size_t n)
         {
             if (dest < src + n && src < dest + n)
             {
                 overlap.assign(src, src + n);
                 src = overlap.data();
             }
-            for (std::size_t k = 0; k < n; ++k)
-            {
-                dest[k] |= src[k];
-            }
+            merge_disjoint(dest, src, n);
         };
         auto merge_images = [&](const auto& rows)
         {
             auto* ghosts = data + rows.at[0] * nc;
             auto* images = data + rows.at[1] * nc;
-            merge_into(ghosts, images, rows.len * nc);
-            merge_into(images, ghosts, rows.len * nc);
+            merge_within(ghosts, images, rows.len * nc);
+            merge_within(images, ghosts, rows.len * nc);
         };
 #ifdef SAMURAI_WITH_MPI
         using detail::PeriodicExchange;
@@ -399,7 +406,7 @@ namespace samurai
                                              detail::periodic_exchange_rows<into>{level, d, k},
                                              [&](const auto& rows)
                                              {
-                                                 merge_into(data + rows.at[0] * nc, it, rows.len * nc);
+                                                 merge_disjoint(data + rows.at[0] * nc, it, rows.len * nc);
                                                  it += rows.len * nc;
                                              });
             }

@@ -1173,6 +1173,8 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::construct_domain_faces()
     {
+        ScopedTimer timer("construct_domain_faces");
+
         for_each_cartesian_direction<dim>(
             [&](std::size_t d, const auto& direction)
             {
@@ -1194,12 +1196,8 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::domain_face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
     {
-        std::size_t d = 0;
-        while (d < dim && direction[d] == 0)
-        {
-            ++d;
-        }
-        assert(d < dim && std::abs(direction[d]) == 1 && "domain_face: a cartesian direction");
+        assert(is_cartesian(direction) && "domain_face: a cartesian direction");
+        const std::size_t d = find_direction_index(direction);
         return m_domain_faces[2 * d + (direction[d] > 0 ? 0 : 1)][level];
     }
 
