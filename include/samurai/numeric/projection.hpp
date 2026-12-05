@@ -3,10 +3,10 @@
 
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <numeric>
+#include <span>
 
 #include "../operators_base.hpp"
 #include "../static_algorithm.hpp"
@@ -20,12 +20,18 @@ namespace samurai
 
     namespace detail
     {
+        // The storage index of the first child of a cell in each of its
+        // 2^(dim - 1) rows of children.
+        template <std::size_t dim>
+        using first_children_t = std::span<const std::size_t, std::size_t{1} << (dim - 1)>;
+
         // Field projection of one cell: `cell` of `dest` gets the mean of its
         // 2^dim children in `src`, the cells c and c + 1 for each c of
-        // `first_children`, one per row of children. The sum is kept in double
-        // whatever the value type of the fields.
-        template <std::size_t dim, class Dest, class Src, std::size_t n_rows>
-        SAMURAI_INLINE void project_cell(Dest& dest, CellRef cell, const Src& src, const std::array<std::size_t, n_rows>& first_children)
+        // `first_children` moved by `child_offset`, one per row of children.
+        // The sum is kept in double whatever the value type of the fields.
+        template <std::size_t dim, class Dest, class Src>
+        SAMURAI_INLINE void
+        project_cell(Dest& dest, CellRef cell, const Src& src, first_children_t<dim> first_children, std::size_t child_offset = 0)
         {
             constexpr double inv = 1.0 / static_cast<double>(std::size_t{1} << dim);
             if constexpr (Src::is_scalar)
@@ -35,7 +41,8 @@ namespace samurai
                                                    0.,
                                                    [&](double partial, std::size_t c)
                                                    {
-                                                       return partial + (src[CellRef{c}] + src[CellRef{c + 1}]);
+                                                       const auto child = c + child_offset;
+                                                       return partial + (src[CellRef{child}] + src[CellRef{child + 1}]);
                                                    });
                 dest[cell]       = static_cast<typename Dest::value_type>(sum * inv);
             }
@@ -48,7 +55,8 @@ namespace samurai
                                                  zero,
                                                  [&](CellValue<double, Src::n_comp> partial, std::size_t c)
                                                  {
-                                                     partial += src[CellRef{c}] + src[CellRef{c + 1}];
+                                                     const auto child = c + child_offset;
+                                                     partial += src[CellRef{child}] + src[CellRef{child + 1}];
                                                      return partial;
                                                  });
                 dest[cell]     = sum * inv;
@@ -80,25 +88,14 @@ namespace samurai
 
         // Field projection of `n_cells` consecutive cells from `first_cell`,
         // whose first children are `first_children` (see first_children_of).
-        template <std::size_t dim, class Dest, class Src, std::size_t n_rows>
-        SAMURAI_INLINE void project_cells(Dest& dest,
-                                          std::size_t first_cell,
-                                          const Src& src,
-                                          const std::array<std::size_t, n_rows>& first_children,
-                                          std::size_t n_cells)
+        template <std::size_t dim, class Dest, class Src>
+        SAMURAI_INLINE void
+        project_cells(Dest& dest, std::size_t first_cell, const Src& src, first_children_t<dim> first_children, std::size_t n_cells)
         {
             static_assert(Dest::n_comp == Src::n_comp, "Source and destination fields must have the same number of components");
             for (std::size_t ii = 0; ii < n_cells; ++ii)
             {
-                std::array<std::size_t, n_rows> children;
-                std::transform(first_children.begin(),
-                               first_children.end(),
-                               children.begin(),
-                               [ii](std::size_t c)
-                               {
-                                   return c + 2 * ii;
-                               });
-                project_cell<dim>(dest, CellRef{first_cell + ii}, src, children);
+                project_cell<dim>(dest, CellRef{first_cell + ii}, src, first_children, 2 * ii);
             }
         }
     }
