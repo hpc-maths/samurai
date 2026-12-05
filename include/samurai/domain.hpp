@@ -8,6 +8,9 @@
 #include <stdexcept>
 #include <utility>
 
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
 #include "subset/node.hpp"
@@ -64,6 +67,8 @@ namespace samurai
          * The cells of the domain at `level` whose neighbour in `direction` is
          * outside the domain.
          *
+         * @param level from 0 to `CellArray::max_size`; the face is empty at a
+         * level where the domain is.
          * @param direction a cartesian direction: one component equal to 1 or
          * -1, the others 0.
          * @throws std::invalid_argument for any other direction.
@@ -137,7 +142,8 @@ namespace samurai
         if (n_unit_components(direction) < 2)
         {
             throw std::invalid_argument(
-                "a corner of the domain needs a direction with components in {-1, 0, 1}, at least two of them non-zero");
+                fmt::format("Domain::corner: the direction {{{}}} must have components in {{-1, 0, 1}}, at least two of them non-zero",
+                            fmt::join(direction, ", ")));
         }
         std::size_t code = 0;
         for (std::size_t d = 0; d < dim; ++d)
@@ -152,7 +158,7 @@ namespace samurai
     {
         if (n_unit_components(direction) != 1)
         {
-            throw std::invalid_argument("a face of the domain needs a cartesian direction");
+            throw std::invalid_argument(fmt::format("Domain::face: the direction {{{}}} must be cartesian", fmt::join(direction, ", ")));
         }
         const std::size_t d = find_direction_index(direction);
         return 2 * d + (direction[d] > 0 ? 0 : 1);
@@ -174,6 +180,10 @@ namespace samurai
     void Domain<CellArray>::set_origin_point(const coords_t& origin_point)
     {
         m_cells.set_origin_point(origin_point);
+        for (auto& corner : m_corners)
+        {
+            corner.set_origin_point(origin_point);
+        }
         for (auto& faces : m_faces)
         {
             faces.set_origin_point(origin_point);
@@ -184,6 +194,10 @@ namespace samurai
     void Domain<CellArray>::set_scaling_factor(double scaling_factor)
     {
         m_cells.set_scaling_factor(scaling_factor);
+        for (auto& corner : m_corners)
+        {
+            corner.set_scaling_factor(scaling_factor);
+        }
         for (auto& faces : m_faces)
         {
             faces.set_scaling_factor(scaling_factor);
@@ -242,7 +256,7 @@ namespace samurai
                                 {
                                     m_corners[corner_index(direction)] = difference(domain_lca,
                                                                                     union_(translate(domain_lca, nonzero_shifts[I])...))
-                                                                             .to_lca();
+                                                                             .to_lca(domain_lca.origin_point(), domain_lca.scaling_factor());
                                 }(std::make_index_sequence<n_shifts()>{});
                             }
                         });
@@ -268,7 +282,9 @@ namespace samurai
                     const auto& domain = m_cells[level];
                     if (!domain.empty())
                     {
-                        faces[level] = lca_type(difference(domain, translate(domain, -direction)));
+                        faces[level] = lca_type(difference(domain, translate(domain, -direction)),
+                                                domain.origin_point(),
+                                                domain.scaling_factor());
                     }
                 }
             });

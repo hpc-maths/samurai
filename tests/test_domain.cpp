@@ -141,6 +141,8 @@ namespace samurai
         EXPECT_EQ(copy.origin_point()[0], 1.);
         EXPECT_EQ(copy.domain().origin_point()[0], 1.);
         EXPECT_EQ(copy.domain_face(copy.max_level(), {1, 0}).origin_point()[0], 1.);
+        EXPECT_EQ(copy.corner({1, 1}).origin_point()[0], 1.);
+        EXPECT_EQ(mesh.corner({1, 1}).origin_point()[0], 0.);
         EXPECT_EQ(copy.domain(), mesh.domain());
     }
 
@@ -155,6 +157,8 @@ namespace samurai
         EXPECT_EQ(mesh.scaling_factor(), 1.);
         EXPECT_EQ(copy.scaling_factor(), 2.);
         EXPECT_EQ(copy.domain_face(copy.max_level(), {0, -1}).scaling_factor(), 2.);
+        EXPECT_EQ(copy.corner({-1, 1}).scaling_factor(), 2.);
+        EXPECT_EQ(mesh.corner({-1, 1}).scaling_factor(), 1.);
         EXPECT_EQ(copy.domain(), mesh.domain());
     }
 
@@ -167,6 +171,29 @@ namespace samurai
 
         EXPECT_FALSE(share_domain(copy, mesh));
         EXPECT_EQ(copy.domain(), mesh.domain());
+    }
+
+    TEST(domain, corners_and_faces_take_the_origin_and_scaling_of_the_domain)
+    {
+        static constexpr std::size_t dim = 2;
+        const Box<double, dim> box({-1., 0.5}, {2., 2.});
+        const auto mesh = mra::make_mesh(box, mesh_config<dim>().min_level(2).max_level(4).scaling_factor(0.25));
+
+        const auto& origin = mesh.domain().origin_point();
+        ASSERT_NE(origin[0], 0.);
+        ASSERT_NE(mesh.scaling_factor(), 1.);
+        for_each_diagonal_direction<dim>(
+            [&](const auto& direction)
+            {
+                EXPECT_EQ(mesh.corner(direction).origin_point(), origin) << "direction " << direction;
+                EXPECT_EQ(mesh.corner(direction).scaling_factor(), mesh.scaling_factor()) << "direction " << direction;
+            });
+        for_each_cartesian_direction<dim>(
+            [&](const auto& direction)
+            {
+                EXPECT_EQ(mesh.domain_face(mesh.max_level(), direction).origin_point(), origin) << "direction " << direction;
+                EXPECT_EQ(mesh.domain_face(mesh.max_level(), direction).scaling_factor(), mesh.scaling_factor()) << "direction " << direction;
+            });
     }
 
     TEST(domain, every_face_and_corner_2d)
@@ -201,6 +228,24 @@ namespace samurai
         })
         {
             EXPECT_THROW(std::ignore = mesh.corner(direction), std::invalid_argument) << "direction " << direction;
+        }
+        try
+        {
+            std::ignore = mesh.corner(direction_t{2, 1});
+            ADD_FAILURE() << "no exception";
+        }
+        catch (const std::invalid_argument& e)
+        {
+            EXPECT_STREQ(e.what(), "Domain::corner: the direction {2, 1} must have components in {-1, 0, 1}, at least two of them non-zero");
+        }
+        try
+        {
+            std::ignore = mesh.domain_face(level, direction_t{1, 1});
+            ADD_FAILURE() << "no exception";
+        }
+        catch (const std::invalid_argument& e)
+        {
+            EXPECT_STREQ(e.what(), "Domain::face: the direction {1, 1} must be cartesian");
         }
 
         const auto mesh_1d = make_test_mesh<1>();
