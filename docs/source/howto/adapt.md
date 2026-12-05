@@ -78,6 +78,7 @@ Describe the adaptation criterion with a `samurai::mra_config` object and chain 
 | `epsilon(double)` | `1e-4` | Threshold on the details. A smaller value keeps more fine cells. |
 | `regularity(double)` | `1` | Assumed smoothness of the solution. A larger value raises the threshold for refining and gives a coarser mesh. |
 | `relative_detail(bool)` | `false` | Divides the details of each component by the maximum of its absolute value over the cells, so that one threshold fits components of different magnitudes. |
+| `max_iterations(std::size_t)` | unbounded | Upper bound on the number of iterations of one call. The value 0 is rejected. |
 
 ```{definition} detail
 :label: def-detail
@@ -135,7 +136,7 @@ Call the adaptation with the configuration:
 ```
 
 The call rebuilds the mesh and transfers the field onto the new cells.
-It repeats the detail computation up to `max_level - min_level` times, and stops as soon as the mesh no longer changes.
+It repeats the detail computation up to `min(max_iterations, max_level - min_level)` times, and stops as soon as the mesh no longer changes.
 If the minimum and maximum levels are equal, it returns without changing the mesh.
 
 Pass after the configuration the other fields that must follow the mesh without driving the adaptation, such as `v` in the example.
@@ -144,6 +145,25 @@ A field that you pass neither to `make_MRAdapt` nor to the call keeps its old si
 
 In a time loop, adapt the mesh at the start of each time step, before the scheme reads the solution.
 The [getting started tutorial](../tutorial/getting_started.md) and the demo `demos/FiniteVolume/advection_2d.cpp` follow this pattern.
+
+### Adapt once per time step
+
+Iterating to the fixed point is needed for the initial condition, but not inside a time loop: a refined cell receives values predicted from its parent, so a second iteration finds no new detail, and only the time step brings new information.
+Adapt to the initial condition first, then set `max_iterations(1)` on the same configuration before the time loop:
+
+```c++
+auto mra_config = samurai::mra_config().epsilon(1e-3);
+MRadaptation(mra_config);       // initial condition: iterates to the fixed point
+mra_config.max_iterations(1);   // time loop: one pass per step
+while (t != Tf)
+{
+    MRadaptation(mra_config);
+    // ...
+}
+```
+
+The mesh can then differ slightly from the fixed-point mesh, and a cell gains at most one level per step.
+There is no command-line option for `max_iterations`: it would also limit the initial adaptation.
 
 ```{remark}
 The call `MRadaptation(epsilon, regularity)` with two numbers is deprecated.
