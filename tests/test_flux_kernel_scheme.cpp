@@ -5,7 +5,7 @@
 // std::function of a FluxDefinition. A scheme with a kernel gives the result of the scheme of the same flux
 // function up to round-off, composes (`scalar * scheme`, sums, minus) and hides its kernel type on demand;
 // a kernel that prepares its values is given them once per stored cell and direction; when the flux tables do not
-// apply, the scheme runs the kernel through the std::function of a FluxBasedScheme.
+// apply, the scheme runs the kernel on the legacy traversal of the interfaces, called directly.
 
 #include <array>
 #include <cmath>
@@ -31,31 +31,6 @@ namespace samurai
 
     namespace
     {
-        constexpr double relative_tolerance = 1e-11;
-
-        // The flux of flux_table_test_utils.hpp as a kernel
-        template <std::size_t S, std::size_t n_comp>
-        struct TestKernel
-        {
-            void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
-            {
-                std::array<std::array<double, n_comp>, S> u;
-                for (std::size_t s = 0; s < S; ++s)
-                {
-                    for (std::size_t c = 0; c < n_comp; ++c)
-                    {
-                        u[s][c] = values[s][c];
-                    }
-                }
-                std::array<double, n_comp> result;
-                test_flux<S, n_comp>(d, u, h, result);
-                for (std::size_t c = 0; c < n_comp; ++c)
-                {
-                    flux[c] = result[c];
-                }
-            }
-        };
-
         // A second flux: the upwind-like difference of the two cells of the interface
         template <std::size_t S, std::size_t n_comp>
         struct DifferenceKernel
@@ -137,20 +112,6 @@ namespace samurai
             return make_flux_based_scheme<cfg>(TestKernel<S, Field::n_comp>{});
         }
 
-        template <class Values>
-        double max_relative_difference(const Values& a, const Values& b)
-        {
-            EXPECT_EQ(a.size(), b.size());
-            double scale = 0;
-            double diff  = 0;
-            for (std::size_t k = 0; k < a.size() && k < b.size(); ++k)
-            {
-                scale = std::max(scale, std::abs(b[k]));
-                diff  = std::max(diff, std::abs(a[k] - b[k]));
-            }
-            return diff / std::max(scale, 1e-300);
-        }
-
         // A kernel with a formula for each direction known at compile time, and one for a direction known at run time: both
         // count their calls, so that a test sees which one the scheme calls.
         template <std::size_t S, std::size_t n_comp>
@@ -173,11 +134,6 @@ namespace samurai
             }
         };
 
-        template <class Field, class Mesh>
-        Field make_field(Mesh& mesh, double seed)
-        {
-            return make_input<Field>(mesh, seed);
-        }
     }
 
     // The scheme of a kernel gives the scheme of the flux function, on meshes with jumps, boundaries, a stencil of 4 cells
@@ -188,33 +144,33 @@ namespace samurai
                       [&](auto& mesh)
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          auto input  = make_field<Field>(mesh, 0.2);
+                          auto input  = make_input<Field>(mesh, 0.2);
                           auto legacy = make_test_scheme<Field, 2>();
                           auto typed  = kernel_scheme<Field, 2>();
-                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
 
                           // without the boundary fluxes
                           legacy.include_boundary_fluxes(false);
                           typed.include_boundary_fluxes(false);
-                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
                       });
         with_box_mesh(2,
                       [&](auto& mesh)
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          auto input  = make_field<Field>(mesh, 0.4);
+                          auto input  = make_input<Field>(mesh, 0.4);
                           auto legacy = make_test_scheme<Field, 4>();
                           auto typed  = kernel_scheme<Field, 4>();
-                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
                       });
         with_3d_mesh<3>(
             [&](auto& mesh)
             {
                 using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                auto input  = make_field<Field>(mesh, 0.6);
+                auto input  = make_input<Field>(mesh, 0.6);
                 auto legacy = make_test_scheme<Field, 2>();
                 auto typed  = kernel_scheme<Field, 2>();
-                EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
             });
     }
 
@@ -227,10 +183,10 @@ namespace samurai
                        [&](auto& mesh)
                        {
                            using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                           auto input  = make_field<Field>(mesh, 0.8);
+                           auto input  = make_input<Field>(mesh, 0.8);
                            auto legacy = make_test_scheme<Field, 2>();
                            auto typed  = kernel_scheme<Field, 2>();
-                           EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                           expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
                        });
     }
 
@@ -274,7 +230,7 @@ namespace samurai
                       [&](auto& mesh)
                       {
                           using Field            = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          auto input             = make_field<Field>(mesh, 0.1);
+                          auto input             = make_input<Field>(mesh, 0.1);
                           auto typed             = kernel_scheme<Field, 2>();
                           const auto with_tables = evaluate(typed, input);
                           const WithEntryTables without(false);
@@ -289,7 +245,7 @@ namespace samurai
             [&](auto& mesh)
             {
                 using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                auto input  = make_field<Field>(mesh, 0.3);
+                auto input  = make_input<Field>(mesh, 0.3);
 
                 auto typed_a  = kernel_scheme<Field, 2>();
                 using cfg     = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
@@ -304,33 +260,21 @@ namespace samurai
 
                 auto scaled_typed  = 2.5 * typed_a;
                 auto scaled_legacy = 2.5 * legacy_a;
-                EXPECT_LT(max_relative_difference(evaluate(scaled_typed, input), evaluate(scaled_legacy, input)), relative_tolerance);
+                expect_same_up_to_round_off(evaluate(scaled_typed, input), evaluate(scaled_legacy, input));
                 EXPECT_EQ(scaled_typed.name(), scaled_legacy.name());
 
                 // the legacy sum of two schemes of this type does not compile, so compare with the sum of the results
-                auto sum_typed    = typed_a + typed_b;
-                auto sum_expected = evaluate(legacy_a, input);
-                const auto second = evaluate(legacy_b, input);
-                for (std::size_t k = 0; k < sum_expected.size(); ++k)
-                {
-                    sum_expected[k] += second[k];
-                }
-                EXPECT_LT(max_relative_difference(evaluate(sum_typed, input), sum_expected), relative_tolerance);
+                auto sum_typed = typed_a + typed_b;
+                expect_same_up_to_round_off(evaluate(sum_typed, input), sum_of(evaluate(legacy_a, input), evaluate(legacy_b, input)));
                 EXPECT_EQ(sum_typed.name(), typed_a.name() + " + " + typed_b.name());
 
                 auto minus_typed  = -typed_b;
                 auto minus_legacy = -legacy_b;
-                EXPECT_LT(max_relative_difference(evaluate(minus_typed, input), evaluate(minus_legacy, input)), relative_tolerance);
+                expect_same_up_to_round_off(evaluate(minus_typed, input), evaluate(minus_legacy, input));
 
                 // nested compositions
                 auto combined_typed = 0.5 * typed_a + (-typed_b);
-                auto combined       = evaluate(0.5 * legacy_a, input);
-                const auto minus_b  = evaluate(-legacy_b, input);
-                for (std::size_t k = 0; k < combined.size(); ++k)
-                {
-                    combined[k] += minus_b[k];
-                }
-                EXPECT_LT(max_relative_difference(evaluate(combined_typed, input), combined), relative_tolerance);
+                expect_same_up_to_round_off(evaluate(combined_typed, input), sum_of(evaluate(0.5 * legacy_a, input), evaluate(-legacy_b, input)));
             });
     }
 
@@ -341,22 +285,13 @@ namespace samurai
                       [&](auto& mesh)
                       {
                           using Field   = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          auto input    = make_field<Field>(mesh, 0.7);
+                          auto input    = make_input<Field>(mesh, 0.7);
                           auto typed    = kernel_scheme<Field, 2>();
                           auto function = make_difference_scheme<Field, 2>();
 
                           auto sum = make_operator_sum(typed, function);
 
-                          auto v_typed    = evaluate(typed, input);
-                          auto v_function = evaluate(function, input);
-                          auto u          = input;
-                          auto v          = sum(u);
-                          std::vector<double> v_sum(v.data(), v.data() + v.array().size());
-                          for (std::size_t k = 0; k < v_sum.size(); ++k)
-                          {
-                              v_typed[k] += v_function[k];
-                          }
-                          EXPECT_LT(max_relative_difference(v_sum, v_typed), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(sum, input), sum_of(evaluate(typed, input), evaluate(function, input)));
                       });
     }
 
@@ -369,7 +304,7 @@ namespace samurai
             {
                 using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                 using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                auto input  = make_field<Field>(mesh, 0.5);
+                auto input  = make_input<Field>(mesh, 0.5);
 
                 auto typed_a = kernel_scheme<Field, 2>();
                 auto typed_b = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
@@ -399,9 +334,8 @@ namespace samurai
                 auto sum_erased = erased_a + erased_b;
                 typed_a.include_boundary_fluxes(true);
                 auto sum_reference = kernel_scheme<Field, 2>() + typed_b;
-                EXPECT_LT(max_relative_difference(evaluate(erase_flux_kernel(sum_reference), input), evaluate(sum_reference, input)),
-                          relative_tolerance);
-                EXPECT_LT(max_relative_difference(evaluate(sum_erased, input), evaluate(sum_reference, input)), relative_tolerance);
+                expect_same_up_to_round_off(evaluate(erase_flux_kernel(sum_reference), input), evaluate(sum_reference, input));
+                expect_same_up_to_round_off(evaluate(sum_erased, input), evaluate(sum_reference, input));
             });
     }
 
@@ -414,7 +348,7 @@ namespace samurai
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                          auto input  = make_field<Field>(mesh, 0.25);
+                          auto input  = make_input<Field>(mesh, 0.25);
 
                           std::size_t n_calls = 0;
                           std::size_t n_cells = 0;
@@ -433,11 +367,11 @@ namespace samurai
                           EXPECT_EQ(n_calls, 2u); // one per direction
                           EXPECT_EQ(n_cells * 2, input.array().size());
 
-                          // through the std::function when the tables do not apply: each cell prepared, after the prediction
+                          // on the legacy traversal when the tables do not apply: each cell prepared, after the prediction
                           auto squaring               = make_flux_based_scheme<cfg>(SquaringKernel<2, 2>{});
                           prepared.finer_level_flux() = 1;
                           squaring.finer_level_flux() = 1;
-                          EXPECT_LT(max_relative_difference(evaluate(prepared, input), evaluate(squaring, input)), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(prepared, input), evaluate(squaring, input));
 
                           // an erased kernel prepares too
                           auto erased = erase_flux_kernel(make_flux_based_scheme<cfg>(kernel));
@@ -456,7 +390,7 @@ namespace samurai
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                          auto input  = make_field<Field>(mesh, 0.75);
+                          auto input  = make_input<Field>(mesh, 0.75);
 
                           std::array<std::size_t, 3> compile_time_calls{};
                           std::size_t run_time_calls = 0;
@@ -533,25 +467,25 @@ namespace samurai
                       });
     }
 
-    // Outside the conditions of the tables, the kernel runs through the std::function of a FluxBasedScheme
+    // Outside the conditions of the tables, the kernel runs on the legacy traversal of the interfaces
     TEST(flux_kernel_scheme, fallback_outside_the_conditions_of_the_tables)
     {
         with_box_mesh(1,
                       [&](auto& mesh)
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          auto input  = make_field<Field>(mesh, 0.15);
+                          auto input  = make_input<Field>(mesh, 0.15);
 
                           auto legacy               = make_test_scheme<Field, 2>();
                           auto typed                = kernel_scheme<Field, 2>();
                           legacy.finer_level_flux() = 1;
                           typed.finer_level_flux()  = 1;
-                          EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
 
                           // the conversion is available to the user
                           auto converted = kernel_scheme<Field, 2>().to_flux_based_scheme();
                           auto plain     = make_test_scheme<Field, 2>();
-                          EXPECT_LT(max_relative_difference(evaluate(converted, input), evaluate(plain, input)), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(converted, input), evaluate(plain, input));
                       });
 
         // a periodic mesh
@@ -560,10 +494,10 @@ namespace samurai
                               {
                                   auto& mesh  = u.mesh();
                                   using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                                  auto input  = make_field<Field>(mesh, 0.35);
+                                  auto input  = make_input<Field>(mesh, 0.35);
                                   auto legacy = make_test_scheme<Field, 2>();
                                   auto typed  = kernel_scheme<Field, 2>();
-                                  EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                                  expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
                               });
     }
 
@@ -575,7 +509,7 @@ namespace samurai
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                          auto input  = make_field<Field>(mesh, 0.3);
+                          auto input  = make_input<Field>(mesh, 0.3);
 
                           auto first = kernel_scheme<Field, 2>();
                           auto same  = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
@@ -610,15 +544,7 @@ namespace samurai
                           EXPECT_THROW(first + turned_scheme, std::invalid_argument);
 
                           // the sum of schemes of the same stencils reads them
-                          auto sum = first + same;
-                          auto v   = evaluate(sum, input);
-                          auto a   = evaluate(first, input);
-                          auto b   = evaluate(same, input);
-                          for (std::size_t k = 0; k < a.size(); ++k)
-                          {
-                              a[k] += b[k];
-                          }
-                          EXPECT_LT(max_relative_difference(v, a), relative_tolerance);
+                          expect_same_up_to_round_off(evaluate(first + same, input), sum_of(evaluate(first, input), evaluate(same, input)));
                       });
     }
 
@@ -629,10 +555,10 @@ namespace samurai
                            [&](auto& mesh)
                            {
                                using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                               auto input  = make_field<Field>(mesh, 0.45);
+                               auto input  = make_input<Field>(mesh, 0.45);
                                auto legacy = make_test_scheme<Field, 2>();
                                auto typed  = kernel_scheme<Field, 2>();
-                               EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
+                               expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
 
                                EXPECT_FALSE(typed.flux_tables_report(0).used);
                                EXPECT_TRUE(typed.flux_tables_report(0).requested);
@@ -650,7 +576,7 @@ namespace samurai
                       [&](auto& mesh)
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          auto input  = make_field<Field>(mesh, 0.15);
+                          auto input  = make_input<Field>(mesh, 0.15);
 
                           auto typed               = kernel_scheme<Field, 2>();
                           typed.finer_level_flux() = 1;
@@ -659,19 +585,8 @@ namespace samurai
                           evaluate(typed, input);
                           evaluate(typed, input);
                           const std::string warning = testing::internal::GetCapturedStderr();
-                          for (std::size_t d = 0; d < 2; ++d)
-                          {
-                              EXPECT_FALSE(typed.flux_tables_report(d).used);
-                              EXPECT_EQ(typed.flux_tables_report(d).reason, FluxTablesFallback::finer_level_flux);
-                          }
-                          // once per direction
-                          std::size_t n_warnings = 0;
-                          for (auto at = warning.find("runs without flux tables"); at != std::string::npos;
-                               at      = warning.find("runs without flux tables", at + 1))
-                          {
-                              ++n_warnings;
-                          }
-                          EXPECT_EQ(n_warnings, 2u) << warning;
+                          expect_fallback_in_every_direction(typed, FluxTablesFallback::finer_level_flux);
+                          EXPECT_EQ(count_fallback_warnings(warning), 2u) << warning; // once per direction
 
                           // no warning, and the tables used, without finer levels
                           auto quiet = kernel_scheme<Field, 2>();
@@ -690,7 +605,7 @@ namespace samurai
                       [&](auto& mesh)
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                          auto input  = make_field<Field>(mesh, 0.85);
+                          auto input  = make_input<Field>(mesh, 0.85);
 
                           auto typed = kernel_scheme<Field, 2>();
                           EXPECT_TRUE(typed.flux_tables_requested());
@@ -700,14 +615,10 @@ namespace samurai
                           EXPECT_FALSE((2. * typed).flux_tables_requested());
                           EXPECT_FALSE(erase_flux_kernel(typed).flux_tables_requested());
                           EXPECT_FALSE(typed.to_flux_based_scheme().flux_tables_requested());
-                          EXPECT_LT(max_relative_difference(evaluate(typed, input), with_tables), relative_tolerance);
-                          for (std::size_t d = 0; d < 2; ++d)
-                          {
-                              EXPECT_FALSE(typed.flux_tables_report(d).requested);
-                              EXPECT_TRUE(typed.flux_tables_report(d).applicable);
-                              EXPECT_FALSE(typed.flux_tables_report(d).used);
-                              EXPECT_EQ(typed.flux_tables_report(d).reason, FluxTablesFallback::not_requested);
-                          }
+                          expect_same_up_to_round_off(evaluate(typed, input), with_tables);
+                          expect_fallback_in_every_direction(typed, FluxTablesFallback::not_requested);
+                          EXPECT_FALSE(typed.flux_tables_report(0).requested);
+                          EXPECT_TRUE(typed.flux_tables_report(0).applicable);
                       });
     }
 
@@ -786,18 +697,14 @@ namespace samurai
 #else
             EXPECT_GE(cells.max_level(), cells.min_level());
 #endif
-            auto input = make_field<Field>(mesh, seed);
+            auto input = make_input<Field>(mesh, seed);
 
             auto legacy               = make_test_scheme<Field, S>();
             auto typed                = kernel_scheme<Field, S>();
             legacy.finer_level_flux() = -1;
             typed.finer_level_flux()  = -1;
-            EXPECT_LT(max_relative_difference(evaluate(typed, input), evaluate(legacy, input)), relative_tolerance);
-            for (std::size_t d = 0; d < 2; ++d)
-            {
-                EXPECT_FALSE(typed.flux_tables_report(d).used);
-                EXPECT_EQ(typed.flux_tables_report(d).reason, FluxTablesFallback::finer_level_flux);
-            }
+            expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
+            expect_fallback_in_every_direction(typed, FluxTablesFallback::finer_level_flux);
 
             // a kernel that prepares its values: each stencil cell prepared after the prediction
             std::size_t n_calls = 0;
@@ -807,13 +714,13 @@ namespace samurai
             auto squared_legacy               = make_squared_function_scheme<Field, S>();
             prepared.finer_level_flux()       = -1;
             squared_legacy.finer_level_flux() = -1;
-            EXPECT_LT(max_relative_difference(evaluate(prepared, input), evaluate(squared_legacy, input)), relative_tolerance);
+            expect_same_up_to_round_off(evaluate(prepared, input), evaluate(squared_legacy, input));
 
             // enable_max_level_flux(true) is the same setting
             auto enabled = kernel_scheme<Field, S>();
             enabled.enable_max_level_flux(true);
             EXPECT_EQ(enabled.finer_level_flux(), -1);
-            EXPECT_LT(max_relative_difference(evaluate(enabled, input), evaluate(legacy, input)), relative_tolerance);
+            expect_same_up_to_round_off(evaluate(enabled, input), evaluate(legacy, input));
         }
     }
 
@@ -850,7 +757,7 @@ namespace samurai
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                          auto input  = make_field<Field>(mesh, 0.6);
+                          auto input  = make_input<Field>(mesh, 0.6);
 
                           auto apply = [&](auto& explicit_scheme)
                           {

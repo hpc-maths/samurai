@@ -37,29 +37,6 @@ namespace samurai
 
     namespace
     {
-        // test_flux as a kernel
-        template <std::size_t S, std::size_t n_comp>
-        struct BcKernel
-        {
-            void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
-            {
-                std::array<std::array<double, n_comp>, S> u;
-                for (std::size_t s = 0; s < S; ++s)
-                {
-                    for (std::size_t c = 0; c < n_comp; ++c)
-                    {
-                        u[s][c] = values[s][c];
-                    }
-                }
-                std::array<double, n_comp> result;
-                test_flux<S, n_comp>(d, u, h, result);
-                for (std::size_t c = 0; c < n_comp; ++c)
-                {
-                    flux[c] = result[c];
-                }
-            }
-        };
-
         // A vector field with a smooth profile and boundary conditions of order `order`: a Dirichlet value that depends on the
         // position and on the component everywhere, and, at the first order, in the upper half of the boundary, a Neumann flux that
         // depends on the position and on the direction. Its ghosts are not up to date: the scheme updates them.
@@ -102,19 +79,6 @@ namespace samurai
             return u;
         }
 
-        double max_relative_difference(const std::vector<double>& a, const std::vector<double>& b)
-        {
-            EXPECT_EQ(a.size(), b.size());
-            double scale = 0;
-            double diff  = 0;
-            for (std::size_t k = 0; k < a.size() && k < b.size(); ++k)
-            {
-                scale = std::max(scale, std::abs(b[k]));
-                diff  = std::max(diff, std::abs(a[k] - b[k]));
-            }
-            return diff / std::max(scale, 1e-300);
-        }
-
         template <std::size_t order, class Mesh>
         void expect_tables_same_as_legacy(Mesh& mesh, bool include_boundary_fluxes)
         {
@@ -142,9 +106,9 @@ namespace samurai
             const auto with_tables = run(std::move(tables));
             expect_same_as_legacy(with_tables, legacy);
 
-            auto typed             = make_flux_based_scheme<cfg>(BcKernel<S, 2>{});
+            auto typed             = make_flux_based_scheme<cfg>(TestKernel<S, 2>{});
             const auto with_kernel = run(std::move(typed));
-            EXPECT_LT(max_relative_difference(with_kernel, legacy), 1e-11);
+            expect_same_up_to_round_off(with_kernel, legacy);
 
             // the tables were used, not the legacy path, and the boundary fluxes change the result
             auto check = make_test_scheme<Field, S>();

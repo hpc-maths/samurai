@@ -1,8 +1,8 @@
 // Copyright 2018-2025 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
-// What the tests of the flux tables and of the flux kernels share: a nonlinear flux, the meshes with level
-// jumps they run on, and the fields they apply the schemes to.
+// What the tests of the flux tables and of the flux kernels share: a nonlinear flux as a function and as a kernel, the
+// meshes with level jumps they run on, the fields they apply the schemes to, and the comparisons of their results.
 
 #pragma once
 
@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -44,6 +45,29 @@ namespace samurai::test
             }
         }
     }
+
+    // test_flux as a flux kernel
+    template <std::size_t S, std::size_t n_comp>
+    struct TestKernel
+    {
+        void operator()(std::size_t d, const std::array<const double*, S>& values, double h, double* flux) const
+        {
+            std::array<std::array<double, n_comp>, S> u;
+            for (std::size_t s = 0; s < S; ++s)
+            {
+                for (std::size_t c = 0; c < n_comp; ++c)
+                {
+                    u[s][c] = values[s][c];
+                }
+            }
+            std::array<double, n_comp> result;
+            test_flux<S, n_comp>(d, u, h, result);
+            for (std::size_t c = 0; c < n_comp; ++c)
+            {
+                flux[c] = result[c];
+            }
+        }
+    };
 
     template <class Field, std::size_t S>
     auto make_test_scheme()
@@ -198,5 +222,60 @@ namespace samurai::test
 #else
         EXPECT_EQ(values, legacy);
 #endif
+    }
+
+    inline double max_relative_difference(const std::vector<double>& a, const std::vector<double>& b)
+    {
+        EXPECT_EQ(a.size(), b.size());
+        double scale = 0;
+        double diff  = 0;
+        for (std::size_t k = 0; k < a.size() && k < b.size(); ++k)
+        {
+            scale = std::max(scale, std::abs(b[k]));
+            diff  = std::max(diff, std::abs(a[k] - b[k]));
+        }
+        return diff / std::max(scale, 1e-300);
+    }
+
+    // The values of a scheme with a flux kernel against those of the std::function scheme of the same flux: the kernel is
+    // inlined in the loop over the interfaces, where the compiler may contract a multiplication and an addition into a fused
+    // multiply-add and order the evaluation of the formula otherwise, so the values agree to round-off only.
+    inline void expect_same_up_to_round_off(const std::vector<double>& values, const std::vector<double>& reference)
+    {
+        EXPECT_LT(max_relative_difference(values, reference), 1e-11);
+    }
+
+    // The values of two schemes added, as the sum of two schemes should give them
+    inline std::vector<double> sum_of(std::vector<double> a, const std::vector<double>& b)
+    {
+        EXPECT_EQ(a.size(), b.size());
+        for (std::size_t k = 0; k < a.size() && k < b.size(); ++k)
+        {
+            a[k] += b[k];
+        }
+        return a;
+    }
+
+    // The number of warnings of a fallback of the flux tables in what a scheme printed on the standard error
+    inline std::size_t count_fallback_warnings(const std::string& text)
+    {
+        const std::string warning = "runs without flux tables";
+        std::size_t count         = 0;
+        for (auto at = text.find(warning); at != std::string::npos; at = text.find(warning, at + 1))
+        {
+            ++count;
+        }
+        return count;
+    }
+
+    // Checks that the last application of `scheme` ran without the flux tables in every direction, for `reason`
+    template <class Scheme>
+    void expect_fallback_in_every_direction(const Scheme& scheme, FluxTablesFallback reason)
+    {
+        for (std::size_t d = 0; d < Scheme::dim; ++d)
+        {
+            EXPECT_FALSE(scheme.flux_tables_report(d).used) << "direction " << d;
+            EXPECT_EQ(scheme.flux_tables_report(d).reason, reason) << "direction " << d;
+        }
     }
 }

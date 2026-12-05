@@ -250,13 +250,7 @@ namespace samurai
                           evaluate(warning, input);
                           evaluate(warning, input);
                           const std::string text = testing::internal::GetCapturedStderr();
-                          std::size_t count      = 0;
-                          for (auto at = text.find("runs without flux tables"); at != std::string::npos;
-                               at      = text.find("runs without flux tables", at + 1))
-                          {
-                              ++count;
-                          }
-                          EXPECT_EQ(count, 2u) << text;
+                          EXPECT_EQ(count_fallback_warnings(text), 2u) << text;
                           EXPECT_EQ(warning.flux_tables_report(0).reason, FluxTablesFallback::finer_level_flux);
                       });
     }
