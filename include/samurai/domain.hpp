@@ -180,9 +180,9 @@ namespace samurai
     void Domain<CellArray>::set_origin_point(const coords_t& origin_point)
     {
         m_cells.set_origin_point(origin_point);
-        for (auto& corner : m_corners)
+        for (auto& corner_cells : m_corners)
         {
-            corner.set_origin_point(origin_point);
+            corner_cells.set_origin_point(origin_point);
         }
         for (auto& faces : m_faces)
         {
@@ -194,9 +194,9 @@ namespace samurai
     void Domain<CellArray>::set_scaling_factor(double scaling_factor)
     {
         m_cells.set_scaling_factor(scaling_factor);
-        for (auto& corner : m_corners)
+        for (auto& corner_cells : m_corners)
         {
-            corner.set_scaling_factor(scaling_factor);
+            corner_cells.set_scaling_factor(scaling_factor);
         }
         for (auto& faces : m_faces)
         {

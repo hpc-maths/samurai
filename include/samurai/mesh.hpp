@@ -1305,9 +1305,9 @@ namespace samurai
     template <class Func>
     void Mesh_base<D, Config>::modify_domain(Func&& modify)
     {
-        auto copy = std::make_shared<domain_t>(*m_domain);
-        modify(*copy);
-        m_domain = std::move(copy);
+        auto modified = std::make_shared<domain_t>(*m_domain);
+        modify(*modified);
+        m_domain = std::move(modified);
     }
 
     // The domain of a mesh built without one (default constructor, neighbour
