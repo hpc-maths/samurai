@@ -204,16 +204,16 @@ namespace samurai::detail
 
         // Field by field, each on the tables of its own mesh: the fields need
         // not share a mesh.
+        // row kernels: the rows the tables keep, not one entry per cell
         auto project = [&](auto& f, std::size_t level)
         {
-            for_each_entry(f.mesh(),
-                           projected_ghosts(level),
-                           [&](const auto& s)
-                           {
-                               project_entry(f, s);
-                           });
+            for_each_table_entry(f.mesh(),
+                                 projected_ghosts(level),
+                                 [&](const auto& row, std::span<const std::size_t> pool)
+                                 {
+                                     project_row(f, row, pool);
+                                 });
         };
-        // a row kernel: the rows the table keeps, not one entry per cell
         auto predict = [&](auto& f, std::size_t level)
         {
             for_each_table_entry(f.mesh(),

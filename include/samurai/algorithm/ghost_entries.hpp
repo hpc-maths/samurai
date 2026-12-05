@@ -9,10 +9,10 @@
 #include <type_traits>
 
 #include "../numeric/prediction.hpp"
+#include "../numeric/projection.hpp"
 #include "../static_algorithm.hpp"
 #include "../subset/node.hpp"
 #include "../tables.hpp"
-#include "../tables/cell_ref.hpp"
 
 // The ghosts update_ghost_mr fills by field projection and by prediction, as
 // stencil tables, and the kernels that fill them: those of projection_op_
@@ -25,8 +25,11 @@ namespace samurai::detail
 
     // The ghosts at `level` filled with the mean of their children at
     // level + 1: s[0] is the ghost, then its children, x changing fastest, so
-    // that the children 2x and 2x + 1 of each row follow each other, the rows
-    // in the order of static_nested_loop as projection_op_ reads them.
+    // that the children 2x and 2x + 1 of each row of children make one run,
+    // the rows in the order of static_nested_loop as projection_op_ reads
+    // them. The table keeps one run for the ghosts and one per row of
+    // children: the projection is a row kernel that reads them through
+    // for_each_table_entry, instead of one entry per cell.
     template <std::size_t dim>
     auto field_projection_table()
     {
@@ -54,28 +57,16 @@ namespace samurai::detail
             stencil);
     }
 
-    // The arithmetic of projection_op_: the mean of the children of s[0],
-    // s[1] to s[N - 1], summed in double by pairs (2x, 2x + 1) as project_cell
-    // does, so that both give the same bits.
-    template <class Field, std::size_t N>
-    SAMURAI_INLINE void project_entry(Field& field, const StencilEntry<N, Field::dim>& s)
+    // The arithmetic of projection_op_ on one row of the projection table:
+    // the first cell of the first run is the ghost, the first cell of each
+    // other run the first child of the ghost in one row of children.
+    template <class Field, std::size_t dim>
+    SAMURAI_INLINE void project_row(Field& field, const StencilRow<dim>& row, std::span<const std::size_t> pool)
     {
-        static_assert(N - 1 == std::size_t{1} << Field::dim, "s[0] and its children");
-        constexpr double inv = 1.0 / static_cast<double>(N - 1);
-        using sum_t          = std::conditional_t<Field::is_scalar, double, CellValue<double, Field::n_comp>>;
-        sum_t sum{};
-        for (std::size_t r = 1; r < N; r += 2)
-        {
-            sum += field[s[r]] + field[s[r + 1]];
-        }
-        if constexpr (Field::is_scalar)
-        {
-            field[s[0]] = static_cast<typename Field::value_type>(sum * inv);
-        }
-        else
-        {
-            field[s[0]] = sum * inv;
-        }
+        static_assert(dim == Field::dim);
+        constexpr std::size_t n_rows = std::size_t{1} << (dim - 1);
+        const auto starts            = run_starts<1 + n_rows>(row, pool);
+        project_cells<dim>(field, starts[0], field, starts.template subspan<1>(), row.len);
     }
 
     //////////////////////////////////////////////////////////////////////

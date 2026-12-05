@@ -61,14 +61,14 @@ namespace samurai::test
                         intersection(mesh[mesh_id_t::reference][level], mesh[mesh_id_t::proj_cells][level - 1])
                             .on(level - 1)
                             .apply_op(variadic_projection(s_ref, v_ref));
-                        for_each_entry(mesh,
-                                       detail::field_projection_table<dim>()(level - 1),
-                                       [&](const auto& cell_and_children)
-                                       {
-                                           detail::project_entry(s_new, cell_and_children);
-                                           detail::project_entry(v_new, cell_and_children);
-                                           ++n_projected;
-                                       });
+                        detail::for_each_table_entry(mesh,
+                                                     detail::field_projection_table<dim>()(level - 1),
+                                                     [&](const auto& row, std::span<const std::size_t> pool)
+                                                     {
+                                                         detail::project_row(s_new, row, pool);
+                                                         detail::project_row(v_new, row, pool);
+                                                         ++n_projected;
+                                                     });
                         EXPECT_TRUE(same_bits(s_ref, s_new) && same_bits(v_ref, v_new))
                             << "field projection to level " << level - 1 << ", tables " << tables;
 
