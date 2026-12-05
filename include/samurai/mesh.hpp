@@ -565,12 +565,12 @@ namespace samurai
         m_mpi_neighbourhood.reserve(ref_mesh.m_mpi_neighbourhood.size());
         for (const auto& neighbour : ref_mesh.m_mpi_neighbourhood)
         {
-            auto& kept            = m_mpi_neighbourhood.emplace_back(neighbour.rank);
-            kept.boxes            = neighbour.boxes;
-            kept.mesh.m_subdomain = neighbour.mesh.m_subdomain;
-            kept.mesh.m_domain    = m_domain;
+            auto& kept               = m_mpi_neighbourhood.emplace_back(neighbour.rank);
+            kept.boxes               = neighbour.boxes;
+            kept.mesh.m_subdomain    = neighbour.mesh.m_subdomain;
+            kept.mesh.m_domain       = m_domain;
             kept.mesh.m_domain_faces = m_domain_faces;
-            kept.mesh.m_config    = neighbour.mesh.m_config;
+            kept.mesh.m_config       = neighbour.mesh.m_config;
         }
 #endif
     }
