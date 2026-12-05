@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "../samurai_config.hpp"
+
 // The engine of the entry tables: the store of a mesh, the keys, and the two
 // paths of for_each_table_entry, from the table of the mesh or from a traversal
 // of the set. The interface is in table.hpp; the protocol (keys, emit, pool,
@@ -130,8 +132,9 @@ namespace samurai
                 return {.first = m_pool.size(), .count = 0};
             }
 
-            // Appends to the range opened last.
-            void add(PoolRange& range, std::size_t index)
+            // Appends to the range opened last. Called for every index a table
+            // records: forced inline, the compiler leaves it out of line otherwise.
+            SAMURAI_ALWAYS_INLINE void add(PoolRange& range, std::size_t index)
             {
                 assert(range.first + range.count == m_pool.size() && "emit.add() appends to the range opened last");
                 m_pool.push_back(index);

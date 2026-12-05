@@ -50,6 +50,20 @@ namespace samurai
         return difference(cells, contract(self(mesh.domain(level)), 1));
     }
 
+    namespace detail
+    {
+        // domain_boundary(mesh, level, direction) as a level cell array: the
+        // cells of `level` next to the boundary in `direction`. The cells are
+        // in the domain, so they are found in its face, not by going through
+        // every cell of the level.
+        template <class Mesh>
+        auto domain_boundary_cells(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& direction)
+        {
+            using mesh_id_t = typename Mesh::mesh_id_t;
+            return typename Mesh::lca_type(intersection(mesh[mesh_id_t::cells][level], mesh.domain_face(level, direction)));
+        }
+    }
+
     template <class Mesh>
     auto domain_boundary_outer_layer(const Mesh& mesh, std::size_t level, int layer_width)
     {
@@ -63,7 +77,7 @@ namespace samurai
         for_each_cartesian_direction<Mesh::dim>(
             [&](const auto& direction)
             {
-                auto inner_boundary = domain_boundary(mesh, level, direction);
+                const auto inner_boundary = detail::domain_boundary_cells(mesh, level, direction);
                 for (int layer = 1; layer <= layer_width; ++layer)
                 {
                     auto outer_layer = difference(translate(inner_boundary, layer * direction), domain);
@@ -87,7 +101,7 @@ namespace samurai
 
         lcl_t outer_boundary_lcl(level, mesh.origin_point(), mesh.scaling_factor());
 
-        auto inner_boundary = domain_boundary(mesh, level, direction);
+        const auto inner_boundary = detail::domain_boundary_cells(mesh, level, direction);
         for (int layer = 1; layer <= layer_width; ++layer)
         {
             auto outer_layer = difference(translate(inner_boundary, layer * direction), domain);
