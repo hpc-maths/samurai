@@ -104,10 +104,10 @@ namespace samurai
 
         // The storage indices of the first cells of the `n_runs` runs of the
         // stencil of the first cell of `row`, for a kernel that reads rows.
-        template <std::size_t dim>
-        std::span<const std::size_t> run_starts(const StencilRow<dim>& row, std::span<const std::size_t> pool, std::size_t n_runs)
+        template <std::size_t n_runs, std::size_t dim>
+        std::span<const std::size_t, n_runs> run_starts(const StencilRow<dim>& row, std::span<const std::size_t> pool)
         {
-            return pool.subspan(row.at, n_runs);
+            return pool.subspan(row.at).template first<n_runs>();
         }
 
         // The runs of a stencil: its cells grouped by level shift and offsets

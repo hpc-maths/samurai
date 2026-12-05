@@ -126,7 +126,7 @@ namespace samurai::detail
     {
         static_assert(dim == Field::dim);
         constexpr std::size_t n_runs = 1 + ce_pow(2 * radius + 1, dim - 1);
-        const auto starts            = run_starts(row, pool, n_runs);
+        const auto starts            = run_starts<n_runs>(row, pool);
         auto* data                   = field.data();
         const auto lo                = row.first[0];
         const auto hi                = lo + static_cast<std::ptrdiff_t>(row.len);
