@@ -52,7 +52,7 @@ namespace samurai
      * A conservative flux function of a FluxDefinition as a flux kernel. It copies the pointed values into the
      * containers the function takes and calls it through the std::function: this is the cost of the function.
      * The cells of the StencilData are left empty, and so the function must not read them or its levels.
-     * Not thread-safe: it holds the containers it passes.
+     * It holds no state of its own, so that it can be called concurrently.
      */
     template <class cfg>
     class FunctionFluxKernel
@@ -65,40 +65,41 @@ namespace samurai
 
         explicit FunctionFluxKernel(const func_t& function)
             : m_function(&function)
-            , m_data(m_cells)
         {
         }
 
-        FunctionFluxKernel(const FunctionFluxKernel&)            = delete;
-        FunctionFluxKernel& operator=(const FunctionFluxKernel&) = delete;
-
         void operator()(std::size_t, const std::array<const T*, traits::stencil>& values, double h, T* flux) const
         {
+            // The cells are left empty. One array per thread, not one per call: building the cells costs about 20 % of a call.
+            thread_local StencilCells<cfg> cells{};
+            StencilData<cfg> data(cells);
+            StencilValues<cfg> stencil_values; // every value is assigned below
+            FluxValue<cfg> flux_value{};
             for (std::size_t s = 0; s < traits::stencil; ++s)
             {
                 if constexpr (cfg::input_field_t::is_scalar)
                 {
-                    m_values[s] = values[s][0];
+                    stencil_values[s] = values[s][0];
                 }
                 else
                 {
                     for (std::size_t c = 0; c < traits::n_comp; ++c)
                     {
-                        m_values[s](c) = values[s][c];
+                        stencil_values[s](c) = values[s][c];
                     }
                 }
             }
-            m_data.cell_length = h;
-            (*m_function)(m_flux, m_data, m_values);
+            data.cell_length = h;
+            (*m_function)(flux_value, data, stencil_values);
             for (std::size_t c = 0; c < traits::out_n_comp; ++c)
             {
                 if constexpr (cfg::output_field_t::is_scalar)
                 {
-                    flux[c] = m_flux;
+                    flux[c] = flux_value;
                 }
                 else
                 {
-                    flux[c] = m_flux(static_cast<flux_index_type>(c));
+                    flux[c] = flux_value(static_cast<flux_index_type>(c));
                 }
             }
         }
@@ -106,10 +107,6 @@ namespace samurai
       private:
 
         const func_t* m_function;
-        mutable StencilCells<cfg> m_cells{};
-        mutable StencilData<cfg> m_data;
-        mutable StencilValues<cfg> m_values{};
-        mutable FluxValue<cfg> m_flux{};
     };
 
     /**
