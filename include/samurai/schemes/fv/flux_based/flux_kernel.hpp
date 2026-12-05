@@ -132,7 +132,8 @@ namespace samurai
         // its side 0 and subtracted from the cell on its side 1, each scaled by its factor. `prepared` is what the
         // kernel reads: the input data, or what its prepare() wrote.
         template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, std::size_t d>
-        void apply_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> flux_rows, flux_direction<d> direction, const T* prepared, T* output)
+        void
+        apply_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> flux_rows, flux_direction<d> direction, const T* prepared, T* output)
         {
             std::array<T, output_n_comp> flux;
             std::array<const T*, S> values;
@@ -143,12 +144,12 @@ namespace samurai
                     values[s] = prepared + flux_row.stencil[s] * n_comp;
                 }
                 // Whether a side receives a flux, and where: tested once per row, not once per interface.
-                const bool receives0  = flux_row.receiving_cell[0] != no_flux_cell;
-                const bool receives1  = flux_row.receiving_cell[1] != no_flux_cell;
-                const double factor0  = flux_row.contribution_factor[0];
-                const double factor1  = flux_row.contribution_factor[1];
-                const auto n          = flux_row.interface_count;
-                const double h        = flux_row.cell_length;
+                const bool receives0 = flux_row.receiving_cell[0] != no_flux_cell;
+                const bool receives1 = flux_row.receiving_cell[1] != no_flux_cell;
+                const double factor0 = flux_row.contribution_factor[0];
+                const double factor1 = flux_row.contribution_factor[1];
+                const auto n         = flux_row.interface_count;
+                const double h       = flux_row.cell_length;
                 if (flux_row.mode[0] == ReceivingCellMode::consecutive && flux_row.mode[1] == ReceivingCellMode::consecutive)
                 {
                     // Equal levels, the fast path: the receiving cells are consecutive, their pointers just advance.
@@ -178,15 +179,17 @@ namespace samurai
                         kernel(direction, values, h, flux.data());
                         if (receives0)
                         {
-                            add_flux_contribution<0>(output + (flux_row.receiving_cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp,
-                                                     factor0,
-                                                     flux);
+                            add_flux_contribution<0>(
+                                output + (flux_row.receiving_cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp,
+                                factor0,
+                                flux);
                         }
                         if (receives1)
                         {
-                            add_flux_contribution<1>(output + (flux_row.receiving_cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp,
-                                                     factor1,
-                                                     flux);
+                            add_flux_contribution<1>(
+                                output + (flux_row.receiving_cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp,
+                                factor1,
+                                flux);
                         }
                         next_interface<n_comp>(values);
                     }

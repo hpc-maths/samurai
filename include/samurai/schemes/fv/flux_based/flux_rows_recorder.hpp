@@ -99,10 +99,10 @@ namespace samurai::detail
             }
 
             entry_type row{};
-            row.cell_length         = cell_length;
-            row.contribution_factor = contribution_factor;
-            row.interface_count     = is_contiguous ? n : 1;
-            row.mode = is_contiguous ? mode : std::array{ReceivingCellMode::consecutive, ReceivingCellMode::consecutive};
+            row.cell_length          = cell_length;
+            row.contribution_factor  = contribution_factor;
+            row.interface_count      = is_contiguous ? n : 1;
+            row.mode                 = is_contiguous ? mode : std::array{ReceivingCellMode::consecutive, ReceivingCellMode::consecutive};
             const std::size_t n_rows = is_contiguous ? 1 : n;
             for (std::size_t ii = 0; ii < n_rows; ++ii)
             {
@@ -128,7 +128,7 @@ namespace samurai::detail
             if (coarse_side >= 0 && n > 1)
             {
                 mode[static_cast<std::size_t>(coarse_side)] = (stencil_it.interval().start & 1) == 0 ? ReceivingCellMode::coarse_even
-                                                                                                    : ReceivingCellMode::coarse_odd;
+                                                                                                     : ReceivingCellMode::coarse_odd;
             }
             const auto& cells = interface_it.cells();
             append_rows(n, stencil_it.cells(), std::array{&cells[0], &cells[1]}, mode, h, {factor_0, factor_1});
@@ -141,19 +141,15 @@ namespace samurai::detail
         {
             const double h = mesh.cell_length(level);
             const double f = flux_h_factor<dim>(h, h);
-            for_each_interior_interface__same_level<Run::Sequential, Get::Intervals, true>(mesh,
-                                                                                         level,
-                                                                                         direction,
-                                                                                         comput_stencil,
-                                                                                         [&](auto& interface_it, auto& stencil_it)
-                                                                                         {
-                                                                                             append_interior_rows(interface_it,
-                                                                                                                  stencil_it,
-                                                                                                                  h,
-                                                                                                                  f,
-                                                                                                                  f,
-                                                                                                                  -1);
-                                                                                         });
+            for_each_interior_interface__same_level<Run::Sequential, Get::Intervals, true>(
+                mesh,
+                level,
+                direction,
+                comput_stencil,
+                [&](auto& interface_it, auto& stencil_it)
+                {
+                    append_interior_rows(interface_it, stencil_it, h, f, f, -1);
+                });
         }
 
         // Level jumps (level -- level+1), the flux being computed at level+1

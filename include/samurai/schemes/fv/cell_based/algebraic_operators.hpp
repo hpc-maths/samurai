@@ -1,7 +1,7 @@
 #pragma once
 #include "../../../field/concepts.hpp"
-#include "cell_based_scheme.hpp"
 #include "../scaled_scheme_name.hpp"
+#include "cell_based_scheme.hpp"
 
 namespace samurai
 {

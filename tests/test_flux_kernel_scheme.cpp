@@ -274,7 +274,8 @@ namespace samurai
 
                 // nested compositions
                 auto combined_typed = 0.5 * typed_a + (-typed_b);
-                expect_same_up_to_round_off(evaluate(combined_typed, input), sum_of(evaluate(0.5 * legacy_a, input), evaluate(-legacy_b, input)));
+                expect_same_up_to_round_off(evaluate(combined_typed, input),
+                                            sum_of(evaluate(0.5 * legacy_a, input), evaluate(-legacy_b, input)));
             });
     }
 
@@ -298,45 +299,44 @@ namespace samurai
     // The erased scheme has one type, whatever the kernel, and gives the bits of the scheme it comes from
     TEST(flux_kernel_scheme, type_erasure)
     {
-        with_box_mesh(
-            1,
-            [&](auto& mesh)
-            {
-                using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                auto input  = make_input<Field>(mesh, 0.5);
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_input<Field>(mesh, 0.5);
 
-                auto typed_a = kernel_scheme<Field, 2>();
-                auto typed_b = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
-                auto scaled  = 2. * typed_b;
+                          auto typed_a = kernel_scheme<Field, 2>();
+                          auto typed_b = make_flux_based_scheme<cfg>(DifferenceKernel<2, 2>{});
+                          auto scaled  = 2. * typed_b;
 
-                auto erased_a = erase_flux_kernel(typed_a);
-                auto erased_b = erase_flux_kernel(typed_b);
-                auto erased_c = erase_flux_kernel(scaled);
-                static_assert(std::is_same_v<decltype(erased_a), decltype(erased_b)>);
-                static_assert(std::is_same_v<decltype(erased_a), decltype(erased_c)>);
+                          auto erased_a = erase_flux_kernel(typed_a);
+                          auto erased_b = erase_flux_kernel(typed_b);
+                          auto erased_c = erase_flux_kernel(scaled);
+                          static_assert(std::is_same_v<decltype(erased_a), decltype(erased_b)>);
+                          static_assert(std::is_same_v<decltype(erased_a), decltype(erased_c)>);
 
-                // a container of schemes with different kernels
-                std::vector<decltype(erased_a)> schemes{erased_a, erased_b, erased_c};
-                EXPECT_EQ(evaluate(schemes[0], input), evaluate(typed_a, input));
-                EXPECT_EQ(evaluate(schemes[1], input), evaluate(typed_b, input));
-                EXPECT_EQ(evaluate(schemes[2], input), evaluate(scaled, input));
+                          // a container of schemes with different kernels
+                          std::vector<decltype(erased_a)> schemes{erased_a, erased_b, erased_c};
+                          EXPECT_EQ(evaluate(schemes[0], input), evaluate(typed_a, input));
+                          EXPECT_EQ(evaluate(schemes[1], input), evaluate(typed_b, input));
+                          EXPECT_EQ(evaluate(schemes[2], input), evaluate(scaled, input));
 
-                // the settings follow
-                typed_a.set_name("a");
-                typed_a.include_boundary_fluxes(false);
-                auto erased_named = erase_flux_kernel(typed_a);
-                EXPECT_EQ(erased_named.name(), "a");
-                EXPECT_FALSE(erased_named.include_boundary_fluxes());
-                EXPECT_EQ(evaluate(erased_named, input), evaluate(typed_a, input));
+                          // the settings follow
+                          typed_a.set_name("a");
+                          typed_a.include_boundary_fluxes(false);
+                          auto erased_named = erase_flux_kernel(typed_a);
+                          EXPECT_EQ(erased_named.name(), "a");
+                          EXPECT_FALSE(erased_named.include_boundary_fluxes());
+                          EXPECT_EQ(evaluate(erased_named, input), evaluate(typed_a, input));
 
-                // an erased scheme composes, through its kernel as a function
-                auto sum_erased = erased_a + erased_b;
-                typed_a.include_boundary_fluxes(true);
-                auto sum_reference = kernel_scheme<Field, 2>() + typed_b;
-                expect_same_up_to_round_off(evaluate(erase_flux_kernel(sum_reference), input), evaluate(sum_reference, input));
-                expect_same_up_to_round_off(evaluate(sum_erased, input), evaluate(sum_reference, input));
-            });
+                          // an erased scheme composes, through its kernel as a function
+                          auto sum_erased = erased_a + erased_b;
+                          typed_a.include_boundary_fluxes(true);
+                          auto sum_reference = kernel_scheme<Field, 2>() + typed_b;
+                          expect_same_up_to_round_off(evaluate(erase_flux_kernel(sum_reference), input), evaluate(sum_reference, input));
+                          expect_same_up_to_round_off(evaluate(sum_erased, input), evaluate(sum_reference, input));
+                      });
     }
 
     // prepare() is called once per application of a direction, on the whole storage of the input, and the kernel

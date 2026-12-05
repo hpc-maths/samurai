@@ -45,11 +45,11 @@ namespace samurai::detail
     struct FluxRow
     {
         std::size_t interface_count;
-        std::array<std::size_t, S> stencil;            // storage index of each stencil cell, for the first interface
-        std::array<std::size_t, 2> receiving_cell;     // receiving cell on side 0 and side 1, for the first interface
-        std::array<double, 2> contribution_factor;     // h_face^(dim-1) / h_cell^dim, on each side
-        double cell_length;                            // length of the cells the flux is computed on
-        std::array<ReceivingCellMode, 2> mode;         // how the receiving cell of a side moves along the row
+        std::array<std::size_t, S> stencil;        // storage index of each stencil cell, for the first interface
+        std::array<std::size_t, 2> receiving_cell; // receiving cell on side 0 and side 1, for the first interface
+        std::array<double, 2> contribution_factor; // h_face^(dim-1) / h_cell^dim, on each side
+        double cell_length;                        // length of the cells the flux is computed on
+        std::array<ReceivingCellMode, 2> mode;     // how the receiving cell of a side moves along the row
     };
 
     // The offset of the receiving cell at the interface ii of a row, from the receiving cell of its first interface.
