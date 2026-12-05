@@ -252,11 +252,13 @@ Keep it for small functions called for every face, and time the scheme before an
 ## Speed up a conservative flux
 
 A conservative `SchemeType::NonLinear` flux is applied face by face through a `std::function`, and the faces are found by traversing set expressions at each application.
-Two options, which you can use one after the other, remove most of that cost.
-They are decided for each direction: a direction where they do not apply (fluxes at finer levels, a periodic direction, a parameter field, a non-conservative flux function) keeps the evaluation above and gives the same result, while the other directions use them.
+Flux tables remove the traversal, and flux kernels remove the `std::function`.
+Both are decided for each direction: a direction where the tables do not apply (fluxes at finer levels, a periodic direction, a parameter field, a non-conservative flux function) keeps the evaluation above and gives the same result, while the other directions use them.
 `scheme.flux_tables_report(d)` tells, after an application, whether the direction `d` was requested, applicable and used, and the reason of a fallback; `scheme.warn_on_flux_tables_fallback()` prints that reason once on the standard error.
 
-**Flux tables.** Ask a scheme made from a `FluxDefinition` to record its faces once per mesh, as runs of consecutive faces, and to read them back at each application.
+### Flux tables
+
+Ask a scheme made from a `FluxDefinition` to record its faces once per mesh, as runs of consecutive faces, and to read them back at each application.
 
 ```{warning}
 With the tables, the flux function is called with the `cells` of the `samurai::StencilData` left empty.
@@ -270,13 +272,16 @@ auto scheme = samurai::make_flux_based_scheme(flux);
 scheme.use_flux_tables();
 ```
 
-The flux function is still called through its `std::function`, and the result is the same, bit for bit.
+The flux function is still called through its `std::function`.
+In sequential, the result is the same bit for bit; with OpenMP, the evaluation without tables adds the contributions of a cell in an order of its own, so the results differ by round-off.
 The tables follow the mesh: they are dropped when it adapts.
 
-**Flux kernels.** This is the safe path: give the flux as a functor instead of a `FluxDefinition`.
+### Flux kernels
+
+A flux kernel is the safe path: give the flux as a functor instead of a `FluxDefinition`.
 The kernel receives the values of the stencil and the length of the cells, never their coordinates or level, so it cannot depend on what the tables leave out.
 The compiler inlines it into the loop over the faces, and the result matches the `std::function` version up to round-off.
-The kernel receives, for each cell of the stencil, a pointer to its components, then the length of the cells the flux is computed on, and assigns the components of the flux in the positive direction `d`:
+The kernel receives the direction `d`, for each cell of the stencil a pointer to its components, then the length of the cells the flux is computed on, and assigns the components of the flux in the positive direction `d`:
 
 ```c++
 struct Rusanov
@@ -293,15 +298,19 @@ auto scheme = samurai::make_flux_based_scheme<cfg>(Rusanov{});
 auto du     = scheme(u);
 ```
 
-`scalar * scheme`, `-scheme` and `scheme1 + scheme2` keep the kernel type, and a scheme with a kernel can be one of the operators of `make_operator_sum`.
-The two schemes of a sum must have the same direction and the same stencil in every direction, because the sum reads the cells of one stencil, and the same `include_boundary_fluxes()` and `finer_level_flux()`, because the sum has one of each: otherwise `scheme1 + scheme2` throws `std::invalid_argument`.
-A scheme with a kernel has no Jacobian, so it cannot be solved implicitly.
+A scheme with a kernel uses the flux tables by default; `scheme.use_flux_tables(false)` evaluates it without them, for instance to compare both.
+It has no Jacobian, so it cannot be solved implicitly.
+
+### Prepare the values once per cell
 
 A kernel may also have `prepare(d, input, n_cells, buffer)`, which the scheme calls once per direction to fill `buffer` with what the kernel reads in place of the input, for each of the `n_cells` stored cells: the primitive variables of the conserved ones, for instance.
-Kernels that prepare their values cannot be added to each other.
+Where the tables do not apply, each cell of the stencil is prepared on its own just before the call.
+
+### Specialise the kernel for each direction
 
 A kernel whose formula depends on the direction can have it as a template parameter, so that the loop over the faces does not branch on the direction at each face.
 The scheme passes the direction `d` as a `samurai::flux_direction<d>`, which converts to `std::size_t`: a kernel that takes `std::size_t d`, as above, works unchanged, and a kernel that takes `samurai::flux_direction<d>` with `d` a template parameter gets a formula specialised for each direction.
+The scheme does so on every path, with or without the tables.
 The complete example below compares the scheme with the same flux written as a `std::function`:
 
 ```{literalinclude} snippet/fv_scheme/fv_flux_kernel.cpp
@@ -316,7 +325,17 @@ The rest of the program builds the same scheme from a `FluxDefinition` and check
   :language: text
 ```
 
+### Hide the kernel type
+
 To hold schemes with different kernels in one container, or to choose a kernel at run time, hide the kernel type with `samurai::erase_flux_kernel(scheme)`: the scheme then calls its kernel through one indirect call per table of faces instead of one per face.
+The kernel it holds keeps its specialisation for each direction.
+
+### Combine schemes with a kernel
+
+`scalar * scheme`, `-scheme` and `scheme1 + scheme2` keep the kernel types, and pass the direction on to them, so a kernel specialised for each direction stays so.
+A scheme with a kernel can also be one of the operators of `make_operator_sum`.
+The two schemes of a sum must have the same direction and the same stencil in every direction, because the sum reads the cells of one stencil, and the same `include_boundary_fluxes()` and `finer_level_flux()`, because the sum has one of each: otherwise `scheme1 + scheme2` throws `std::invalid_argument`.
+Kernels that prepare their values cannot be added to each other.
 
 ## Solve the scheme implicitly
 
