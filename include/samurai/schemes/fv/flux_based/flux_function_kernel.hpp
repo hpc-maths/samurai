@@ -9,6 +9,7 @@
 
 #include "../../../arguments.hpp"
 #include "../../../field/concepts.hpp"
+#include "../../../samurai_config.hpp"
 #include "../../../stencil.hpp"
 #include "../../../tables/entry_table.hpp"
 #include "conservative_flux_settings.hpp"
@@ -71,7 +72,8 @@ namespace samurai
         {
         }
 
-        void operator()(std::size_t, const std::array<const T*, traits::stencil>& values, double h, T* flux) const
+        // Forced inline: the loop over a table has one copy per direction, and the call would otherwise stay out of line.
+        SAMURAI_ALWAYS_INLINE void operator()(std::size_t, const std::array<const T*, traits::stencil>& values, double h, T* flux) const
         {
             // The cells are left empty. One array per thread, not one per call: building the cells costs about 20 % of a call.
             thread_local StencilCells<cfg> cells{};
