@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../../samurai_config.hpp"
 #include "flux_rows.hpp"
 
 // Flux kernels: the flux through one interface, as a functor whose type the compiler knows, and the
@@ -92,6 +93,33 @@ namespace samurai
 
     namespace detail
     {
+        // Adds the flux, scaled by `factor`, to the components of a cell (side 0 of an interface), or subtracts it (side 1).
+        template <std::size_t side, std::size_t output_n_comp, class T>
+        SAMURAI_ALWAYS_INLINE void add_flux_contribution(T* cell, double factor, const std::array<T, output_n_comp>& flux)
+        {
+            for (std::size_t c = 0; c < output_n_comp; ++c)
+            {
+                if constexpr (side == 0)
+                {
+                    cell[c] += factor * flux[c];
+                }
+                else
+                {
+                    cell[c] -= factor * flux[c];
+                }
+            }
+        }
+
+        // Moves the pointers to the stencil cells to the next interface of a row.
+        template <std::size_t n_comp, class T, std::size_t S>
+        SAMURAI_ALWAYS_INLINE void next_interface(std::array<const T*, S>& values)
+        {
+            for (auto& v : values)
+            {
+                v += n_comp; // cppcheck-suppress useStlAlgorithm
+            }
+        }
+
         // The loop over the interfaces of the rows of a table: the flux of each interface is added to the cell on
         // its side 0 and subtracted from the cell on its side 1, each scaled by its factor. `prepared` is what the
         // kernel reads: the input data, or what its prepare() wrote.
@@ -107,63 +135,52 @@ namespace samurai
                     values[s] = prepared + flux_row.stencil[s] * n_comp;
                 }
                 // Whether a side receives a flux, and where: tested once per row, not once per interface.
-                const bool receives0 = flux_row.receiving_cell[0] != no_flux_cell;
-                const bool receives1 = flux_row.receiving_cell[1] != no_flux_cell;
+                const bool receives0  = flux_row.receiving_cell[0] != no_flux_cell;
+                const bool receives1  = flux_row.receiving_cell[1] != no_flux_cell;
+                const double factor0  = flux_row.contribution_factor[0];
+                const double factor1  = flux_row.contribution_factor[1];
+                const auto n          = flux_row.interface_count;
+                const double h        = flux_row.cell_length;
                 if (flux_row.mode[0] == ReceivingCellMode::consecutive && flux_row.mode[1] == ReceivingCellMode::consecutive)
                 {
-                    // Equal levels: the receiving cells are consecutive, the pointers just advance.
+                    // Equal levels, the fast path: the receiving cells are consecutive, their pointers just advance.
                     T* cell0 = receives0 ? output + flux_row.receiving_cell[0] * output_n_comp : nullptr;
                     T* cell1 = receives1 ? output + flux_row.receiving_cell[1] * output_n_comp : nullptr;
-                    for (std::size_t ii = 0; ii < flux_row.interface_count; ++ii)
+                    for (std::size_t ii = 0; ii < n; ++ii)
                     {
-                        kernel(d, values, flux_row.cell_length, flux.data());
+                        kernel(d, values, h, flux.data());
                         if (receives0)
                         {
-                            for (std::size_t c = 0; c < output_n_comp; ++c)
-                            {
-                                cell0[c] += flux_row.contribution_factor[0] * flux[c];
-                            }
+                            add_flux_contribution<0>(cell0, factor0, flux);
                             cell0 += output_n_comp;
                         }
                         if (receives1)
                         {
-                            for (std::size_t c = 0; c < output_n_comp; ++c)
-                            {
-                                cell1[c] -= flux_row.contribution_factor[1] * flux[c];
-                            }
+                            add_flux_contribution<1>(cell1, factor1, flux);
                             cell1 += output_n_comp;
                         }
-                        for (auto& v : values)
-                        {
-                            v += n_comp; // cppcheck-suppress useStlAlgorithm
-                        }
+                        next_interface<n_comp>(values);
                     }
                 }
                 else
                 {
-                    for (std::size_t ii = 0; ii < flux_row.interface_count; ++ii)
+                    // A level jump: the receiving cell of a side moves by flux_row_step().
+                    for (std::size_t ii = 0; ii < n; ++ii)
                     {
-                        kernel(d, values, flux_row.cell_length, flux.data());
+                        kernel(d, values, h, flux.data());
                         if (receives0)
                         {
-                            T* cell = output + (flux_row.receiving_cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp;
-                            for (std::size_t c = 0; c < output_n_comp; ++c)
-                            {
-                                cell[c] += flux_row.contribution_factor[0] * flux[c];
-                            }
+                            add_flux_contribution<0>(output + (flux_row.receiving_cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp,
+                                                     factor0,
+                                                     flux);
                         }
                         if (receives1)
                         {
-                            T* cell = output + (flux_row.receiving_cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp;
-                            for (std::size_t c = 0; c < output_n_comp; ++c)
-                            {
-                                cell[c] -= flux_row.contribution_factor[1] * flux[c];
-                            }
+                            add_flux_contribution<1>(output + (flux_row.receiving_cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp,
+                                                     factor1,
+                                                     flux);
                         }
-                        for (auto& v : values)
-                        {
-                            v += n_comp; // cppcheck-suppress useStlAlgorithm
-                        }
+                        next_interface<n_comp>(values);
                     }
                 }
             }
