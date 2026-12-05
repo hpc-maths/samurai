@@ -1,6 +1,7 @@
 #pragma once
 #include "../../../field/concepts.hpp"
 #include "cell_based_scheme.hpp"
+#include "../scaled_scheme_name.hpp"
 
 namespace samurai
 {
@@ -67,16 +68,7 @@ namespace samurai
             }
         }
 
-        std::ostringstream name;
-        if (scalar == static_cast<int>(scalar))
-        {
-            name << static_cast<int>(scalar) << " * " << scheme.name();
-        }
-        else
-        {
-            name << std::setprecision(1) << std::scientific << scalar << " * " << scheme.name();
-        }
-        multiplied_scheme.set_name(name.str());
+        multiplied_scheme.set_name(detail::scaled_scheme_name(scalar, scheme.name()));
         return multiplied_scheme;
     }
 

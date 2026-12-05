@@ -5,9 +5,7 @@
 
 #include <algorithm>
 #include <cassert>
-#include <iomanip>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -16,6 +14,7 @@
 #include "../../explicit_scheme.hpp"
 #include "../FV_scheme.hpp"
 #include "../explicit_FV_scheme.hpp"
+#include "../scaled_scheme_name.hpp"
 #include "explicit_flux_based_scheme__nonlin.hpp"
 #include "flux_based_scheme__nonlin.hpp"
 #include "flux_function_kernel.hpp"
@@ -236,23 +235,6 @@ namespace samurai
         FluxKernelScheme<cfg, bdry_cfg, erased> result(erased(scheme.kernel()), scheme.flux_definition());
         result.copy_settings_from(scheme);
         return result;
-    }
-
-    namespace detail
-    {
-        inline std::string scaled_scheme_name(double scalar, const std::string& name)
-        {
-            std::ostringstream stream;
-            if (scalar == static_cast<int>(scalar))
-            {
-                stream << static_cast<int>(scalar) << " * " << name;
-            }
-            else
-            {
-                stream << std::setprecision(1) << std::scientific << scalar << " * " << name;
-            }
-            return stream.str();
-        }
     }
 
     /**
