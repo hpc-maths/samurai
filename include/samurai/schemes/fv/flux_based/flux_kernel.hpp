@@ -107,21 +107,21 @@ namespace samurai
                     values[s] = prepared + flux_row.stencil[s] * n_comp;
                 }
                 // Whether a side receives a flux, and where: tested once per row, not once per interface.
-                const bool receives0 = flux_row.cell[0] != no_flux_cell;
-                const bool receives1 = flux_row.cell[1] != no_flux_cell;
-                if (flux_row.mode[0] == 0 && flux_row.mode[1] == 0)
+                const bool receives0 = flux_row.receiving_cell[0] != no_flux_cell;
+                const bool receives1 = flux_row.receiving_cell[1] != no_flux_cell;
+                if (flux_row.mode[0] == ReceivingCellMode::consecutive && flux_row.mode[1] == ReceivingCellMode::consecutive)
                 {
                     // Equal levels: the receiving cells are consecutive, the pointers just advance.
-                    T* cell0 = receives0 ? output + flux_row.cell[0] * output_n_comp : nullptr;
-                    T* cell1 = receives1 ? output + flux_row.cell[1] * output_n_comp : nullptr;
-                    for (std::size_t ii = 0; ii < flux_row.len; ++ii)
+                    T* cell0 = receives0 ? output + flux_row.receiving_cell[0] * output_n_comp : nullptr;
+                    T* cell1 = receives1 ? output + flux_row.receiving_cell[1] * output_n_comp : nullptr;
+                    for (std::size_t ii = 0; ii < flux_row.interface_count; ++ii)
                     {
-                        kernel(d, values, flux_row.h, flux.data());
+                        kernel(d, values, flux_row.cell_length, flux.data());
                         if (receives0)
                         {
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell0[c] += flux_row.factor[0] * flux[c];
+                                cell0[c] += flux_row.contribution_factor[0] * flux[c];
                             }
                             cell0 += output_n_comp;
                         }
@@ -129,7 +129,7 @@ namespace samurai
                         {
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell1[c] -= flux_row.factor[1] * flux[c];
+                                cell1[c] -= flux_row.contribution_factor[1] * flux[c];
                             }
                             cell1 += output_n_comp;
                         }
@@ -141,23 +141,23 @@ namespace samurai
                 }
                 else
                 {
-                    for (std::size_t ii = 0; ii < flux_row.len; ++ii)
+                    for (std::size_t ii = 0; ii < flux_row.interface_count; ++ii)
                     {
-                        kernel(d, values, flux_row.h, flux.data());
+                        kernel(d, values, flux_row.cell_length, flux.data());
                         if (receives0)
                         {
-                            T* cell = output + (flux_row.cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp;
+                            T* cell = output + (flux_row.receiving_cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp;
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell[c] += flux_row.factor[0] * flux[c];
+                                cell[c] += flux_row.contribution_factor[0] * flux[c];
                             }
                         }
                         if (receives1)
                         {
-                            T* cell = output + (flux_row.cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp;
+                            T* cell = output + (flux_row.receiving_cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp;
                             for (std::size_t c = 0; c < output_n_comp; ++c)
                             {
-                                cell[c] -= flux_row.factor[1] * flux[c];
+                                cell[c] -= flux_row.contribution_factor[1] * flux[c];
                             }
                         }
                         for (auto& v : values)

@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <limits>
 #include <span>
-#include <vector>
 
 #include "../../../stencil.hpp"
 #include "../../../tables/entry_table.hpp"
@@ -25,33 +24,47 @@
 //
 // This header holds the row format, the key of a table and the entry point that gives the rows of a mesh
 // (with_flux_rows). A table is recorded from the set expressions of interface.hpp, in any dimension and with
-// MPI neighbours (FluxRowsKey::record, flux_rows_recorder.hpp, which this header includes at its end).
+// MPI neighbours (FluxRowsKey::produce, flux_rows_recorder.hpp, which this header includes at its end).
 namespace samurai::detail
 {
     // Index of a cell that is not there: the side of a boundary interface without a cell.
     inline constexpr std::size_t no_flux_cell = std::numeric_limits<std::size_t>::max();
 
-    // `len` consecutive interfaces. For the interface ii of the row, the stencil cell s is the
-    // cell of storage index stencil[s] + ii, and the cell of side `side` receives its flux
-    // (the side 1 receives its opposite) is the cell of index cell[side] + flux_row_step(mode[side], ii),
-    // unless it is no_flux_cell.
+    // How the cell that receives the flux of one side of the interfaces of a row moves along the row.
+    enum class ReceivingCellMode : std::uint8_t
+    {
+        consecutive, // one cell per interface
+        coarse_even, // one coarse cell for two interfaces (a level jump), changing after an even number of interfaces
+        coarse_odd   // the same, changing after an odd number of interfaces
+    };
+
+    // `interface_count` consecutive interfaces. For the interface ii of the row, the stencil cell s is the cell of storage index
+    // stencil[s] + ii, and the cell that receives the flux of side `side` (the side 1 receives its opposite) is the cell of index
+    // receiving_cell[side] + flux_row_step(mode[side], ii), unless it is no_flux_cell.
     template <std::size_t S>
     struct FluxRow
     {
-        std::size_t len;
-        std::array<std::size_t, S> stencil; // storage index of each stencil cell, for the first interface
-        std::array<std::size_t, 2> cell;    // receiving cell on side 0 and side 1, for the first interface
-        std::array<double, 2> factor;       // h_face^(dim-1) / h_cell^dim, on each side
-        double h;                           // length of the cells the flux is computed on
-        std::array<std::uint8_t, 2> mode;   // how the receiving cell of a side moves along the row
+        std::size_t interface_count;
+        std::array<std::size_t, S> stencil;            // storage index of each stencil cell, for the first interface
+        std::array<std::size_t, 2> receiving_cell;     // receiving cell on side 0 and side 1, for the first interface
+        std::array<double, 2> contribution_factor;     // h_face^(dim-1) / h_cell^dim, on each side
+        double cell_length;                            // length of the cells the flux is computed on
+        std::array<ReceivingCellMode, 2> mode;         // how the receiving cell of a side moves along the row
     };
 
-    // The step of the receiving cell at the interface ii of a row: mode 0, one cell per interface;
-    // modes 1 and 2, one cell for two interfaces (a coarse cell at a level jump), the coarse cell
-    // changing after an even, resp. odd, number of interfaces.
-    constexpr std::size_t flux_row_step(std::uint8_t mode, std::size_t ii)
+    // The offset of the receiving cell at the interface ii of a row, from the receiving cell of its first interface.
+    constexpr std::size_t flux_row_step(ReceivingCellMode mode, std::size_t ii)
     {
-        return mode == 0 ? ii : (mode == 1 ? (ii >> 1) : ((ii + 1) >> 1));
+        switch (mode)
+        {
+            case ReceivingCellMode::coarse_even:
+                return ii >> 1;
+            case ReceivingCellMode::coarse_odd:
+                return (ii + 1) >> 1;
+            case ReceivingCellMode::consecutive:
+                break;
+        }
+        return ii;
     }
 
     // The levels the interfaces of a subdomain lie on. The neighbour subdomain may have a finer or a
@@ -100,20 +113,9 @@ namespace samurai::detail
             return static_cast<int>(static_cast<std::ptrdiff_t>(stencil[s * dim + k]));
         }
 
+        // Emits the rows of `mesh`, from the set expressions of the interface iterators (flux_rows_recorder.hpp).
         template <class Mesh, class Emit>
-        void produce(const Mesh& mesh, Emit& emit) const
-        {
-            std::vector<entry_type> flux_rows;
-            record(mesh, flux_rows);
-            for (const auto& flux_row : flux_rows)
-            {
-                emit(flux_row);
-            }
-        }
-
-        // Fills `flux_rows` from the set expressions of the interface iterators.
-        template <class Mesh>
-        void record(const Mesh& mesh, std::vector<entry_type>& flux_rows) const;
+        void produce(const Mesh& mesh, Emit& emit) const;
     };
 
     template <std::size_t S, std::size_t dim>

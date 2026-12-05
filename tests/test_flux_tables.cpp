@@ -58,10 +58,11 @@ namespace samurai
 
     TEST(flux_tables, step)
     {
-        EXPECT_EQ(detail::flux_row_step(0, 5), 5u);
-        EXPECT_EQ(detail::flux_row_step(1, 5), 2u);
-        EXPECT_EQ(detail::flux_row_step(2, 5), 3u);
-        EXPECT_EQ(detail::flux_row_step(2, 0), 0u);
+        using enum detail::ReceivingCellMode;
+        EXPECT_EQ(detail::flux_row_step(consecutive, 5), 5u);
+        EXPECT_EQ(detail::flux_row_step(coarse_even, 5), 2u);
+        EXPECT_EQ(detail::flux_row_step(coarse_odd, 5), 3u);
+        EXPECT_EQ(detail::flux_row_step(coarse_odd, 0), 0u);
     }
 
     TEST(flux_tables, key_is_a_valid_entry_table_key)
