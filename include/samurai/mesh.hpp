@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -17,6 +18,7 @@
 
 #include "cell_array.hpp"
 #include "cell_list.hpp"
+#include "domain.hpp"
 #include "domain_builder.hpp"
 #include "mesh_config.hpp"
 #include "petsc/cell_ownership.hpp"
@@ -146,6 +148,8 @@ namespace samurai
 
         using mpi_subdomain_t = MPI_Subdomain<D>;
 
+        using domain_t = Domain<ca_type>;
+
         using CellOwnership = samurai::petsc::CellOwnership;
 
         std::size_t nb_cells(mesh_id_t mesh_id = mesh_id_t::reference) const;
@@ -262,13 +266,15 @@ namespace samurai
       private:
 
         void construct_subdomain();
-        void construct_domain();
+        void construct_domain(const coords_t& origin_point, double scaling_factor);
+        void publish_domain(ca_type cells, const coords_t& origin_point, double scaling_factor);
+        template <class Func>
+        void modify_domain(Func&& modify);
+        static const std::shared_ptr<const domain_t>& empty_domain();
         void build_pyramid(ca_type& pyramid, const lca_type& reference);
         void construct_union();
         void complete_reference_from_neighbours();
         lca_type outer_ghost_sources(std::size_t fine_level) const;
-        void construct_corners();
-        void construct_domain_faces();
         void update_sub_mesh();
         void renumbering();
         void find_neighbourhood();
@@ -293,12 +299,12 @@ namespace samurai
                                      std::set<int>& candidates) const;
 #endif
 
-        ca_type m_domain;
+        // Shared with every mesh built on the same domain, never modified in
+        // place: see Domain.
+        std::shared_ptr<const domain_t> m_domain = empty_domain();
         ca_type m_subdomain;
         mesh_t m_cells;
         ca_type m_union;
-        std::vector<lca_type> m_corners;
-        std::array<ca_type, 2 * dim> m_domain_faces; // see domain_face()
         std::vector<mpi_subdomain_t> m_mpi_neighbourhood;
         coords_t m_gravity_center;
 
@@ -317,7 +323,7 @@ namespace samurai
                 ar& m_cells[id];
             }
 
-            ar & m_domain;
+            // The domain is the same on every rank: it is not sent.
             ar & m_subdomain;
             ar & m_union;
             ar & m_config;
@@ -366,17 +372,17 @@ namespace samurai
                 fmt::format("The box {} is empty: its min corner must be below its max corner in every direction.", box.str()));
         }
         lca_type domain_ref(m_config.start_level(), b, m_config.approx_box_tol(), m_config.scaling_factor());
-        build_pyramid(m_domain, domain_ref);
+        ca_type domain_cells;
+        build_pyramid(domain_cells, domain_ref);
+        publish_domain(std::move(domain_cells), domain_ref.origin_point(), domain_ref.scaling_factor());
 
 #ifdef SAMURAI_WITH_MPI
         partition_mesh(m_config.start_level(), b);
 #else
-        this->m_cells[mesh_id_t::cells][m_config.start_level()] = m_domain[m_config.start_level()];
+        this->m_cells[mesh_id_t::cells][m_config.start_level()] = domain_pyramid()[m_config.start_level()];
 #endif
 
         construct_subdomain();
-        construct_corners();
-        construct_domain_faces();
         exchange_neighbour_meshes();
         finalize_mesh(domain_ref.origin_point(), domain_ref.scaling_factor());
     }
@@ -413,9 +419,7 @@ namespace samurai
 #endif
 
         construct_subdomain();
-        m_domain = m_subdomain;
-        construct_corners();
-        construct_domain_faces();
+        construct_domain(domain_builder.origin_point(), m_config.scaling_factor());
         exchange_neighbour_meshes();
         finalize_mesh(domain_builder.origin_point(), m_config.scaling_factor());
     }
@@ -433,9 +437,7 @@ namespace samurai
         m_cells[mesh_id_t::cells] = ca;
 
         construct_subdomain();
-        construct_domain();
-        construct_corners();
-        construct_domain_faces();
+        construct_domain(ca.origin_point(), ca.scaling_factor());
         exchange_neighbour_meshes();
         finalize_mesh(ca.origin_point(), ca.scaling_factor());
     }
@@ -443,8 +445,6 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE Mesh_base<D, Config>::Mesh_base(const ca_type& ca, const self_type& ref_mesh)
         : m_domain(ref_mesh.m_domain)
-        , m_corners(ref_mesh.m_corners) // they depend on the domain alone
-        , m_domain_faces(ref_mesh.m_domain_faces)
         , m_mpi_neighbourhood(ref_mesh.m_mpi_neighbourhood)
         , m_config(ref_mesh.m_config)
     {
@@ -750,19 +750,22 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE auto& Mesh_base<D, Config>::origin_point() const
     {
-        return m_domain.origin_point();
+        return domain_pyramid().origin_point();
     }
 
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::set_origin_point(const coords_t& origin_point)
     {
-        m_domain.set_origin_point(origin_point);
+        if (origin_point != this->origin_point())
+        {
+            modify_domain(
+                [&](domain_t& copy)
+                {
+                    copy.set_origin_point(origin_point);
+                });
+        }
         m_subdomain.set_origin_point(origin_point);
         m_union.set_origin_point(origin_point);
-        for (auto& faces : m_domain_faces)
-        {
-            faces.set_origin_point(origin_point);
-        }
         for (std::size_t i = 0; i < static_cast<std::size_t>(mesh_id_t::count); ++i)
         {
             m_cells[i].set_origin_point(origin_point);
@@ -772,19 +775,22 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE double Mesh_base<D, Config>::scaling_factor() const
     {
-        return m_domain.scaling_factor();
+        return domain_pyramid().scaling_factor();
     }
 
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::set_scaling_factor(double scaling_factor)
     {
-        m_domain.set_scaling_factor(scaling_factor);
+        if (scaling_factor != this->scaling_factor())
+        {
+            modify_domain(
+                [&](domain_t& copy)
+                {
+                    copy.set_scaling_factor(scaling_factor);
+                });
+        }
         m_subdomain.set_scaling_factor(scaling_factor);
         m_union.set_scaling_factor(scaling_factor);
-        for (auto& faces : m_domain_faces)
-        {
-            faces.set_scaling_factor(scaling_factor);
-        }
         for (std::size_t i = 0; i < static_cast<std::size_t>(mesh_id_t::count); ++i)
         {
             m_cells[i].set_scaling_factor(scaling_factor);
@@ -812,23 +818,23 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::domain() const -> const lca_type&
     {
-        return m_domain[max_level()];
+        return domain_pyramid()[max_level()];
     }
 
     template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::domain(std::size_t level) const -> const lca_type&
     {
-        return m_domain[level];
+        return domain_pyramid()[level];
     }
 
-    // Whole-domain pyramid: the domain represented at every level (m_domain[level]
+    // Whole-domain pyramid: the domain represented at every level (domain_pyramid()[level]
     // is precomputed for all levels). Exposed so that consumers needing the domain
     // at several levels - e.g. make_graduation - can index domain[level] directly
     // instead of projecting the finest-level domain with self(domain).on(level).
     template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::domain_pyramid() const -> const ca_type&
     {
-        return m_domain;
+        return m_domain->cells();
     }
 
     template <class D, class Config>
@@ -846,10 +852,11 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::box_like()
     {
-        for (std::size_t level = min_level(); level <= max_level(); ++level)
-        {
-            m_domain[level].box_like();
-        }
+        modify_domain(
+            [&](domain_t& copy)
+            {
+                copy.box_like(min_level(), max_level());
+            });
     }
 
     template <class D, class Config>
@@ -996,8 +1003,6 @@ namespace samurai
         swap(m_subdomain, mesh.m_subdomain);
         swap(m_mpi_neighbourhood, mesh.m_mpi_neighbourhood);
         swap(m_union, mesh.m_union);
-        swap(m_corners, mesh.m_corners);
-        swap(m_domain_faces, mesh.m_domain_faces);
         swap(m_gravity_center, mesh.m_gravity_center);
         swap(m_config, mesh.m_config);
         m_entry_tables.swap(mesh.m_entry_tables);
@@ -1039,56 +1044,6 @@ namespace samurai
                                       i.index = m_cells[mesh_id_t::reference][level].get_interval(i, index).index;
                                   });
             }
-        }
-    }
-
-    template <class D, class Config>
-    SAMURAI_INLINE void Mesh_base<D, Config>::construct_corners()
-    {
-        ScopedTimer timer("construct_corners");
-        if constexpr (dim > 1)
-        {
-            using direction_t = DirectionVector<dim>;
-
-            // For a diagonal direction d, the "corner" (inner cells at the boundary corner/edge) is:
-            //   domain \ union_{i: d[i] != 0}( translate(domain, e_i * -d[i]) )
-            // Only non-zero components are included: a zero component would give
-            // translate(domain, 0) = domain, making the union contain the domain itself
-            // and the difference empty. This is the correct formula for both true corner
-            // directions (all components ±1) and edge directions in 3D (one zero component).
-            m_corners.clear();
-            const auto& domain_lca = m_domain[max_level()];
-            for_each_diagonal_direction<dim>(
-                [&](const auto& direction)
-                {
-                    // Collect shifts only for non-zero components
-                    std::array<direction_t, dim> nonzero_shifts;
-                    std::size_t n = 0;
-                    for (std::size_t I = 0; I < dim; ++I)
-                    {
-                        if (direction[I] != 0)
-                        {
-                            nonzero_shifts[n].fill(0);
-                            nonzero_shifts[n][I] = -direction[I];
-                            ++n;
-                        }
-                    }
-
-                    // union_ needs its operands at compile time: dispatch on n, which
-                    // for_each_diagonal_direction guarantees to be in [2, dim]. Only these
-                    // counts are instantiated, so nonzero_shifts is never indexed past dim.
-                    static_for<2, dim + 1>::apply(
-                        [&](auto n_shifts)
-                        {
-                            if (n == n_shifts())
-                            {
-                                [&]<std::size_t... I>(std::index_sequence<I...>)
-                                {
-                                    m_corners.push_back(difference(domain_lca, union_(translate(domain_lca, nonzero_shifts[I])...)).to_lca());
-                                }(std::make_index_sequence<n_shifts()>{});
-                            }
-                        });
-                });
         }
     }
 
@@ -1148,57 +1103,21 @@ namespace samurai
         return lca_type(lcl);
     }
 
+    // See Domain::corner: throws std::invalid_argument unless `direction` has
+    // components in {-1, 0, 1}, at least two of them non-zero.
     template <class D, class Config>
     auto Mesh_base<D, Config>::corner(const DirectionVector<dim>& direction) const -> const lca_type&
     {
-        std::size_t i           = 0;
-        std::size_t i_direction = 0;
-        for_each_diagonal_direction<dim>(
-            [&](const auto& dir)
-            {
-                if (dir == direction)
-                {
-                    i_direction = i;
-                }
-                ++i;
-            });
-
-        return m_corners[i_direction];
+        return m_domain->corner(direction);
     }
 
     // The cells of the domain at `level` next to its face in the cartesian
     // `direction`: those whose neighbour in that direction is outside the
-    // domain. Like the corners, they depend on the domain alone, and are
-    // computed once for every level instead of at each use.
-    template <class D, class Config>
-    SAMURAI_INLINE void Mesh_base<D, Config>::construct_domain_faces()
-    {
-        ScopedTimer timer("construct_domain_faces");
-
-        for_each_cartesian_direction<dim>(
-            [&](std::size_t d, const auto& direction)
-            {
-                auto& faces = m_domain_faces[2 * d + (direction[d] > 0 ? 0 : 1)];
-                faces.clear();
-                faces.set_origin_point(m_domain.origin_point());
-                faces.set_scaling_factor(m_domain.scaling_factor());
-                for (std::size_t level = 0; level <= ca_type::max_size; ++level)
-                {
-                    const auto& domain = m_domain[level];
-                    if (!domain.empty())
-                    {
-                        faces[level] = lca_type(difference(domain, translate(domain, -direction)));
-                    }
-                }
-            });
-    }
-
+    // domain. Throws std::invalid_argument for a non-cartesian `direction`.
     template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::domain_face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
     {
-        assert(is_cartesian(direction) && "domain_face: a cartesian direction");
-        const std::size_t d = find_direction_index(direction);
-        return m_domain_faces[2 * d + (direction[d] > 0 ? 0 : 1)][level];
+        return m_domain->face(level, direction);
     }
 
 #ifdef SAMURAI_WITH_PETSC
@@ -1245,8 +1164,8 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh);
-            neighbour.mesh.m_domain_faces = m_domain_faces; // they depend on the domain alone
-            neighbour.mesh.clear_entry_tables();            // the cells were received in place
+            neighbour.mesh.m_domain = m_domain;  // the same on every rank, so not sent
+            neighbour.mesh.clear_entry_tables(); // the cells were received in place
         }
 
         mpi::wait_all(req.begin(), req.end());
@@ -1291,8 +1210,7 @@ namespace samurai
         for (auto& neighbour : m_mpi_neighbourhood)
         {
             world.recv(neighbour.rank, world.rank(), neighbour.mesh.m_subdomain);
-            neighbour.mesh.m_domain       = m_domain;
-            neighbour.mesh.m_domain_faces = m_domain_faces;
+            neighbour.mesh.m_domain = m_domain;
             neighbour.mesh.clear_entry_tables(); // the subdomain was received in place
 #ifdef SAMURAI_WITH_PETSC
             neighbour.mesh.compute_gravity_center();
@@ -1341,7 +1259,7 @@ namespace samurai
     }
 
     template <class D, class Config>
-    SAMURAI_INLINE void Mesh_base<D, Config>::construct_domain()
+    SAMURAI_INLINE void Mesh_base<D, Config>::construct_domain(const coords_t& origin_point, double scaling_factor)
     {
 #ifdef SAMURAI_WITH_MPI
         mpi::communicator world;
@@ -1360,11 +1278,45 @@ namespace samurai
                                   });
             }
 
-            build_pyramid(m_domain, lca_type{lcl});
+            ca_type domain_cells;
+            build_pyramid(domain_cells, lca_type{lcl});
+            publish_domain(std::move(domain_cells), origin_point, scaling_factor);
             return;
         }
 #endif
-        m_domain = m_subdomain;
+        publish_domain(m_subdomain, origin_point, scaling_factor);
+    }
+
+    // Shares `cells`, the final domain at every level, with the meshes built
+    // from this one: call it once the domain is complete (on every rank under
+    // MPI). The origin point and the scaling factor are those the constructor
+    // ends with, so that finalize_mesh() leaves the domain as it is.
+    template <class D, class Config>
+    void Mesh_base<D, Config>::publish_domain(ca_type cells, const coords_t& origin_point, double scaling_factor)
+    {
+        cells.set_origin_point(origin_point);
+        cells.set_scaling_factor(scaling_factor);
+        m_domain = std::make_shared<const domain_t>(std::move(cells), max_level());
+    }
+
+    // The domain may be shared with other meshes: it is copied, the copy is
+    // modified, and this mesh alone holds the copy.
+    template <class D, class Config>
+    template <class Func>
+    void Mesh_base<D, Config>::modify_domain(Func&& modify)
+    {
+        auto modified = std::make_shared<domain_t>(*m_domain);
+        modify(*modified);
+        m_domain = std::move(modified);
+    }
+
+    // The domain of a mesh built without one (default constructor, neighbour
+    // meshes before the first exchange): empty, and shared by all of them.
+    template <class D, class Config>
+    auto Mesh_base<D, Config>::empty_domain() -> const std::shared_ptr<const domain_t>&
+    {
+        static const std::shared_ptr<const domain_t> empty = std::make_shared<const domain_t>();
+        return empty;
     }
 
     template <class D, class Config>
@@ -1373,15 +1325,15 @@ namespace samurai
         ScopedTimer timer("construct_subdomain");
 #ifdef SAMURAI_WITH_MPI
         mpi::communicator world;
-        if (world.size() > 1 || m_domain.empty())
+        if (world.size() > 1 || domain_pyramid().empty())
         {
 #else
-        if (m_domain.empty())
+        if (domain_pyramid().empty())
         {
 #endif
             // TODO: Don't build subdomain when we are in serial or in parallel with only one rank. This is a waste of memory and time.
             // Just use the domain as subdomain in this case.
-            lcl_type lcl = {max_level(), m_domain.origin_point(), m_domain.scaling_factor()};
+            lcl_type lcl = {max_level(), origin_point(), scaling_factor()};
 
             for_each_interval(m_cells[mesh_id_t::cells],
                               [&](std::size_t level, const auto& i, const auto& index)
@@ -1402,7 +1354,7 @@ namespace samurai
         }
         else
         {
-            m_subdomain = m_domain;
+            m_subdomain = domain_pyramid();
         }
     }
 
@@ -1533,7 +1485,7 @@ namespace samurai
         mpi::wait_all(requests.begin(), requests.end());
 
         auto directions     = detail::get_periodic_directions(m_config.periodic());
-        auto minmax_indices = m_domain[max_level()].minmax_indices();
+        auto minmax_indices = domain().minmax_indices();
         xt::xtensor_fixed<value_t, xt::xshape<dim>> domain_size;
         for (std::size_t d = 0; d < dim; ++d)
         {
@@ -1593,7 +1545,7 @@ namespace samurai
         // when wrapped around the periodic boundaries
         auto directions = detail::get_periodic_directions(m_config.periodic());
 
-        auto domain_size = xt::eval(m_domain[max_level()].max_corner() - m_domain[max_level()].min_corner());
+        auto domain_size = xt::eval(domain().max_corner() - domain().min_corner());
 
         for (const auto& other_bbox : all_bboxes)
         {
@@ -1627,11 +1579,11 @@ namespace samurai
         auto rank = world.rank();
         auto size = world.size();
 
-        const auto& domain_at_start_level = m_domain[start_level];
+        const auto& domain_at_start_level = domain(start_level);
 
         std::size_t subdomain_start = 0;
         std::size_t subdomain_end   = 0;
-        lcl_type subdomain_cells(start_level, m_domain.origin_point(), m_domain.scaling_factor());
+        lcl_type subdomain_cells(start_level, origin_point(), scaling_factor());
         // in 1D MPI, we need a specific partitioning
         if (dim == 1)
         {
