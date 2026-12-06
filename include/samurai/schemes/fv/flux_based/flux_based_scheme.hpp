@@ -4,7 +4,9 @@
 #include "../../../reconstruction.hpp"
 #include "../../explicit_scheme.hpp"
 #include "../FV_scheme.hpp"
+#include "conservative_flux_settings.hpp"
 #include "flux_definition.hpp"
+#include "flux_h_factor.hpp"
 
 namespace samurai
 {
@@ -23,7 +25,8 @@ namespace samurai
      * and visits the interior interfaces with the factors that turn a flux into cell contributions.
      */
     template <class cfg, class bdry_cfg>
-    class FluxBasedSchemeBase : public FVScheme<FluxBasedScheme<cfg, bdry_cfg>, cfg, bdry_cfg>
+    class FluxBasedSchemeBase : public FVScheme<FluxBasedScheme<cfg, bdry_cfg>, cfg, bdry_cfg>,
+                                public BoundaryFluxSettings
     {
       public:
 
@@ -40,7 +43,6 @@ namespace samurai
       private:
 
         FluxDefinition<cfg> m_flux_definition;
-        bool m_include_boundary_fluxes = true;
 
       public:
 
@@ -59,25 +61,13 @@ namespace samurai
             return m_flux_definition;
         }
 
-        void include_boundary_fluxes(bool include)
-        {
-            m_include_boundary_fluxes = include;
-        }
-
-        bool include_boundary_fluxes() const
-        {
-            return m_include_boundary_fluxes;
-        }
-
       protected:
 
         // Static, so that the generic lambdas of the derived schemes can call it without capturing 'this'
         // (GCC 12 and 13 crash on that capture through a dependent base).
         static SAMURAI_INLINE auto h_factor(double h_face, double h_cell)
         {
-            double face_measure = std::pow(h_face, dim - 1);
-            double cell_measure = std::pow(h_cell, dim);
-            return face_measure / cell_measure;
+            return detail::flux_h_factor<dim>(h_face, h_cell);
         }
 
         /**
