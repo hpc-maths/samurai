@@ -235,12 +235,14 @@ jobs:
             - name: Build
               shell: bash -l {0}
               run: |
-                  cmake --build build --target all --parallel 4
-                  # if [[ "${{ matrix.compiler }}" == "gcc" ]]; then
-                  #   cmake --build build --target all --parallel 1 # Limit parallelism with gcc to avoid memory issues
-                  # else
-                  #   cmake --build build --target all --parallel 2
-                  # fi
+                  # The heaviest test files need about 5 GB each with gcc: four of them
+                  # compiling together exhaust the 16 GB of the runner, which then dies
+                  # without a log. clang needs less memory and keeps the 4 cores.
+                  if [[ "${{ matrix.compiler }}" == "gcc" ]]; then
+                    cmake --build build --target all --parallel 2
+                  else
+                    cmake --build build --target all --parallel 4
+                  fi
 
             - name: ccache statistics
               if: always()
