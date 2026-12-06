@@ -51,6 +51,7 @@ namespace samurai
                 detail::apply_flux_tables<cfg>(scheme().kernel(),
                                                scheme().flux_definition()[d].stencil,
                                                scheme().include_boundary_fluxes(),
+                                               scheme().finer_level_flux(),
                                                d,
                                                input_field,
                                                output_field);

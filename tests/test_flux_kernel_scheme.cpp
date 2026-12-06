@@ -367,11 +367,15 @@ namespace samurai
                           EXPECT_EQ(n_calls, 2u); // one per direction
                           EXPECT_EQ(n_cells * 2, input.array().size());
 
-                          // on the legacy traversal when the tables do not apply: each cell prepared, after the prediction
+                          // with the fluxes at finer levels, from the tables and on the legacy traversal: each cell prepared,
+                          // after the prediction
                           auto squaring               = make_flux_based_scheme<cfg>(SquaringKernel<2, 2>{});
                           prepared.finer_level_flux() = 1;
                           squaring.finer_level_flux() = 1;
-                          expect_same_up_to_round_off(evaluate(prepared, input), evaluate(squaring, input));
+                          const auto squared_fluxes   = evaluate(squaring, input);
+                          expect_same_up_to_round_off(evaluate(prepared, input), squared_fluxes);
+                          prepared.use_flux_tables(false);
+                          expect_same_up_to_round_off(evaluate(prepared, input), squared_fluxes);
 
                           // an erased kernel prepares too
                           auto erased = erase_flux_kernel(make_flux_based_scheme<cfg>(kernel));
@@ -419,10 +423,16 @@ namespace samurai
                           EXPECT_EQ(twice[1], 2 * calls[1]);
 
                           // the legacy path
-                          auto legacy               = typed;
-                          legacy.finer_level_flux() = 1;
+                          auto legacy = typed;
+                          legacy.use_flux_tables(false);
                           calls_of(legacy);
                           calls_of(erase_flux_kernel(legacy));
+
+                          // the fluxes at finer levels, from the tables
+                          auto finer               = typed;
+                          finer.finer_level_flux() = 1;
+                          calls_of(finer);
+                          calls_of(erase_flux_kernel(finer));
                       });
     }
 
@@ -512,6 +522,7 @@ namespace samurai
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           auto input  = make_input<Field>(mesh, 0.15);
 
+                          // the fluxes at finer levels, from the tables, against the std::function on the legacy traversal
                           auto legacy               = make_test_scheme<Field, 2>();
                           auto typed                = kernel_scheme<Field, 2>();
                           legacy.finer_level_flux() = 1;
@@ -608,23 +619,29 @@ namespace samurai
     // The fallback is observable and can warn once
     TEST(flux_kernel_scheme, fallback_report_and_warning)
     {
+        with_periodic_mesh({true, true},
+                           [&](auto& mesh)
+                           {
+                               using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                               auto input  = make_input<Field>(mesh, 0.15);
+
+                               auto typed = kernel_scheme<Field, 2>();
+                               typed.warn_on_flux_tables_fallback();
+                               testing::internal::CaptureStderr();
+                               evaluate(typed, input);
+                               evaluate(typed, input);
+                               const std::string warning = testing::internal::GetCapturedStderr();
+                               expect_fallback_in_every_direction(typed, FluxTablesFallback::periodic_direction);
+                               EXPECT_EQ(count_fallback_warnings(warning), 2u) << warning; // once per direction
+                           });
+
         with_box_mesh(1,
                       [&](auto& mesh)
                       {
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           auto input  = make_input<Field>(mesh, 0.15);
 
-                          auto typed               = kernel_scheme<Field, 2>();
-                          typed.finer_level_flux() = 1;
-                          typed.warn_on_flux_tables_fallback();
-                          testing::internal::CaptureStderr();
-                          evaluate(typed, input);
-                          evaluate(typed, input);
-                          const std::string warning = testing::internal::GetCapturedStderr();
-                          expect_fallback_in_every_direction(typed, FluxTablesFallback::finer_level_flux);
-                          EXPECT_EQ(count_fallback_warnings(warning), 2u) << warning; // once per direction
-
-                          // no warning, and the tables used, without finer levels
+                          // no warning, and the tables used, on a mesh that is not periodic
                           auto quiet = kernel_scheme<Field, 2>();
                           quiet.warn_on_flux_tables_fallback();
                           testing::internal::CaptureStderr();
@@ -718,8 +735,8 @@ namespace samurai
             return make_flux_based_scheme(flux);
         }
 
-        // The typed kernels on the legacy path with the fluxes at max_level (finer_level_flux() = -1), against the std::function
-        // schemes of the same fluxes, on a mesh with several level gaps
+        // The typed kernels with the fluxes at max_level (finer_level_flux() = -1), from the tables and on the legacy path,
+        // against the std::function schemes of the same fluxes, on a mesh with several level gaps
         template <std::size_t S, class Mesh>
         void expect_max_level_flux_same_as_function(Mesh& mesh, double seed)
         {
@@ -739,8 +756,14 @@ namespace samurai
             auto typed                = kernel_scheme<Field, S>();
             legacy.finer_level_flux() = -1;
             typed.finer_level_flux()  = -1;
-            expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
-            expect_fallback_in_every_direction(typed, FluxTablesFallback::finer_level_flux);
+            const auto expected       = evaluate(legacy, input);
+            expect_same_up_to_round_off(evaluate(typed, input), expected);
+            for (std::size_t d = 0; d < Mesh::dim; ++d)
+            {
+                EXPECT_TRUE(typed.flux_tables_report(d).used) << "direction " << d;
+            }
+            typed.use_flux_tables(false);
+            expect_same_up_to_round_off(evaluate(typed, input), expected);
 
             // a kernel that prepares its values: each stencil cell prepared after the prediction
             std::size_t n_calls = 0;
@@ -750,7 +773,10 @@ namespace samurai
             auto squared_legacy               = make_squared_function_scheme<Field, S>();
             prepared.finer_level_flux()       = -1;
             squared_legacy.finer_level_flux() = -1;
-            expect_same_up_to_round_off(evaluate(prepared, input), evaluate(squared_legacy, input));
+            const auto squared_fluxes         = evaluate(squared_legacy, input);
+            expect_same_up_to_round_off(evaluate(prepared, input), squared_fluxes);
+            prepared.use_flux_tables(false);
+            expect_same_up_to_round_off(evaluate(prepared, input), squared_fluxes);
 
             // enable_max_level_flux(true) is the same setting
             auto enabled = kernel_scheme<Field, S>();
@@ -802,10 +828,10 @@ namespace samurai
                               return std::vector<double>(v.data(), v.data() + v.array().size());
                           };
 
-                          auto typed               = kernel_scheme<Field, 2>();
-                          typed.finer_level_flux() = 1; // the legacy traversal
-                          auto explicit_scheme     = make_explicit(typed);
-                          const auto first         = apply(explicit_scheme);
+                          auto typed = kernel_scheme<Field, 2>();
+                          typed.use_flux_tables(false); // the legacy traversal
+                          auto explicit_scheme = make_explicit(typed);
+                          const auto first     = apply(explicit_scheme);
 
                           // the same scheme on the stencils read in the other order
                           FluxDefinition<cfg> reversed;
@@ -816,9 +842,9 @@ namespace samurai
                                   typed.flux_definition()[d].stencil = line_stencil<2, d>(1, 0);
                                   reversed[d].stencil                = line_stencil<2, d>(1, 0);
                               });
-                          auto fresh               = make_flux_based_scheme<cfg>(TestKernel<2, 2>{}, reversed);
-                          fresh.finer_level_flux() = 1;
-                          const auto second        = apply(explicit_scheme);
+                          auto fresh = make_flux_based_scheme<cfg>(TestKernel<2, 2>{}, reversed);
+                          fresh.use_flux_tables(false);
+                          const auto second = apply(explicit_scheme);
                           EXPECT_NE(first, second);
                           expect_same_as_legacy(second, evaluate(fresh, input));
 

@@ -10,6 +10,7 @@
 #include <span>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "../../../samurai_config.hpp"
 #include "flux_rows.hpp"
@@ -153,72 +154,94 @@ namespace samurai
             }
         }
 
-        // The loop over the interfaces of the rows of a table: the flux of each interface is added to the cell on
-        // its side 0 and subtracted from the cell on its side 1, each scaled by its factor. `prepared` is what the
-        // kernel reads: the input data, or what its prepare() wrote.
+        // Adds the flux of each interface of a row to the cell on its side 0 and subtracts it from the cell on its side 1, each
+        // scaled by its factor. `flux_of(flux)` computes the flux of the next interface of the row.
+        template <std::size_t output_n_comp, class T, std::size_t R, class FluxOf>
+        SAMURAI_ALWAYS_INLINE void add_row_fluxes(const FluxRow<R>& flux_row, T* output, FluxOf&& flux_of)
+        {
+            std::array<T, output_n_comp> flux;
+            // Whether a side receives a flux, and where: tested once per row, not once per interface.
+            const bool receives0 = flux_row.receiving_cell[0] != no_flux_cell;
+            const bool receives1 = flux_row.receiving_cell[1] != no_flux_cell;
+            const double factor0 = flux_row.contribution_factor[0];
+            const double factor1 = flux_row.contribution_factor[1];
+            const auto n         = flux_row.interface_count;
+            if (flux_row.mode[0] == ReceivingCellMode::consecutive && flux_row.mode[1] == ReceivingCellMode::consecutive)
+            {
+                // Equal levels, the fast path: the receiving cells are consecutive, their pointers just advance.
+                T* cell0 = receives0 ? output + flux_row.receiving_cell[0] * output_n_comp : nullptr;
+                T* cell1 = receives1 ? output + flux_row.receiving_cell[1] * output_n_comp : nullptr;
+                for (std::size_t ii = 0; ii < n; ++ii)
+                {
+                    flux_of(flux);
+                    if (receives0)
+                    {
+                        add_flux_contribution<0>(cell0, factor0, flux);
+                        cell0 += output_n_comp;
+                    }
+                    if (receives1)
+                    {
+                        add_flux_contribution<1>(cell1, factor1, flux);
+                        cell1 += output_n_comp;
+                    }
+                }
+            }
+            else
+            {
+                // A level jump: the receiving cell of a side moves by flux_row_step().
+                for (std::size_t ii = 0; ii < n; ++ii)
+                {
+                    flux_of(flux);
+                    if (receives0)
+                    {
+                        add_flux_contribution<0>(output + (flux_row.receiving_cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp,
+                                                 factor0,
+                                                 flux);
+                    }
+                    if (receives1)
+                    {
+                        add_flux_contribution<1>(output + (flux_row.receiving_cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp,
+                                                 factor1,
+                                                 flux);
+                    }
+                }
+            }
+        }
+
+        // The flux of the next interface of a row of stencil cells: `values` point to the cells of the stencil of that
+        // interface, then move on to the next one. A function object rather than a lambda: its call is always inlined into
+        // the loop of add_row_fluxes(), with `values` kept by value, where gcc leaves a lambda as a call and the flux loop
+        // up to 1.5 times slower.
+        template <std::size_t n_comp, class T, std::size_t S, class Kernel, std::size_t d>
+        struct StencilFluxOf
+        {
+            const Kernel& kernel;
+            flux_direction<d> direction;
+            std::array<const T*, S> values;
+            double h;
+
+            template <class Flux>
+            SAMURAI_ALWAYS_INLINE void operator()(Flux& flux)
+            {
+                kernel(direction, values, h, flux.data());
+                next_interface<n_comp>(values);
+            }
+        };
+
+        // The loop over the interfaces of the rows of a table. `prepared` is what the kernel reads: the input data, or what its
+        // prepare() wrote.
         template <std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, std::size_t d>
         void
         apply_flux_rows(const Kernel& kernel, std::span<const FluxRow<S>> flux_rows, flux_direction<d> direction, const T* prepared, T* output)
         {
-            std::array<T, output_n_comp> flux;
-            std::array<const T*, S> values;
             for (const auto& flux_row : flux_rows)
             {
+                StencilFluxOf<n_comp, T, S, Kernel, d> flux_of{kernel, direction, {}, flux_row.cell_length};
                 for (std::size_t s = 0; s < S; ++s)
                 {
-                    values[s] = prepared + flux_row.stencil[s] * n_comp;
+                    flux_of.values[s] = prepared + flux_row.stencil[s] * n_comp;
                 }
-                // Whether a side receives a flux, and where: tested once per row, not once per interface.
-                const bool receives0 = flux_row.receiving_cell[0] != no_flux_cell;
-                const bool receives1 = flux_row.receiving_cell[1] != no_flux_cell;
-                const double factor0 = flux_row.contribution_factor[0];
-                const double factor1 = flux_row.contribution_factor[1];
-                const auto n         = flux_row.interface_count;
-                const double h       = flux_row.cell_length;
-                if (flux_row.mode[0] == ReceivingCellMode::consecutive && flux_row.mode[1] == ReceivingCellMode::consecutive)
-                {
-                    // Equal levels, the fast path: the receiving cells are consecutive, their pointers just advance.
-                    T* cell0 = receives0 ? output + flux_row.receiving_cell[0] * output_n_comp : nullptr;
-                    T* cell1 = receives1 ? output + flux_row.receiving_cell[1] * output_n_comp : nullptr;
-                    for (std::size_t ii = 0; ii < n; ++ii)
-                    {
-                        kernel(direction, values, h, flux.data());
-                        if (receives0)
-                        {
-                            add_flux_contribution<0>(cell0, factor0, flux);
-                            cell0 += output_n_comp;
-                        }
-                        if (receives1)
-                        {
-                            add_flux_contribution<1>(cell1, factor1, flux);
-                            cell1 += output_n_comp;
-                        }
-                        next_interface<n_comp>(values);
-                    }
-                }
-                else
-                {
-                    // A level jump: the receiving cell of a side moves by flux_row_step().
-                    for (std::size_t ii = 0; ii < n; ++ii)
-                    {
-                        kernel(direction, values, h, flux.data());
-                        if (receives0)
-                        {
-                            add_flux_contribution<0>(
-                                output + (flux_row.receiving_cell[0] + flux_row_step(flux_row.mode[0], ii)) * output_n_comp,
-                                factor0,
-                                flux);
-                        }
-                        if (receives1)
-                        {
-                            add_flux_contribution<1>(
-                                output + (flux_row.receiving_cell[1] + flux_row_step(flux_row.mode[1], ii)) * output_n_comp,
-                                factor1,
-                                flux);
-                        }
-                        next_interface<n_comp>(values);
-                    }
-                }
+                add_row_fluxes<output_n_comp>(flux_row, output, flux_of);
             }
         }
 
@@ -264,6 +287,117 @@ namespace samurai
             {
                 kernel(direction, raw, h, flux);
             }
+        }
+    }
+
+    namespace detail
+    {
+        /**
+         * The loop over the rows of a table with fluxes at finer levels (see FinerFluxRow). A row of delta_l = 0 calls the kernel
+         * on its stencil cells. A row of delta_l > 0 predicts, at each interface, the stencil values of its fine fluxes from the
+         * coarse box of predictions[delta_l], calls the kernel on each of them and adds the fine fluxes, in their order, before
+         * the contributions. The kernel reads the raw input: a kernel that prepares its values gets each value prepared on its
+         * own (see call_flux_kernel()), as on the traversal of the interfaces.
+         */
+        template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, std::size_t R, class Prediction, std::size_t d>
+        void apply_finer_flux_rows(const Kernel& kernel,
+                                   std::span<const FinerFluxRow<R>> flux_rows,
+                                   const std::vector<Prediction>& predictions,
+                                   flux_direction<d> direction,
+                                   const T* input,
+                                   T* output)
+        {
+            using cell_values_t = std::array<T, n_comp>;
+            thread_local std::vector<T> box;
+            thread_local std::vector<std::array<cell_values_t, S>> fine_values; // [fine flux][stencil cell][component]
+
+            std::array<const T*, S> values;
+            std::array<T, output_n_comp> fine_flux;
+            for (const auto& [flux_row, delta_l] : flux_rows)
+            {
+                const double h = flux_row.cell_length;
+                if (delta_l == 0)
+                {
+                    for (std::size_t s = 0; s < S; ++s)
+                    {
+                        values[s] = input + flux_row.stencil[s] * n_comp;
+                    }
+                    add_row_fluxes<output_n_comp>(flux_row,
+                                                  output,
+                                                  [&](auto& flux)
+                                                  {
+                                                      call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, flux.data());
+                                                      next_interface<n_comp>(values);
+                                                  });
+                    continue;
+                }
+
+                const auto& level_prediction = predictions[delta_l];
+                const std::size_t n_rows     = level_prediction.box_rows();
+                const std::size_t n_x        = level_prediction.box_shape()[0];
+                const std::size_t n_fluxes   = level_prediction.n_fine_fluxes();
+                box.resize(n_rows * n_x);
+                fine_values.resize(n_fluxes);
+                std::size_t shift = 0; // the interface in the row
+                add_row_fluxes<output_n_comp>(
+                    flux_row,
+                    output,
+                    [&](auto& flux)
+                    {
+                        for (std::size_t c = 0; c < n_comp; ++c)
+                        {
+                            for (std::size_t i_row = 0; i_row < n_rows; ++i_row)
+                            {
+                                const T* first = input + (flux_row.stencil[i_row] + shift) * n_comp + c;
+                                for (std::size_t i = 0; i < n_x; ++i)
+                                {
+                                    box[i_row * n_x + i] = first[i * n_comp];
+                                }
+                            }
+                            const auto& predicted = level_prediction.predict(box);
+                            for (std::size_t f = 0; f < n_fluxes; ++f)
+                            {
+                                for (std::size_t s = 0; s < S; ++s)
+                                {
+                                    fine_values[f][s][c] = predicted[f][s];
+                                }
+                            }
+                        }
+                        for (std::size_t f = 0; f < n_fluxes; ++f)
+                        {
+                            for (std::size_t s = 0; s < S; ++s)
+                            {
+                                values[s] = fine_values[f][s].data();
+                            }
+                            call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, f == 0 ? flux.data() : fine_flux.data());
+                            if (f > 0)
+                            {
+                                for (std::size_t c = 0; c < output_n_comp; ++c)
+                                {
+                                    flux[c] += fine_flux[c];
+                                }
+                            }
+                        }
+                        ++shift;
+                    });
+            }
+        }
+
+        // Turns the direction into a flux_direction, then runs the loop over the rows of a table with fluxes at finer levels.
+        template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, std::size_t R, class Prediction>
+        void run_finer_flux_rows(const Kernel& kernel,
+                                 std::span<const FinerFluxRow<R>> flux_rows,
+                                 const std::vector<Prediction>& predictions,
+                                 std::size_t d,
+                                 const T* input,
+                                 T* output)
+        {
+            with_flux_direction<dim>(
+                d,
+                [&](auto direction)
+                {
+                    apply_finer_flux_rows<dim, S, n_comp, output_n_comp>(kernel, flux_rows, predictions, direction, input, output);
+                });
         }
     }
 

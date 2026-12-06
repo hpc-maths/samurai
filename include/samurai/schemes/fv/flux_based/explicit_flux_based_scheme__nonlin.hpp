@@ -150,7 +150,13 @@ namespace samurai
                     assert(input_field.ghosts_updated());
                     const auto& flux_def = scheme().flux_definition()[d];
                     const FunctionFluxKernel<cfg> kernel(flux_def.cons_flux_function);
-                    detail::apply_flux_tables<cfg>(kernel, flux_def.stencil, scheme().include_boundary_fluxes(), d, input_field, output_field);
+                    detail::apply_flux_tables<cfg>(kernel,
+                                                   flux_def.stencil,
+                                                   scheme().include_boundary_fluxes(),
+                                                   scheme().finer_level_flux(),
+                                                   d,
+                                                   input_field,
+                                                   output_field);
                     return;
                 }
             }
