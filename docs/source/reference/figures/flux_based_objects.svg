@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 466" aria-label="The objects of the flux-based schemes: FluxBasedScheme and FluxKernelScheme both derive from FVScheme; the explicit application of a scheme with a kernel owns a legacy adapter; both explicit applications read the flux tables kept by the mesh">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.ghost{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.adapter{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:5 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lnd{fill:none;stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:4 3}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:2}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="t" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0,0L12,6L0,12z" fill="var(--sm-paper)" stroke="var(--sm-ink)"/></marker>
+</defs>
+<rect x="190" y="16" width="300" height="42" rx="4" class="box"/>
+<text x="340.0" y="34.0" font-size="11" text-anchor="middle" class="sm-fig-code">FVScheme&lt;Derived, cfg, bdry_cfg&gt;</text>
+<text x="340.0" y="50.0" font-size="12" text-anchor="middle" class="sm-fig-label">name, boundary conditions, scheme(u)</text>
+<rect x="14" y="100" width="310" height="42" rx="4" class="box"/>
+<text x="169.0" y="118.0" font-size="11" text-anchor="middle" class="sm-fig-code">FluxBasedSchemeBase&lt;cfg, bdry_cfg&gt;</text>
+<text x="169.0" y="134.0" font-size="12" text-anchor="middle" class="sm-fig-label">FluxDefinition&lt;cfg&gt;, BoundaryFluxSettings</text>
+<rect x="356" y="100" width="310" height="42" rx="4" class="box"/>
+<text x="511.0" y="118.0" font-size="11" text-anchor="middle" class="sm-fig-code">FluxKernelScheme&lt;cfg, bdry_cfg, Kernel&gt;</text>
+<text x="511.0" y="134.0" font-size="12" text-anchor="middle" class="sm-fig-label">Kernel, geometry, both settings classes</text>
+<rect x="14" y="184" width="310" height="42" rx="4" class="box"/>
+<text x="169.0" y="202.0" font-size="11" text-anchor="middle" class="sm-fig-code">FluxBasedScheme&lt;cfg, bdry_cfg&gt;</text>
+<text x="169.0" y="218.0" font-size="12" text-anchor="middle" class="sm-fig-label">one specialization per family</text>
+<rect x="356" y="184" width="310" height="42" rx="4" class="adapter"/>
+<text x="511.0" y="202.0" font-size="11" text-anchor="middle" class="sm-fig-code">adapter: FluxBasedScheme&lt;cfg, bdry_cfg&gt;</text>
+<text x="511.0" y="218.0" font-size="12" text-anchor="middle" class="sm-fig-label">no flux function, made on first fallback</text>
+<rect x="14" y="284" width="310" height="42" rx="4" class="soft"/>
+<text x="169.0" y="302.0" font-size="11" text-anchor="middle" class="sm-fig-code">Explicit&lt;FluxBasedScheme&lt;...&gt;&gt;</text>
+<text x="169.0" y="318.0" font-size="12" text-anchor="middle" class="sm-fig-label">made by scheme(u) at each call</text>
+<rect x="356" y="284" width="310" height="42" rx="4" class="soft"/>
+<text x="511.0" y="302.0" font-size="11" text-anchor="middle" class="sm-fig-code">Explicit&lt;FluxKernelScheme&lt;...&gt;&gt;</text>
+<text x="511.0" y="318.0" font-size="12" text-anchor="middle" class="sm-fig-label">made by scheme(u) at each call</text>
+<rect x="14" y="384" width="652" height="42" rx="4" class="cache"/>
+<text x="340.0" y="402.0" font-size="11" text-anchor="middle" class="sm-fig-code">mesh.entry_tables():  FluxRowsKey  -&gt;  std::vector&lt;FluxRow&lt;S&gt;&gt;</text>
+<text x="340.0" y="418.0" font-size="12" text-anchor="middle" class="sm-fig-label">shared by the schemes with the same key, dropped with the cells of the mesh</text>
+<path d="M169,100 L250,60" class="ln" marker-end="url(#t)"/>
+<path d="M511,100 L430,60" class="ln" marker-end="url(#t)"/>
+<path d="M169,184 L169,144" class="ln" marker-end="url(#t)"/>
+<path d="M356,206 L326,206" class="lnd" marker-end="url(#a)"/>
+<path d="M169,284 V230" class="ln" marker-end="url(#a)"/>
+<text x="176.0" y="262.0" font-size="11" text-anchor="start" class="sm-fig-label muted">applies</text>
+<path d="M511,284 V230" class="ln" marker-end="url(#a)"/>
+<text x="518.0" y="262.0" font-size="11" text-anchor="start" class="sm-fig-label muted">owns (shared_ptr)</text>
+<path d="M666,306 H674 V122 H668" class="ln" marker-end="url(#a)"/>
+<text x="670.0" y="175.0" font-size="11" text-anchor="end" class="sm-fig-label muted">applies</text>
+<path d="M169,326 V382" class="ln" marker-end="url(#a)"/>
+<path d="M511,326 V382" class="ln" marker-end="url(#a)"/>
+<text x="176.0" y="360.0" font-size="11" text-anchor="start" class="sm-fig-code muted">with_flux_rows</text>
+<text x="518.0" y="360.0" font-size="11" text-anchor="start" class="sm-fig-code muted">with_flux_rows</text>
+<path d="M20,450 H44" class="ln" marker-end="url(#t)"/>
+<text x="50.0" y="454.0" font-size="11" text-anchor="start" class="sm-fig-label">derives from</text>
+<path d="M150,450 H174" class="lnd" marker-end="url(#a)"/>
+<text x="180.0" y="454.0" font-size="11" text-anchor="start" class="sm-fig-label">is an instance of</text>
+<path d="M300,450 H324" class="ln" marker-end="url(#a)"/>
+<text x="330.0" y="454.0" font-size="11" text-anchor="start" class="sm-fig-label">uses</text>
+</svg>

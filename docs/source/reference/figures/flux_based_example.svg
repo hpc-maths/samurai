@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 236" aria-label="The 1D running example: two cells at level 2 and four cells at level 3, with their storage indices and ghosts, and the interfaces of the five flux rows of direction 0">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.ghost{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.adapter{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:5 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lnd{fill:none;stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:4 3}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:2}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="t" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0,0L12,6L0,12z" fill="var(--sm-paper)" stroke="var(--sm-ink)"/></marker>
+</defs>
+<text x="14.0" y="65.0" font-size="12" text-anchor="start" class="sm-fig-label">level 2</text>
+<text x="14.0" y="135.0" font-size="12" text-anchor="start" class="sm-fig-label">level 3</text>
+<rect x="90.0" y="40" width="80.0" height="40" class="ghost"/>
+<text x="130.0" y="65.0" font-size="12" text-anchor="middle" class="sm-fig-code">8</text>
+<rect x="170.0" y="40" width="80.0" height="40" class="box"/>
+<text x="210.0" y="65.0" font-size="12" text-anchor="middle" class="sm-fig-code">9</text>
+<rect x="250.0" y="40" width="80.0" height="40" class="box"/>
+<text x="290.0" y="65.0" font-size="12" text-anchor="middle" class="sm-fig-code">10</text>
+<rect x="330.0" y="40" width="80.0" height="40" class="ghost"/>
+<text x="370.0" y="65.0" font-size="12" text-anchor="middle" class="sm-fig-code">11</text>
+<rect x="410.0" y="40" width="80.0" height="40" class="ghost"/>
+<text x="450.0" y="65.0" font-size="12" text-anchor="middle" class="sm-fig-code">12</text>
+<rect x="250.0" y="110" width="40.0" height="40" class="ghost"/>
+<text x="270.0" y="135.0" font-size="12" text-anchor="middle" class="sm-fig-code">14</text>
+<rect x="290.0" y="110" width="40.0" height="40" class="ghost"/>
+<text x="310.0" y="135.0" font-size="12" text-anchor="middle" class="sm-fig-code">15</text>
+<rect x="330.0" y="110" width="40.0" height="40" class="box"/>
+<text x="350.0" y="135.0" font-size="12" text-anchor="middle" class="sm-fig-code">16</text>
+<rect x="370.0" y="110" width="40.0" height="40" class="box"/>
+<text x="390.0" y="135.0" font-size="12" text-anchor="middle" class="sm-fig-code">17</text>
+<rect x="410.0" y="110" width="40.0" height="40" class="box"/>
+<text x="430.0" y="135.0" font-size="12" text-anchor="middle" class="sm-fig-code">18</text>
+<rect x="450.0" y="110" width="40.0" height="40" class="box"/>
+<text x="470.0" y="135.0" font-size="12" text-anchor="middle" class="sm-fig-code">19</text>
+<rect x="490.0" y="110" width="40.0" height="40" class="ghost"/>
+<text x="510.0" y="135.0" font-size="12" text-anchor="middle" class="sm-fig-code">20</text>
+<path d="M170.0,30 V160" class="lr"/>
+<path d="M490.0,30 V160" class="lr"/>
+<text x="170.0" y="24.0" font-size="11" text-anchor="middle" class="sm-fig-label">x = 0</text>
+<text x="490.0" y="24.0" font-size="11" text-anchor="middle" class="sm-fig-label">x = 1</text>
+<path d="M170.0,166 V182" class="ln"/>
+<text x="170.0" y="198.0" font-size="12" text-anchor="middle" class="sm-fig-code">4</text>
+<path d="M250.0,166 V182" class="ln"/>
+<text x="250.0" y="198.0" font-size="12" text-anchor="middle" class="sm-fig-code">1</text>
+<path d="M330.0,166 V182" class="ln"/>
+<text x="330.0" y="198.0" font-size="12" text-anchor="middle" class="sm-fig-code">3</text>
+<path d="M370.0,166 V182" class="ln"/>
+<text x="370.0" y="198.0" font-size="12" text-anchor="middle" class="sm-fig-code">2.0</text>
+<path d="M410.0,166 V182" class="ln"/>
+<text x="410.0" y="198.0" font-size="12" text-anchor="middle" class="sm-fig-code">2.1</text>
+<path d="M450.0,166 V182" class="ln"/>
+<text x="450.0" y="198.0" font-size="12" text-anchor="middle" class="sm-fig-code">2.2</text>
+<path d="M490.0,166 V182" class="ln"/>
+<text x="490.0" y="198.0" font-size="12" text-anchor="middle" class="sm-fig-code">5</text>
+<text x="14.0" y="198.0" font-size="12" text-anchor="start" class="sm-fig-label">rows</text>
+<rect x="20" y="214" width="16" height="12" class="box"/><text x="42.0" y="224.0" font-size="11" text-anchor="start" class="sm-fig-label">cell</text>
+<rect x="100" y="214" width="16" height="12" class="ghost"/><text x="122.0" y="224.0" font-size="11" text-anchor="start" class="sm-fig-label">ghost of the reference mesh</text>
+<text x="310.0" y="224.0" font-size="11" text-anchor="start" class="sm-fig-label">number in a cell: its storage index; under an interface: row.ii</text>
+</svg>

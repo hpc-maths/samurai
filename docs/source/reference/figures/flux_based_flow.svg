@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 494" aria-label="One direction of a non-linear conservative scheme: the report chooses the flux tables or the legacy traversal; the tables are found in the mesh by their key or recorded; both paths compute the flux of each interface and add it to the two cells">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.ghost{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.adapter{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:5 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lnd{fill:none;stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:4 3}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:2}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="t" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0,0L12,6L0,12z" fill="var(--sm-paper)" stroke="var(--sm-ink)"/></marker>
+</defs>
+<rect x="170" y="12" width="340" height="42" rx="4" class="box"/>
+<text x="340.0" y="30.0" font-size="11" text-anchor="middle" class="sm-fig-code">Explicit&lt;...&gt;::apply(d, output, input)</text>
+<text x="340.0" y="46.0" font-size="12" text-anchor="middle" class="sm-fig-label">report of d: use_flux_tables() and flux_tables_fallback()</text>
+<rect x="14" y="92" width="220" height="42" rx="4" class="cache"/>
+<text x="124.0" y="110.0" font-size="11" text-anchor="middle" class="sm-fig-code">used</text>
+<text x="124.0" y="126.0" font-size="12" text-anchor="middle" class="sm-fig-label">the flux tables</text>
+<rect x="250" y="92" width="200" height="42" rx="4" class="stream"/>
+<text x="350.0" y="110.0" font-size="11" text-anchor="middle" class="sm-fig-code">requested, not applicable</text>
+<text x="350.0" y="126.0" font-size="12" text-anchor="middle" class="sm-fig-label">reason, warning if asked</text>
+<rect x="466" y="92" width="200" height="42" rx="4" class="stream"/>
+<text x="566.0" y="110.0" font-size="11" text-anchor="middle" class="sm-fig-code">not_requested</text>
+<text x="566.0" y="126.0" font-size="12" text-anchor="middle" class="sm-fig-label">the default, no warning</text>
+<path d="M250,54 L124,90" class="ln" marker-end="url(#a)"/>
+<path d="M340,54 V90" class="ln" marker-end="url(#a)"/>
+<path d="M430,54 L566,90" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="166" width="310" height="42" rx="4" class="cache"/>
+<text x="169.0" y="184.0" font-size="11" text-anchor="middle" class="sm-fig-code">key = make_flux_rows_key(d, stencil, bdry)</text>
+<text x="169.0" y="200.0" font-size="12" text-anchor="middle" class="sm-fig-label">direction, include_boundary, stencil offsets</text>
+<rect x="356" y="166" width="310" height="42" rx="4" class="stream"/>
+<text x="511.0" y="184.0" font-size="11" text-anchor="middle" class="sm-fig-code">set expressions of interface.hpp</text>
+<text x="511.0" y="200.0" font-size="12" text-anchor="middle" class="sm-fig-label">built and traversed at every call</text>
+<path d="M124,134 V164" class="ln" marker-end="url(#a)"/>
+<path d="M350,134 L420,164" class="ln" marker-end="url(#a)"/>
+<path d="M566,134 L560,164" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="232" width="310" height="58" rx="4" class="cache"/>
+<text x="169.0" y="250.0" font-size="11" text-anchor="middle" class="sm-fig-code">mesh.entry_tables().get(key, mesh)</text>
+<text x="169.0" y="266.0" font-size="12" text-anchor="middle" class="sm-fig-label">hit: the stored rows</text>
+<text x="169.0" y="282.0" font-size="12" text-anchor="middle" class="sm-fig-label">miss (first call, or after adaptation): produce()</text>
+<rect x="356" y="232" width="310" height="58" rx="4" class="stream"/>
+<text x="511.0" y="250.0" font-size="11" text-anchor="middle" class="sm-fig-code">interface and stencil iterators</text>
+<text x="511.0" y="266.0" font-size="12" text-anchor="middle" class="sm-fig-label">OpenMP tasks over the intervals</text>
+<text x="511.0" y="282.0" font-size="12" text-anchor="middle" class="sm-fig-label">StencilValues copied for each interface</text>
+<path d="M169,208 V230" class="ln" marker-end="url(#a)"/>
+<path d="M511,208 V230" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="314" width="148" height="42" rx="4" class="soft"/>
+<text x="88.0" y="332.0" font-size="11" text-anchor="middle" class="sm-fig-code">input data</text>
+<text x="88.0" y="348.0" font-size="12" text-anchor="middle" class="sm-fig-label">n_cells * n_comp</text>
+<rect x="176" y="314" width="148" height="42" rx="4" class="soft"/>
+<text x="250.0" y="332.0" font-size="11" text-anchor="middle" class="sm-fig-code">prepared buffer</text>
+<text x="250.0" y="348.0" font-size="12" text-anchor="middle" class="sm-fig-label">prepare(), once</text>
+<path d="M162,333 H174" class="ln" marker-end="url(#a)"/>
+<rect x="356" y="314" width="310" height="42" rx="4" class="stream"/>
+<text x="511.0" y="332.0" font-size="11" text-anchor="middle" class="sm-fig-code">flux function or KernelFluxFunction&lt;d&gt;</text>
+<text x="511.0" y="348.0" font-size="12" text-anchor="middle" class="sm-fig-label">prepare() per stencil cell, if any</text>
+<path d="M169,298 V312" class="ln" marker-end="url(#a)"/>
+<path d="M511,298 V312" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="380" width="310" height="42" rx="4" class="cache"/>
+<text x="169.0" y="398.0" font-size="11" text-anchor="middle" class="sm-fig-code">FluxRow: stencil, receiving_cell,</text>
+<text x="169.0" y="414.0" font-size="12" text-anchor="middle" class="sm-fig-label">contribution_factor, cell_length, mode</text>
+<path d="M88,356 V378" class="ln" marker-end="url(#a)"/>
+<path d="M250,356 V378" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="446" width="652" height="42" rx="4" class="shared"/>
+<text x="340.0" y="464.0" font-size="11" text-anchor="middle" class="sm-fig-code">F = flux(values, h);   output[C0] += a0 * F;   output[C1] -= a1 * F</text>
+<text x="340.0" y="480.0" font-size="12" text-anchor="middle" class="sm-fig-label">the same physical operation on both paths, interface by interface</text>
+<path d="M169,422 V444" class="ln" marker-end="url(#a)"/>
+<path d="M511,356 V444" class="ln" marker-end="url(#a)"/>
+</svg>

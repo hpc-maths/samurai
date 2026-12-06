@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 324" aria-label="A level jump in direction 1: two coarse cells below four fine cells; each fine interface reads a ghost and a fine cell, gives its flux to the coarse cell below and to the fine cell above">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.ghost{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.adapter{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:5 3}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lnd{fill:none;stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:4 3}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:2}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+<marker id="t" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0,0L12,6L0,12z" fill="var(--sm-paper)" stroke="var(--sm-ink)"/></marker>
+</defs>
+<rect x="30.0" y="110.0" width="160.0" height="160.0" class="box"/>
+<text x="110.0" y="231.6" font-size="12" text-anchor="middle" class="sm-fig-code">C0 = 23</text>
+<rect x="190.0" y="110.0" width="160.0" height="160.0" class="box"/>
+<text x="270.0" y="231.6" font-size="12" text-anchor="middle" class="sm-fig-code">C0 = 24</text>
+<rect x="30.0" y="110.0" width="80.0" height="80.0" class="ghost"/>
+<text x="70.0" y="154.8" font-size="12" text-anchor="middle" class="sm-fig-code muted">49</text>
+<rect x="110.0" y="110.0" width="80.0" height="80.0" class="ghost"/>
+<text x="150.0" y="154.8" font-size="12" text-anchor="middle" class="sm-fig-code muted">50</text>
+<rect x="190.0" y="110.0" width="80.0" height="80.0" class="ghost"/>
+<text x="230.0" y="154.8" font-size="12" text-anchor="middle" class="sm-fig-code muted">51</text>
+<rect x="270.0" y="110.0" width="80.0" height="80.0" class="ghost"/>
+<text x="310.0" y="154.8" font-size="12" text-anchor="middle" class="sm-fig-code muted">52</text>
+<rect x="30.0" y="30.0" width="80.0" height="80.0" class="box"/>
+<text x="70.0" y="78.0" font-size="12" text-anchor="middle" class="sm-fig-code">57</text>
+<rect x="110.0" y="30.0" width="80.0" height="80.0" class="box"/>
+<text x="150.0" y="78.0" font-size="12" text-anchor="middle" class="sm-fig-code">58</text>
+<rect x="190.0" y="30.0" width="80.0" height="80.0" class="box"/>
+<text x="230.0" y="78.0" font-size="12" text-anchor="middle" class="sm-fig-code">59</text>
+<rect x="270.0" y="30.0" width="80.0" height="80.0" class="box"/>
+<text x="310.0" y="78.0" font-size="12" text-anchor="middle" class="sm-fig-code">60</text>
+<path d="M30.0,110.0 H350.0" class="lr"/>
+<text x="70.0" y="105.0" font-size="11" text-anchor="middle" class="sm-fig-label red">ii=0</text>
+<text x="150.0" y="105.0" font-size="11" text-anchor="middle" class="sm-fig-label red">ii=1</text>
+<text x="230.0" y="105.0" font-size="11" text-anchor="middle" class="sm-fig-label red">ii=2</text>
+<text x="310.0" y="105.0" font-size="11" text-anchor="middle" class="sm-fig-label red">ii=3</text>
+<path d="M362.8,174.0 V71.6" class="ln" marker-end="url(#a)"/>
+<text x="369.2" y="122.8" font-size="11" text-anchor="start" class="sm-fig-label">d = 1</text>
+<text x="420.0" y="40.0" font-size="12" text-anchor="start" class="sm-fig-code">ii</text>
+<text x="460.0" y="40.0" font-size="12" text-anchor="start" class="sm-fig-code">stencil</text>
+<text x="530.0" y="40.0" font-size="12" text-anchor="start" class="sm-fig-code">C0</text>
+<text x="570.0" y="40.0" font-size="12" text-anchor="start" class="sm-fig-code">C1</text>
+<text x="420.0" y="58.0" font-size="12" text-anchor="start" class="sm-fig-code">0</text>
+<text x="460.0" y="58.0" font-size="12" text-anchor="start" class="sm-fig-code">49, 57</text>
+<text x="530.0" y="58.0" font-size="12" text-anchor="start" class="sm-fig-code">23</text>
+<text x="570.0" y="58.0" font-size="12" text-anchor="start" class="sm-fig-code">57</text>
+<text x="420.0" y="76.0" font-size="12" text-anchor="start" class="sm-fig-code">1</text>
+<text x="460.0" y="76.0" font-size="12" text-anchor="start" class="sm-fig-code">50, 58</text>
+<text x="530.0" y="76.0" font-size="12" text-anchor="start" class="sm-fig-code">23</text>
+<text x="570.0" y="76.0" font-size="12" text-anchor="start" class="sm-fig-code">58</text>
+<text x="420.0" y="94.0" font-size="12" text-anchor="start" class="sm-fig-code">2</text>
+<text x="460.0" y="94.0" font-size="12" text-anchor="start" class="sm-fig-code">51, 59</text>
+<text x="530.0" y="94.0" font-size="12" text-anchor="start" class="sm-fig-code">24</text>
+<text x="570.0" y="94.0" font-size="12" text-anchor="start" class="sm-fig-code">59</text>
+<text x="420.0" y="112.0" font-size="12" text-anchor="start" class="sm-fig-code">3</text>
+<text x="460.0" y="112.0" font-size="12" text-anchor="start" class="sm-fig-code">52, 60</text>
+<text x="530.0" y="112.0" font-size="12" text-anchor="start" class="sm-fig-code">24</text>
+<text x="570.0" y="112.0" font-size="12" text-anchor="start" class="sm-fig-code">60</text>
+<text x="420.0" y="140.0" font-size="12" text-anchor="start" class="sm-fig-label">a0 = 1 (coarse), a1 = 4 (fine)</text>
+<text x="420.0" y="180.0" font-size="12" text-anchor="start" class="sm-fig-label">flux_row_step(mode, ii):</text>
+<text x="420.0" y="200.0" font-size="12" text-anchor="start" class="sm-fig-code">consecutive</text>
+<text x="530.0" y="200.0" font-size="12" text-anchor="start" class="sm-fig-code">0</text>
+<text x="550.0" y="200.0" font-size="12" text-anchor="start" class="sm-fig-code">1</text>
+<text x="570.0" y="200.0" font-size="12" text-anchor="start" class="sm-fig-code">2</text>
+<text x="590.0" y="200.0" font-size="12" text-anchor="start" class="sm-fig-code">3</text>
+<text x="420.0" y="218.0" font-size="12" text-anchor="start" class="sm-fig-code">coarse_even</text>
+<text x="530.0" y="218.0" font-size="12" text-anchor="start" class="sm-fig-code">0</text>
+<text x="550.0" y="218.0" font-size="12" text-anchor="start" class="sm-fig-code">0</text>
+<text x="570.0" y="218.0" font-size="12" text-anchor="start" class="sm-fig-code">1</text>
+<text x="590.0" y="218.0" font-size="12" text-anchor="start" class="sm-fig-code">1</text>
+<text x="420.0" y="236.0" font-size="12" text-anchor="start" class="sm-fig-code">coarse_odd</text>
+<text x="530.0" y="236.0" font-size="12" text-anchor="start" class="sm-fig-code">0</text>
+<text x="550.0" y="236.0" font-size="12" text-anchor="start" class="sm-fig-code">1</text>
+<text x="570.0" y="236.0" font-size="12" text-anchor="start" class="sm-fig-code">1</text>
+<text x="590.0" y="236.0" font-size="12" text-anchor="start" class="sm-fig-code">2</text>
+<text x="20.0" y="296.0" font-size="11" text-anchor="start" class="sm-fig-label">solid: cells (C0 coarse at level 1, C1 fine at level 2); red: the four fine interfaces;</text>
+<text x="20.0" y="312.0" font-size="11" text-anchor="start" class="sm-fig-label">dashed: ghosts at level 2, read by the stencil but never receiving a contribution</text>
+</svg>
