@@ -252,13 +252,25 @@ namespace samurai
         // the stencil of the first one: the storage index of the first cell of each row, x fastest.
         // The interfaces advance along x, so they share these rows: the box of the interface ii
         // starts ii cells further on each row. The rows are looked up once for the whole interval.
-        template <bool enable_finer_level_flux, std::size_t... K>
+        // The storage index of a cell is this offset plus its x: the offset of the interval of the mesh that holds the
+        // cells `row_interval` of the row `index` (index[0] is ignored).
+        static auto storage_offset(const input_field_t& field,
+                                   std::size_t level,
+                                   const interval_t& row_interval,
+                                   const std::array<interval_value_t, dim>& index)
+        {
+            return [&]<std::size_t... K>(std::index_sequence<K...>)
+            {
+                return field.get_interval(level, row_interval, index[K + 1]...).index;
+            }(std::make_index_sequence<dim - 1>{});
+        }
+
+        template <bool enable_finer_level_flux>
         static void find_coarse_box_rows(const FluxParameters<enable_finer_level_flux>& flux_params,
                                          const StencilCells<cfg>& cells,
                                          const input_field_t& field,
                                          std::size_t n_interfaces,
-                                         std::vector<std::size_t>& rows,
-                                         std::index_sequence<K...>)
+                                         std::vector<std::size_t>& rows)
         {
             std::array<interval_value_t, dim> lo;
             std::array<std::size_t, dim> n;
@@ -280,8 +292,7 @@ namespace samurai
                     index[k] += static_cast<interval_value_t>(rest % n[k]);
                     rest /= n[k];
                 }
-                const auto& mesh_interval = field.get_interval(flux_params.level, row_interval, index[K + 1]...);
-                rows[i_row]               = static_cast<std::size_t>(mesh_interval.index + lo[0]);
+                rows[i_row] = static_cast<std::size_t>(storage_offset(field, flux_params.level, row_interval, index) + lo[0]);
             }
         }
 
@@ -492,12 +503,7 @@ namespace samurai
             {
                 if (flux_params.delta_l > 0)
                 {
-                    find_coarse_box_rows(flux_params,
-                                         comput_stencil_it.cells(),
-                                         field,
-                                         comput_stencil_it.interval().size(),
-                                         box_rows,
-                                         std::make_index_sequence<dim - 1>{});
+                    find_coarse_box_rows(flux_params, comput_stencil_it.cells(), field, comput_stencil_it.interval().size(), box_rows);
                 }
             }
 
