@@ -66,6 +66,10 @@ set(SAMURAI_TESTS
     test_lbm.cpp
     test_lbm_corner_bc.cpp
     test_level_cell_list.cpp
+    # Out of alphabetical order: compiled next to test_flux_based_nonlin.cpp and test_fv_operators.cpp, these two files
+    # took a parallel gcc build (4 jobs) beyond the 16 GB of a CI runner.
+    test_flux_based_nonlin_prediction.cpp
+    test_flux_based_nonlin_prediction_3d.cpp
     test_list_of_intervals.cpp
     test_load_balancing_weight.cpp
     test_mesh_config.cpp

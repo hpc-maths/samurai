@@ -9,12 +9,14 @@
 // scheme must still compile and run without that option, and throw when it is
 // enabled.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -122,22 +124,6 @@ namespace samurai
             return test::global_sum(sum);
         }
 
-        // Restores args::finer_level_flux when a test ends.
-        struct FinerLevelFluxGuard
-        {
-            int saved = args::finer_level_flux;
-
-            FinerLevelFluxGuard() = default;
-
-            FinerLevelFluxGuard(const FinerLevelFluxGuard&)            = delete;
-            FinerLevelFluxGuard& operator=(const FinerLevelFluxGuard&) = delete;
-
-            ~FinerLevelFluxGuard()
-            {
-                args::finer_level_flux = saved;
-            }
-        };
-
         constexpr double tol = 1e-12;
     }
 
@@ -153,7 +139,7 @@ namespace samurai
     TYPED_TEST(flux_based_nonlin_odd_stencil, matches_linear_upwind)
     {
         static constexpr std::size_t dim = TypeParam::value;
-        FinerLevelFluxGuard guard;
+        test::FinerLevelFluxGuard guard;
         args::finer_level_flux = 0;
 
         auto mesh = periodic_mesh<dim>();
@@ -191,7 +177,7 @@ namespace samurai
     TYPED_TEST(flux_based_nonlin_odd_stencil, finer_level_flux_throws)
     {
         static constexpr std::size_t dim = TypeParam::value;
-        FinerLevelFluxGuard guard;
+        test::FinerLevelFluxGuard guard;
         args::finer_level_flux = 0;
 
         auto mesh = periodic_mesh<dim>();
@@ -219,7 +205,7 @@ namespace samurai
     TYPED_TEST(flux_based_nonlin_odd_stencil, even_stencil_with_finer_level_flux)
     {
         static constexpr std::size_t dim = TypeParam::value;
-        FinerLevelFluxGuard guard;
+        test::FinerLevelFluxGuard guard;
         args::finer_level_flux = 1;
 
         auto mesh = periodic_mesh<dim>();
@@ -386,7 +372,7 @@ namespace samurai
     template <std::size_t stencil_size, std::size_t dim>
     void check_each_fine_face_once()
     {
-        FinerLevelFluxGuard guard;
+        test::FinerLevelFluxGuard guard;
         args::finer_level_flux = 0;
 
         auto mesh = three_level_mesh<dim>();
@@ -508,7 +494,7 @@ namespace samurai
     template <std::size_t stencil_size, std::size_t dim>
     void check_linear_field_divergence()
     {
-        FinerLevelFluxGuard guard;
+        test::FinerLevelFluxGuard guard;
         args::finer_level_flux = 0;
 
         auto mesh = three_level_mesh<dim>();
