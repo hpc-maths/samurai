@@ -57,6 +57,8 @@ set(SAMURAI_TESTS
     test_field.cpp
     test_find.cpp
     test_flux_based_nonlin.cpp
+    test_flux_based_nonlin_prediction.cpp
+    test_flux_based_nonlin_prediction_3d.cpp
     test_for_each.cpp
     test_fv_operators.cpp
     test_ghost_update.cpp
