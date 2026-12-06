@@ -230,24 +230,48 @@ namespace samurai
             }
         }
 
-        // Copy the coarse cells [lo, lo + n) of component `comp` into `box`, x fastest.
-        template <std::size_t... K>
-        static void read_coarse_box(const input_field_t& field,
-                                    [[maybe_unused]] std::size_t comp,
-                                    std::size_t level,
-                                    const std::array<interval_value_t, dim>& lo,
-                                    const std::array<std::size_t, dim>& n,
-                                    std::vector<field_value_type>& box,
-                                    std::index_sequence<K...>)
+        // The coarse box read by the prediction of an interface: along.n_cols cells in the flux
+        // direction, across.n_cols in the others, from the corner `lo`.
+        template <bool enable_finer_level_flux>
+        static void coarse_box(const FluxParameters<enable_finer_level_flux>& flux_params,
+                               const StencilCells<cfg>& cells,
+                               std::array<interval_value_t, dim>& lo,
+                               std::array<std::size_t, dim>& n)
         {
+            const std::size_t d = flux_params.flux_direction;
+            const auto& right   = cells[stencil_size / 2].indices; // cell 0 of the matrices
+            assert(cells[stencil_size / 2 - 1].indices[d] + 1 == right[d]);
+            for (std::size_t k = 0; k < dim; ++k)
+            {
+                lo[k] = right[k] + (k == d ? flux_params.along.lo : flux_params.across.lo);
+                n[k]  = k == d ? flux_params.along.n_cols : flux_params.across.n_cols;
+            }
+        }
+
+        // The rows of the coarse boxes of the `n_interfaces` interfaces of an interval, `cells` being
+        // the stencil of the first one: the storage index of the first cell of each row, x fastest.
+        // The interfaces advance along x, so they share these rows: the box of the interface ii
+        // starts ii cells further on each row. The rows are looked up once for the whole interval.
+        template <bool enable_finer_level_flux, std::size_t... K>
+        static void find_coarse_box_rows(const FluxParameters<enable_finer_level_flux>& flux_params,
+                                         const StencilCells<cfg>& cells,
+                                         const input_field_t& field,
+                                         std::size_t n_interfaces,
+                                         std::vector<std::size_t>& rows,
+                                         std::index_sequence<K...>)
+        {
+            std::array<interval_value_t, dim> lo;
+            std::array<std::size_t, dim> n;
+            coarse_box(flux_params, cells, lo, n);
+
             std::size_t n_rows = 1;
             for (std::size_t k = 1; k < dim; ++k)
             {
                 n_rows *= n[k];
             }
-            box.resize(n_rows * n[0]);
+            rows.resize(n_rows);
 
-            const interval_t row_interval{lo[0], lo[0] + static_cast<interval_value_t>(n[0])};
+            const interval_t row_interval{lo[0], lo[0] + static_cast<interval_value_t>(n[0] + n_interfaces - 1)};
             for (std::size_t i_row = 0; i_row < n_rows; ++i_row)
             {
                 std::array<interval_value_t, dim> index = lo;
@@ -256,25 +280,39 @@ namespace samurai
                     index[k] += static_cast<interval_value_t>(rest % n[k]);
                     rest /= n[k];
                 }
-                auto copy_row = [&](const auto& values)
+                const auto& mesh_interval = field.get_interval(flux_params.level, row_interval, index[K + 1]...);
+                rows[i_row]               = static_cast<std::size_t>(mesh_interval.index + lo[0]);
+            }
+        }
+
+        // Copy the cells of component `comp` of the coarse box of the interface `shift` of the
+        // interval into `box`, x fastest. `rows` and `n_x`: see find_coarse_box_rows() and coarse_box().
+        static void read_coarse_box(const input_field_t& field,
+                                    [[maybe_unused]] std::size_t comp,
+                                    const std::vector<std::size_t>& rows,
+                                    std::size_t shift,
+                                    std::size_t n_x,
+                                    std::vector<field_value_type>& box)
+        {
+            box.resize(rows.size() * n_x);
+            for (std::size_t i_row = 0; i_row < rows.size(); ++i_row)
+            {
+                const std::size_t first = rows[i_row] + shift;
+                for (std::size_t i = 0; i < n_x; ++i)
                 {
-                    for (std::size_t i = 0; i < n[0]; ++i)
+                    if constexpr (input_field_t::is_scalar)
                     {
-                        box[i_row * n[0] + i] = values(i);
+                        box[i_row * n_x + i] = field[CellRef{first + i}];
                     }
-                };
-                if constexpr (input_field_t::is_scalar)
-                {
-                    copy_row(field(level, row_interval, index[K + 1]...));
-                }
-                else
-                {
-                    copy_row(field(comp, level, row_interval, index[K + 1]...));
+                    else
+                    {
+                        box[i_row * n_x + i] = field[CellRef{first + i}][comp];
+                    }
                 }
             }
         }
 
-        // Stencil values of all the fine fluxes of an interface, for delta_l > 0.
+        // Stencil values of all the fine fluxes of the interface `shift` of an interval, for delta_l > 0.
         // The prediction is a tensor product of 1D predictions: read the coarse box once, apply
         // `along` in the flux direction, then `across` in each other direction. The fine flux
         // c1 + n_children * c2 uses the children c1 and c2 in the other directions, lowest first.
@@ -282,6 +320,8 @@ namespace samurai
         void predict_stencil_values(const FluxParameters<enable_finer_level_flux>& flux_params,
                                     const StencilCells<cfg>& cells,
                                     const input_field_t& field,
+                                    const std::vector<std::size_t>& box_rows,
+                                    std::size_t shift,
                                     std::vector<StencilValues<cfg>>& stencil_values_list) const
         {
             using fine_values_t = std::array<field_value_type, stencil_size>; // the fine values along the flux direction
@@ -289,19 +329,15 @@ namespace samurai
             const std::size_t d = flux_params.flux_direction;
             const auto& along   = flux_params.along;
             const auto& across  = flux_params.across;
-            const auto& right   = cells[stencil_size / 2].indices; // cell 0 of the matrices
-            assert(cells[stencil_size / 2 - 1].indices[d] + 1 == right[d]);
 
-            // The coarse box: along.n_cols cells in the flux direction, across.n_cols in the others.
             std::array<interval_value_t, dim> lo;
             std::array<std::size_t, dim> n;
+            coarse_box(flux_params, cells, lo, n);
             std::array<std::size_t, dim> stride{}; // x fastest
             std::array<std::size_t, dim> other_dirs{};
             std::size_t n_coarse_across = 1; // coarse positions across the flux direction
             for (std::size_t k = 0, o = 0; k < dim; ++k)
             {
-                lo[k]     = right[k] + (k == d ? along.lo : across.lo);
-                n[k]      = k == d ? along.n_cols : across.n_cols;
                 stride[k] = k == 0 ? 1 : stride[k - 1] * n[k - 1];
                 if (k != d)
                 {
@@ -321,7 +357,7 @@ namespace samurai
 
             for (std::size_t comp = 0; comp < n_comp; ++comp)
             {
-                read_coarse_box(field, comp, flux_params.level, lo, n, buf.box, std::make_index_sequence<dim - 1>{});
+                read_coarse_box(field, comp, box_rows, shift, n[0], buf.box);
 
                 // Along the flux direction: one fine_values_t per coarse position across, lowest direction fastest.
                 buf.in.resize(n_coarse_across);
@@ -398,6 +434,8 @@ namespace samurai
         void compute_stencil_values(const FluxParameters<enable_finer_level_flux>& flux_params,
                                     const StencilCells<cfg>& cells,
                                     const input_field_t& field,
+                                    [[maybe_unused]] const std::vector<std::size_t>& box_rows,
+                                    [[maybe_unused]] std::size_t shift,
                                     std::vector<StencilValues<cfg>>& stencil_values_list) const
         {
             if constexpr (!enable_finer_level_flux)
@@ -428,7 +466,7 @@ namespace samurai
                     //            |___|___|___|___|___|___|___|___|
                     //    |_______|_______|_______|_______|_______|_______|
                     //                       left | right
-                    predict_stencil_values(flux_params, cells, field, stencil_values_list);
+                    predict_stencil_values(flux_params, cells, field, box_rows, shift, stencil_values_list);
                 }
             }
         }
@@ -449,9 +487,23 @@ namespace samurai
 
             data.cell_length = flux_params.cell_length;
 
+            thread_local std::vector<std::size_t> box_rows; // see find_coarse_box_rows()
+            if constexpr (enable_finer_level_flux && !copies_coarse_values)
+            {
+                if (flux_params.delta_l > 0)
+                {
+                    find_coarse_box_rows(flux_params,
+                                         comput_stencil_it.cells(),
+                                         field,
+                                         comput_stencil_it.interval().size(),
+                                         box_rows,
+                                         std::make_index_sequence<dim - 1>{});
+                }
+            }
+
             for (std::size_t ii = 0; ii < comput_stencil_it.interval().size(); ++ii)
             {
-                compute_stencil_values<enable_finer_level_flux>(flux_params, comput_stencil_it.cells(), field, stencil_values_list);
+                compute_stencil_values<enable_finer_level_flux>(flux_params, comput_stencil_it.cells(), field, box_rows, ii, stencil_values_list);
 
                 // The fine fluxes of an interface all go to the same two cells: sum them first.
                 flux_function(flux_sum, data, stencil_values_list[0]);
