@@ -305,6 +305,7 @@ It has no Jacobian, so it cannot be solved implicitly.
 
 A kernel may also have `prepare(d, input, n_cells, buffer)`, which the scheme calls once per direction to fill `buffer` with what the kernel reads in place of the input, for each of the `n_cells` stored cells: the primitive variables of the conserved ones, for instance.
 Where the tables do not apply, each cell of the stencil is prepared on its own just before the call.
+`prepare` must be callable in every direction or in none: a kernel whose `prepare` is callable in some directions only is rejected at compile time.
 
 ### Specialise the kernel for each direction
 

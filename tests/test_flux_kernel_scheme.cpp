@@ -439,6 +439,42 @@ namespace samurai
         };
     }
 
+    // A kernel has a prepare() in every direction or in none: one callable in some directions only is not a flux kernel,
+    // rather than a kernel whose prepare() is silently ignored
+    namespace
+    {
+        struct PreparedInOneDirection : CompileTimeOnly
+        {
+            void prepare(flux_direction<1>, const double*, std::size_t, double*) const
+            {
+            }
+        };
+
+        struct PreparedInEachDirection : CompileTimeOnly
+        {
+            template <std::size_t d>
+            void prepare(flux_direction<d>, const double*, std::size_t, double*) const
+            {
+            }
+        };
+    }
+
+    TEST(flux_kernel_scheme, prepare_in_every_direction_or_none)
+    {
+        static_assert(!preparing_flux_kernel<CompileTimeOnly, double, 2>);
+        static_assert(preparing_flux_kernel<PreparedKernel<2, 1>, double, 2>);
+        static_assert(preparing_flux_kernel<PreparedInEachDirection, double, 2>);
+        static_assert(!preparing_flux_kernel<PreparedInOneDirection, double, 2>);
+
+        static_assert(flux_kernel<PreparedKernel<2, 1>, double, 2, 2>);
+        static_assert(flux_kernel<PreparedInEachDirection, double, 2, 2>);
+        static_assert(!flux_kernel<PreparedInOneDirection, double, 2, 2>);
+
+        // the scaled kernel prepares in the same directions as the kernel it holds
+        static_assert(preparing_flux_kernel<ScaledFluxKernel<PreparedInEachDirection, 1>, double, 2>);
+        static_assert(!preparing_flux_kernel<ScaledFluxKernel<CompileTimeOnly, 1>, double, 2>);
+    }
+
     TEST(flux_kernel_scheme, kernel_of_a_direction_known_at_compile_time)
     {
         auto generic = [](auto d, const std::array<const double*, 2>& values, double, double* flux)

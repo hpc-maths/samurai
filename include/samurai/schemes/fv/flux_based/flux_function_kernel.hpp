@@ -157,11 +157,11 @@ namespace samurai
                 pointers[s] = raw[s].data();
             }
             std::array<T, traits::out_n_comp> result;
-            detail::call_flux_kernel<traits::stencil, traits::n_comp>(*m_kernel,
-                                                                                    flux_direction<d>{},
-                                                                                    pointers,
-                                                                                    data.cell_length,
-                                                                                    result.data());
+            detail::call_flux_kernel<traits::dim, traits::stencil, traits::n_comp>(*m_kernel,
+                                                                                   flux_direction<d>{},
+                                                                                   pointers,
+                                                                                   data.cell_length,
+                                                                                   result.data());
             for (std::size_t c = 0; c < traits::out_n_comp; ++c)
             {
                 if constexpr (cfg::output_field_t::is_scalar)

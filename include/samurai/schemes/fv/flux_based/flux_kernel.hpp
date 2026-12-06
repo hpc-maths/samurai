@@ -52,6 +52,9 @@
 // FluxKernelScheme), each stencil cell is prepared on its own just before the call, after the prediction of the values at
 // finer levels if there is one: the prepared values are then those of the predicted values.
 //
+// A kernel has prepare() in every direction or in none: a kernel whose prepare() is callable in some directions only is
+// not a flux kernel, so that it is rejected at compile time instead of silently left unprepared.
+//
 // The kernel is called from the table loop, which is a template on its type: the body is inlined.
 namespace samurai
 {
@@ -68,6 +71,22 @@ namespace samurai
         {
             return (std::is_invocable_v<const Kernel&, flux_direction<d>, const std::array<const T*, S>&, double, T*> && ...);
         }
+
+        // Whether the kernel has a prepare() for the direction d.
+        template <class Kernel, class T, std::size_t d>
+        concept prepares_in_direction = requires(const Kernel& kernel, const T* input, std::size_t n_cells, T* buffer) {
+            kernel.prepare(flux_direction<d>{}, input, n_cells, buffer);
+        };
+
+        // The number of directions d < dim where the kernel has a prepare().
+        template <class Kernel, class T, std::size_t... d>
+        constexpr std::size_t count_prepared_directions(std::index_sequence<d...>)
+        {
+            return (std::size_t{prepares_in_direction<Kernel, T, d>} + ... + 0);
+        }
+
+        template <class Kernel, class T, std::size_t dim>
+        inline constexpr std::size_t prepared_directions = count_prepared_directions<Kernel, T>(std::make_index_sequence<dim>{});
 
         /**
          * Calls `f(flux_direction<d>{})` for the direction d < dim, known at run time.
@@ -92,15 +111,18 @@ namespace samurai
     }
 
     /**
-     * A flux kernel of a scheme of dimension dim (see the interface description above): callable in each direction.
+     * A flux kernel of a scheme of dimension dim whose prepare(), if it has one, is callable in every direction.
+     */
+    template <class Kernel, class T, std::size_t dim>
+    concept preparing_flux_kernel = detail::prepared_directions<Kernel, T, dim> == dim;
+
+    /**
+     * A flux kernel of a scheme of dimension dim (see the interface description above): callable in each direction, and
+     * with a prepare() in every direction or in none.
      */
     template <class Kernel, class T, std::size_t S, std::size_t dim>
-    concept flux_kernel = detail::is_flux_kernel<Kernel, T, S>(std::make_index_sequence<dim>{});
-
-    template <class Kernel, class T>
-    concept preparing_flux_kernel = requires(const Kernel& kernel, const T* input, std::size_t n_cells, T* buffer) {
-        kernel.prepare(flux_direction<0>{}, input, n_cells, buffer);
-    };
+    concept flux_kernel = detail::is_flux_kernel<Kernel, T, S>(std::make_index_sequence<dim>{})
+                       && (detail::prepared_directions<Kernel, T, dim> == 0 || preparing_flux_kernel<Kernel, T, dim>);
 
     namespace detail
     {
@@ -212,7 +234,7 @@ namespace samurai
                                          // Uninitialised: prepare() writes every value.
                                          std::unique_ptr<T[]> buffer;
                                          const T* prepared = input;
-                                         if constexpr (preparing_flux_kernel<Kernel, T>)
+                                         if constexpr (preparing_flux_kernel<Kernel, T, dim>)
                                          {
                                              buffer = std::make_unique_for_overwrite<T[]>(n_cells * n_comp);
                                              kernel.prepare(direction, input, n_cells, buffer.get());
@@ -224,10 +246,10 @@ namespace samurai
 
         // Calls a kernel on the raw values of the stencil cells: a kernel that prepares its values gets each one prepared
         // first. For the paths that do not run the table loop.
-        template <std::size_t S, std::size_t n_comp, class T, class Kernel, std::size_t d>
+        template <std::size_t dim, std::size_t S, std::size_t n_comp, class T, class Kernel, std::size_t d>
         void call_flux_kernel(const Kernel& kernel, flux_direction<d> direction, const std::array<const T*, S>& raw, double h, T* flux)
         {
-            if constexpr (preparing_flux_kernel<Kernel, T>)
+            if constexpr (preparing_flux_kernel<Kernel, T, dim>)
             {
                 std::array<std::array<T, n_comp>, S> prepared;
                 std::array<const T*, S> values;

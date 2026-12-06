@@ -46,9 +46,9 @@ namespace samurai
             }
         }
 
-        template <class Direction, class T>
-            requires preparing_flux_kernel<Kernel, T>
-        void prepare(Direction direction, const T* input, std::size_t n_cells, T* buffer) const
+        template <std::size_t d, class T>
+            requires detail::prepares_in_direction<Kernel, T, d>
+        void prepare(flux_direction<d> direction, const T* input, std::size_t n_cells, T* buffer) const
         {
             m_kernel.prepare(direction, input, n_cells, buffer);
         }
@@ -140,7 +140,7 @@ namespace samurai
             return {point_function(
                 [kernel](const std::array<const T*, S>& raw, double h, T* flux)
                 {
-                    detail::call_flux_kernel<S, n_comp>(kernel, flux_direction<d>{}, raw, h, flux);
+                    detail::call_flux_kernel<dim, S, n_comp>(kernel, flux_direction<d>{}, raw, h, flux);
                 })...};
         }
 
@@ -246,7 +246,7 @@ namespace samurai
     auto operator+(const FluxKernelScheme<cfg, bdry_cfg, Kernel1>& scheme1, const FluxKernelScheme<cfg, bdry_cfg, Kernel2>& scheme2)
     {
         using value_type = typename cfg::input_field_t::value_type;
-        static_assert(!preparing_flux_kernel<Kernel1, value_type> && !preparing_flux_kernel<Kernel2, value_type>,
+        static_assert(!preparing_flux_kernel<Kernel1, value_type, cfg::dim> && !preparing_flux_kernel<Kernel2, value_type, cfg::dim>,
                       "Flux kernels that prepare their values cannot be added: they would need one buffer each.");
         using sum = SumFluxKernel<Kernel1, Kernel2, cfg::output_field_t::n_comp>;
 
