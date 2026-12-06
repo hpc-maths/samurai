@@ -255,6 +255,7 @@ A conservative `SchemeType::NonLinear` flux is applied face by face through a `s
 Flux tables remove the traversal, and flux kernels remove the `std::function`.
 Both are decided for each direction: a direction where the tables do not apply (fluxes at finer levels, a periodic direction, a parameter field, a non-conservative flux function) keeps the evaluation above and gives the same result, while the other directions use them.
 `scheme.flux_tables_report(d)` tells, after an application, whether the direction `d` was requested, applicable and used, and the reason of a fallback; `scheme.warn_on_flux_tables_fallback()` prints that reason once on the standard error.
+The {doc}`flux-based scheme internals <../reference/flux_based_schemes>` list every reason and describe both paths.
 
 ### Flux tables
 
@@ -348,6 +349,7 @@ A `SchemeType::NonLinear` scheme also needs its Jacobian function, or the option
 ## Related
 
 - The {doc}`finite volume schemes reference <../reference/finite_volume_schemes>`, for the finite volume principle, the full description of `FluxConfig`, `FluxDefinition`, `SchemeType` and the flux function types, and the list of built-in schemes.
+- The {doc}`flux-based scheme internals <../reference/flux_based_schemes>`, for how a scheme evaluates its fluxes, the flux tables and the contract of a flux kernel.
 - The {doc}`local schemes reference <../reference/local_schemes>`, for schemes computed cell by cell rather than through fluxes.
 - {doc}`bc`, for the boundary conditions that fill the ghosts a scheme reads.
 - {doc}`petsc`, to solve an implicit scheme.

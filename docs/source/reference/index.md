@@ -22,6 +22,7 @@ entry_tables
 
 - {doc}`bc`: the Dirichlet, Neumann and user-defined conditions, and the extrapolation that fills the other ghosts outside the domain.
 - {doc}`finite_volume_schemes`: the finite volume module, its discrete operators and the flux functions you can define.
+- {doc}`flux_based_schemes`: how the headers of the flux-based schemes fit together, from the flux definition to the flux tables and the flux kernels, and what one evaluation does.
 - {doc}`local_schemes`: schemes evaluated cell by cell, with no flux between cells.
 
 ```{toctree}
@@ -30,6 +31,7 @@ entry_tables
 
 bc
 finite_volume_schemes
+flux_based_schemes
 local_schemes
 ```
 

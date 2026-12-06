@@ -220,6 +220,8 @@ namespace samurai
 
     /**
      * Stores one @ref NormalFluxDefinition for each positive Cartesian direction.
+     * Each direction d starts with the direction vector e_d and the line stencil of stencil_size cells along d whose first
+     * offset is -stencil_size / 2 + 1 (in integer arithmetic): {0, 1} for 2 cells, {-1, 0, 1, 2} for 4.
      */
     template <class cfg>
     class FluxDefinition

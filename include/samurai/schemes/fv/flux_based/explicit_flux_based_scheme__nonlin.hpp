@@ -86,7 +86,7 @@ namespace samurai
         }
 
         // What the flux tables do in the direction d: the scheme must ask for them, and nothing in the mesh, the scheme or the
-        // flux definition of this direction may prevent them (see FluxBasedScheme::use_flux_tables()).
+        // flux definition of this direction may prevent them (see NonLinearFluxSettings::use_flux_tables()).
         FluxTablesReport flux_tables_report(std::size_t d, const input_field_t& input_field) const
         {
             auto blocker = detail::flux_tables_fallback<cfg>(input_field.mesh(), scheme().finer_level_flux(), d);

@@ -46,7 +46,7 @@ namespace samurai
         parameter_field,       // the scheme has a parameter field
         finer_level_flux,      // the scheme or the command line asks for fluxes at finer levels
         periodic_direction,    // the mesh is periodic in this direction
-        stencil_too_large,     // the stencil is larger than the ghost width of the mesh
+        stencil_too_large,     // the stencil radius of the scheme exceeds the max stencil radius of the mesh
         non_conservative_flux, // the flux of this direction is given by a non-conservative function
         no_flux_function       // the direction has no flux function
     };
@@ -122,6 +122,10 @@ namespace samurai
             return m_flux_tables;
         }
 
+        /**
+         * The level at which the fluxes are computed: 0 at the level of the interface, k > 0 at k levels finer (at most the
+         * max level of the mesh), -1 at the max level. Starts from the option --finer-level-flux.
+         */
         int finer_level_flux() const
         {
             return m_finer_level_flux;

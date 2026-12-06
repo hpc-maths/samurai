@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 414" aria-label="The two paths of the explicit application of a direction of a non-linear conservative scheme: from the flux tables, or from the legacy traversal of the interfaces">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.dash{fill:none;stroke:var(--sm-ink-3);stroke-width:1;stroke-dasharray:4 3}
+.muted{fill:var(--sm-ink-2)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+</defs>
+<rect x="150" y="20" width="380" height="46" rx="4" class="box"/>
+<text x="340.0" y="39.0" font-size="11" text-anchor="middle" class="sm-fig-code">Explicit&lt;...&gt;::apply(d, output, input)</text>
+<text x="340.0" y="55.0" font-size="12" text-anchor="middle" class="sm-fig-label">boundary conditions of d, then the report of d</text>
+<path d="M250,66 L169,104" class="ln" marker-end="url(#a)"/>
+<path d="M430,66 L511,104" class="ln" marker-end="url(#a)"/>
+<text x="150" y="92" font-size="12" text-anchor="end" class="sm-fig-label muted">report.used</text>
+<text x="530" y="92" font-size="12" text-anchor="start" class="sm-fig-label muted">otherwise</text>
+<rect x="14" y="106" width="310" height="46" rx="4" class="cache"/>
+<text x="169.0" y="125.0" font-size="11" text-anchor="middle" class="sm-fig-code">apply_flux_tables&lt;cfg&gt;(kernel, ...)</text>
+<text x="169.0" y="141.0" font-size="12" text-anchor="middle" class="sm-fig-label">its kernel, or a FunctionFluxKernel</text>
+<path d="M169,152 V166" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="168" width="310" height="46" rx="4" class="cache"/>
+<text x="169.0" y="187.0" font-size="11" text-anchor="middle" class="sm-fig-code">with_flux_rows(mesh, key, f)</text>
+<text x="169.0" y="203.0" font-size="12" text-anchor="middle" class="sm-fig-label">the table kept by the mesh, or recorded now</text>
+<path d="M169,214 V228" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="230" width="310" height="46" rx="4" class="cache"/>
+<text x="169.0" y="249.0" font-size="11" text-anchor="middle" class="sm-fig-code">dispatch_flux_rows(...)</text>
+<text x="169.0" y="265.0" font-size="12" text-anchor="middle" class="sm-fig-label">an erased kernel runs the loop itself</text>
+<path d="M169,276 V290" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="292" width="310" height="46" rx="4" class="cache"/>
+<text x="169.0" y="311.0" font-size="11" text-anchor="middle" class="sm-fig-code">run_flux_rows: with_flux_direction</text>
+<text x="169.0" y="327.0" font-size="12" text-anchor="middle" class="sm-fig-label">d known at compile time; prepare() once</text>
+<path d="M169,338 V352" class="ln" marker-end="url(#a)"/>
+<rect x="14" y="354" width="310" height="46" rx="4" class="cache"/>
+<text x="169.0" y="373.0" font-size="11" text-anchor="middle" class="sm-fig-code">apply_flux_rows(...)</text>
+<text x="169.0" y="389.0" font-size="12" text-anchor="middle" class="sm-fig-label">one kernel call per interface, one thread</text>
+<rect x="356" y="106" width="310" height="46" rx="4" class="stream"/>
+<text x="511.0" y="125.0" font-size="11" text-anchor="middle" class="sm-fig-code">apply_legacy(d, out, in, flux_function)</text>
+<text x="511.0" y="141.0" font-size="12" text-anchor="middle" class="sm-fig-label">std::function, or KernelFluxFunction&lt;d&gt;</text>
+<path d="M511,152 V166" class="ln" marker-end="url(#a)"/>
+<rect x="356" y="168" width="310" height="46" rx="4" class="stream"/>
+<text x="511.0" y="187.0" font-size="11" text-anchor="middle" class="sm-fig-code">_apply&lt;finer_level_flux&gt;(...)</text>
+<text x="511.0" y="203.0" font-size="12" text-anchor="middle" class="sm-fig-label">interior interfaces, then the boundary</text>
+<path d="M511,214 V228" class="ln" marker-end="url(#a)"/>
+<rect x="356" y="230" width="310" height="46" rx="4" class="stream"/>
+<text x="511.0" y="249.0" font-size="11" text-anchor="middle" class="sm-fig-code">for_each_interior_interface_with</text>
+<text x="511.0" y="265.0" font-size="12" text-anchor="middle" class="sm-fig-label">same level, then the level jumps</text>
+<path d="M511,276 V290" class="ln" marker-end="url(#a)"/>
+<rect x="356" y="292" width="310" height="46" rx="4" class="stream"/>
+<text x="511.0" y="311.0" font-size="11" text-anchor="middle" class="sm-fig-code">interface iterators, Run::Parallel</text>
+<text x="511.0" y="327.0" font-size="12" text-anchor="middle" class="sm-fig-label">set expressions, OpenMP tasks</text>
+<path d="M511,338 V352" class="ln" marker-end="url(#a)"/>
+<rect x="356" y="354" width="310" height="46" rx="4" class="stream"/>
+<text x="511.0" y="373.0" font-size="11" text-anchor="middle" class="sm-fig-code">process_interior_interfaces(...)</text>
+<text x="511.0" y="389.0" font-size="12" text-anchor="middle" class="sm-fig-label">flux function per interface, atomic add</text>
+</svg>

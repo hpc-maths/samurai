@@ -16,8 +16,8 @@
 namespace samurai
 {
     /**
-     * A flux kernel as a conservative flux function of a FluxDefinition, for the direction d: for the paths that
-     * do not run the table loop. The direction is turned into a flux_direction here, once, and not at each call.
+     * A flux kernel as a conservative flux function of a FluxDefinition, for the direction d, called through a std::function:
+     * see to_flux_based_scheme(). The direction is turned into a flux_direction here, once, and not at each call.
      */
     template <class cfg, class Kernel>
     typename NormalFluxDefinition<cfg>::cons_flux_func make_cons_flux_function(const Kernel& kernel, std::size_t d)
@@ -49,8 +49,8 @@ namespace samurai
      * FluxDefinition it is given, whose functions are not used.
      *
      * The tables are decided per direction: a direction where they do not apply (fluxes at finer levels, periodicity in this
-     * direction, parameter field, fields in another container than xtensor's, a stencil larger than the ghost width of the
-     * mesh) runs the kernel on the legacy traversal of the interfaces, called directly and not through a std::function,
+     * direction, parameter field, fields in another container than xtensor's, a stencil radius larger than the max stencil
+     * radius of the mesh) runs the kernel on the legacy traversal of the interfaces, called directly and not through a std::function,
      * while the other directions use the tables. flux_tables_report(d) says what the last application did and why
      * (see NonLinearFluxSettings), and warn_on_flux_tables_fallback() prints it once.
      */

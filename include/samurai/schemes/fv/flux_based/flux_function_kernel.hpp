@@ -190,8 +190,8 @@ namespace samurai
     {
         /**
          * Why the flux tables cannot evaluate the direction d of a scheme of configuration cfg on this mesh, none if they
-         * can: no fluxes at finer levels, no periodicity in this direction, no parameter field, and a stencil within the ghost
-         * width of the mesh (the check of the explicit application, which the tables bypass). The other directions are
+         * can: no fluxes at finer levels, no periodicity in this direction, no parameter field, and a stencil radius within the
+         * max stencil radius of the mesh (the check of the explicit application, which the tables bypass). The other directions are
          * not concerned by the periodicity of this one.
          * `finer_level_flux` is the setting of the scheme.
          */
