@@ -62,6 +62,9 @@ set(SAMURAI_TESTS
     test_flux_kernel_scheme.cpp
     test_flux_tables.cpp
     test_flux_tables_bc.cpp
+    test_flux_tables_finer_level.cpp
+    test_flux_tables_finer_level_3d.cpp
+    test_flux_tables_finer_level_weno5.cpp
     test_for_each.cpp
     test_fv_operators.cpp
     test_ghost_update.cpp

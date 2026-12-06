@@ -40,15 +40,17 @@ namespace samurai
      */
     enum class FluxTablesFallback
     {
-        none,                  // they are used
-        not_requested,         // the scheme does not ask for them (see use_flux_tables())
-        unsupported_fields,    // the fields are not stored by cells in xtensor containers
-        parameter_field,       // the scheme has a parameter field
-        finer_level_flux,      // the scheme or the command line asks for fluxes at finer levels
-        periodic_direction,    // the mesh is periodic in this direction
-        stencil_too_large,     // the stencil radius of the scheme exceeds the max stencil radius of the mesh
-        non_conservative_flux, // the flux of this direction is given by a non-conservative function
-        no_flux_function       // the direction has no flux function
+        none,                     // they are used
+        not_requested,            // the scheme does not ask for them (see use_flux_tables())
+        unsupported_fields,       // the fields are not stored by cells in xtensor containers
+        parameter_field,          // the scheme has a parameter field
+        finer_level_flux,         // the scheme asks for fluxes at finer levels with an odd stencil, or with copied values
+                                  // (prediction radius 0 and at most 4 cells): the tables do not compute them
+        periodic_direction,       // the mesh is periodic in this direction
+        stencil_too_large,        // the stencil radius of the scheme exceeds the max stencil radius of the mesh
+        prediction_beyond_ghosts, // the coarse cells read by the fluxes at finer levels reach beyond the ghost width
+        non_conservative_flux,    // the flux of this direction is given by a non-conservative function
+        no_flux_function          // the direction has no flux function
     };
 
     inline const char* to_string(FluxTablesFallback reason)
@@ -64,11 +66,13 @@ namespace samurai
             case FluxTablesFallback::parameter_field:
                 return "the scheme has a parameter field";
             case FluxTablesFallback::finer_level_flux:
-                return "fluxes at finer levels are enabled";
+                return "the fluxes at finer levels of this scheme are not computed by the tables (odd stencil, or copied values)";
             case FluxTablesFallback::periodic_direction:
                 return "the mesh is periodic in this direction";
             case FluxTablesFallback::stencil_too_large:
                 return "the stencil is larger than the ghost width of the mesh";
+            case FluxTablesFallback::prediction_beyond_ghosts:
+                return "the coarse cells read by the fluxes at finer levels reach beyond the ghost width of the mesh";
             case FluxTablesFallback::non_conservative_flux:
                 return "the flux of this direction is a non-conservative function";
             case FluxTablesFallback::no_flux_function:

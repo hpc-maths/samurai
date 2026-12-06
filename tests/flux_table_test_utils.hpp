@@ -278,4 +278,72 @@ namespace samurai::test
             EXPECT_EQ(scheme.flux_tables_report(d).reason, reason) << "direction " << d;
         }
     }
+
+    // The settings of the fluxes at finer levels the tests run: at max_level, one and two levels finer.
+    inline constexpr std::array<int, 3> finer_level_settings{-1, 1, 2};
+
+    // Checks that the last application of `scheme` ran with the flux tables in every direction
+    template <class Scheme>
+    void expect_tables_used(const Scheme& scheme)
+    {
+        for (std::size_t d = 0; d < Scheme::dim; ++d)
+        {
+            EXPECT_TRUE(scheme.flux_tables_report(d).used) << "direction " << d;
+            EXPECT_EQ(scheme.flux_tables_report(d).reason, FluxTablesFallback::none) << "direction " << d;
+        }
+    }
+
+    // The result with the tables against the legacy traversal, for a std::function flux and for a flux kernel, and with
+    // the tables recorded from the set expressions
+    template <std::size_t S, class Field, class Mesh>
+    void expect_tables_same_as_legacy(Mesh& mesh, int finer_level_flux, bool include_boundary)
+    {
+        using cfg  = FluxConfig<SchemeType::NonLinear, S, Field, Field>;
+        auto input = make_input<Field>(mesh, 0.31);
+
+        auto legacy = make_test_scheme<Field, S>();
+        legacy.include_boundary_fluxes(include_boundary);
+        legacy.finer_level_flux() = finer_level_flux;
+        const auto expected       = evaluate(legacy, input);
+
+#ifndef SAMURAI_WITH_MPI // a subdomain may hold the finest level only
+        // the fluxes at finer levels change the result
+        auto plain = make_test_scheme<Field, S>();
+        plain.include_boundary_fluxes(include_boundary);
+        EXPECT_GT(max_relative_difference(evaluate(plain, input), expected), 1e-10);
+#endif
+
+        auto tables = make_test_scheme<Field, S>();
+        tables.include_boundary_fluxes(include_boundary);
+        tables.finer_level_flux() = finer_level_flux;
+        tables.use_flux_tables();
+        expect_same_as_legacy(evaluate(tables, input), expected);
+        expect_tables_used(tables);
+        {
+            const WithEntryTables without(false);
+            expect_same_as_legacy(evaluate(tables, input), expected);
+        }
+
+        auto kernel = make_flux_based_scheme<cfg>(TestKernel<S, Field::n_comp>{});
+        kernel.include_boundary_fluxes(include_boundary);
+        kernel.finer_level_flux() = finer_level_flux;
+        const auto from_tables    = evaluate(kernel, input);
+        expect_tables_used(kernel);
+        kernel.use_flux_tables(false);
+        expect_same_up_to_round_off(from_tables, evaluate(kernel, input));
+        expect_same_up_to_round_off(from_tables, expected);
+    }
+
+    template <std::size_t S, class Mesh>
+    void expect_tables_same_as_legacy_for_every_setting(Mesh& mesh)
+    {
+        using Mesh_t = std::decay_t<Mesh>;
+        for (const int finer_level_flux : finer_level_settings)
+        {
+            SCOPED_TRACE(testing::Message() << "finer_level_flux " << finer_level_flux);
+            expect_tables_same_as_legacy<S, VectorField<Mesh_t, double, 2>>(mesh, finer_level_flux, true);
+            expect_tables_same_as_legacy<S, VectorField<Mesh_t, double, 2>>(mesh, finer_level_flux, false);
+            expect_tables_same_as_legacy<S, VectorField<Mesh_t, double, 1>>(mesh, finer_level_flux, true);
+        }
+    }
 }
