@@ -2,9 +2,9 @@
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The flux tables (schemes/fv/flux_based/flux_rows.hpp): a conservative non-linear flux-based scheme that
-// asks for them gives, bit for bit, the result of the evaluation from the interface iterators, on meshes with
-// level jumps in both orientations and both directions, domain boundaries, a domain with a hole, a stencil
-// of 4 cells and in 3D.
+// asks for them gives the result of the evaluation from the interface iterators, bit for bit in sequential and up
+// to round-off with OpenMP (see expect_same_as_legacy), on meshes with level jumps in both orientations and both
+// directions, domain boundaries, a domain with a hole, a stencil of 4 cells and in 3D.
 
 #include <array>
 #include <cmath>

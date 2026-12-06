@@ -103,22 +103,16 @@ namespace samurai
 
             auto tables = make_test_scheme<Field, S>();
             tables.use_flux_tables();
-            const auto with_tables = run(std::move(tables));
+            const auto with_tables = run(tables);
             expect_same_as_legacy(with_tables, legacy);
 
-            auto typed             = make_flux_based_scheme<cfg>(TestKernel<S, 2>{});
-            const auto with_kernel = run(std::move(typed));
+            const auto with_kernel = run(make_flux_based_scheme<cfg>(TestKernel<S, 2>{}));
             expect_same_up_to_round_off(with_kernel, legacy);
 
             // the tables were used, not the legacy path, and the boundary fluxes change the result
-            auto check = make_test_scheme<Field, S>();
-            check.use_flux_tables();
-            check.include_boundary_fluxes(include_boundary_fluxes);
-            auto u = make_field_with_boundary_conditions<order>(mesh);
-            auto v = check(u);
             for (std::size_t d = 0; d < 2; ++d)
             {
-                EXPECT_TRUE(check.flux_tables_report(d).used) << "direction " << d;
+                EXPECT_TRUE(tables.flux_tables_report(d).used) << "direction " << d;
             }
             const auto other = [&]()
             {
