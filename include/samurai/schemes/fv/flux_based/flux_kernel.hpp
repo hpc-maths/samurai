@@ -35,7 +35,10 @@
 // - flux: the output_n_comp components of the flux. The kernel assigns all of them.
 //
 // The scheme turns the direction it evaluates into a flux_direction once, before the loop over its interfaces,
-// on every path: a kernel is always called with a direction known at compile time.
+// on every path: on the table loop (run_flux_rows) and on the legacy traversal (the explicit application of
+// FluxKernelScheme). A kernel is always called with a direction known at compile time. The one exception is the
+// table loop of the erased kernel of flux_kernel_algebra.hpp: its std::function cannot be a template, so it takes the
+// direction as a value and turns it into a flux_direction once per table, behind the indirect call.
 //
 // A kernel may also have
 //

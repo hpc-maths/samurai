@@ -118,20 +118,22 @@ namespace samurai
      * A flux kernel as the flux function of a FluxBasedScheme for the direction d, called without a std::function by the
      * legacy iteration over the interfaces (see FluxBasedScheme::for_each_interior_interface_with()). It has the signature
      * of FluxDefinition::flux_func, and gives the conservative flux on the side 0 and its opposite on the side 1, as
-     * FluxDefinition::flux_function_as_conservative() does. The kernel is called with the direction as a flux_direction, as in the
-     * table loop, and a kernel that prepares its values gets each stencil cell prepared on its own.
+     * FluxDefinition::flux_function_as_conservative() does. Its direction is a template parameter: the scheme turns the
+     * direction it evaluates into a flux_direction once, before the traversal, and each call passes it on to the kernel
+     * without a branch, as the table loop does. A kernel that prepares its values gets each stencil cell prepared on its own.
      */
-    template <class cfg, class Kernel>
+    template <class cfg, class Kernel, std::size_t d>
     class KernelFluxFunction
     {
         using traits = detail::flux_kernel_traits<cfg>;
         using T      = typename traits::value_type;
 
+        static_assert(d < traits::dim, "The direction of a flux function is one of the directions of the scheme.");
+
       public:
 
-        KernelFluxFunction(const Kernel& kernel, std::size_t d)
+        KernelFluxFunction(const Kernel& kernel, flux_direction<d>)
             : m_kernel(&kernel)
-            , m_d(d)
         {
         }
 
@@ -155,12 +157,11 @@ namespace samurai
                 pointers[s] = raw[s].data();
             }
             std::array<T, traits::out_n_comp> result;
-            detail::with_flux_direction<traits::dim>(
-                m_d,
-                [&](auto direction)
-                {
-                    detail::call_flux_kernel<traits::stencil, traits::n_comp>(*m_kernel, direction, pointers, data.cell_length, result.data());
-                });
+            detail::call_flux_kernel<traits::stencil, traits::n_comp>(*m_kernel,
+                                                                                    flux_direction<d>{},
+                                                                                    pointers,
+                                                                                    data.cell_length,
+                                                                                    result.data());
             for (std::size_t c = 0; c < traits::out_n_comp; ++c)
             {
                 if constexpr (cfg::output_field_t::is_scalar)
@@ -183,7 +184,6 @@ namespace samurai
       private:
 
         const Kernel* m_kernel;
-        std::size_t m_d;
     };
 
     namespace detail

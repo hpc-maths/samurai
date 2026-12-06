@@ -95,8 +95,11 @@ namespace samurai
     /**
      * A kernel of any type behind one type: the scheme runs the whole loop over the rows of a table through one
      * indirect call. Used to hold schemes whose kernels differ in a container, or to choose one at run time.
-     * Its operator() takes the raw values of the stencil and prepares them itself, which is slow: it is
-     * there for the paths that do not run the table loop, and for composing.
+     * The table loop takes the direction as a value, since its std::function cannot be a template: it turns it into a
+     * flux_direction once per table, before the loop, as the scheme of a typed kernel does.
+     * Its operator() takes the raw values of the stencil and prepares them itself, which is slow: it is there for the
+     * paths that do not run the table loop, and for composing. It holds one std::function per direction, each built with
+     * its flux_direction, so that it passes its direction on to the kernel without a branch.
      */
     template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T>
     class ErasedFluxKernel
@@ -104,7 +107,7 @@ namespace samurai
       public:
 
         using table_function = std::function<void(std::span<const detail::FluxRow<S>>, std::size_t, const T*, std::size_t, T*)>;
-        using point_function = std::function<void(std::size_t, const std::array<const T*, S>&, double, T*)>;
+        using point_function = std::function<void(const std::array<const T*, S>&, double, T*)>;
 
         template <class Kernel>
             requires(flux_kernel<Kernel, T, S, dim> && !std::is_same_v<std::remove_cvref_t<Kernel>, ErasedFluxKernel>)
@@ -114,21 +117,14 @@ namespace samurai
                   {
                       detail::run_flux_rows<dim, S, n_comp, output_n_comp>(kernel, rows, d, input, n_cells, output);
                   })
-            , m_point(
-                  [kernel](std::size_t d, const std::array<const T*, S>& raw, double h, T* flux)
-                  {
-                      detail::with_flux_direction<dim>(d,
-                                                       [&](auto direction)
-                                                       {
-                                                           detail::call_flux_kernel<S, n_comp>(kernel, direction, raw, h, flux);
-                                                       });
-                  })
+            , m_point(make_point_functions(kernel, std::make_index_sequence<dim>{}))
         {
         }
 
-        void operator()(std::size_t d, const std::array<const T*, S>& raw, double h, T* flux) const
+        template <std::size_t d>
+        void operator()(flux_direction<d>, const std::array<const T*, S>& raw, double h, T* flux) const
         {
-            m_point(d, raw, h, flux);
+            m_point[d](raw, h, flux);
         }
 
         void run(std::span<const detail::FluxRow<S>> rows, std::size_t d, const T* input, std::size_t n_cells, T* output) const
@@ -138,8 +134,18 @@ namespace samurai
 
       private:
 
+        template <class Kernel, std::size_t... d>
+        static std::array<point_function, dim> make_point_functions(const Kernel& kernel, std::index_sequence<d...>)
+        {
+            return {point_function(
+                [kernel](const std::array<const T*, S>& raw, double h, T* flux)
+                {
+                    detail::call_flux_kernel<S, n_comp>(kernel, flux_direction<d>{}, raw, h, flux);
+                })...};
+        }
+
         table_function m_table;
-        point_function m_point;
+        std::array<point_function, dim> m_point;
     };
 
     /**

@@ -310,7 +310,7 @@ Where the tables do not apply, each cell of the stencil is prepared on its own j
 
 A kernel whose formula depends on the direction can have it as a template parameter, so that the loop over the faces does not branch on the direction at each face.
 The scheme passes the direction `d` as a `samurai::flux_direction<d>`, which converts to `std::size_t`: a kernel that takes `std::size_t d`, as above, works unchanged, and a kernel that takes `samurai::flux_direction<d>` with `d` a template parameter gets a formula specialised for each direction.
-The scheme does so on every path, with or without the tables.
+The scheme turns `d` into a `samurai::flux_direction<d>` once per direction, before the loop over its faces, with or without the tables.
 The complete example below compares the scheme with the same flux written as a `std::function`:
 
 ```{literalinclude} snippet/fv_scheme/fv_flux_kernel.cpp
@@ -329,6 +329,7 @@ The rest of the program builds the same scheme from a `FluxDefinition` and check
 
 To hold schemes with different kernels in one container, or to choose a kernel at run time, hide the kernel type with `samurai::erase_flux_kernel(scheme)`: the scheme then calls its kernel through one indirect call per table of faces instead of one per face.
 The kernel it holds keeps its specialisation for each direction.
+Since a `std::function` cannot be a template, the indirect call takes the direction as a value: the scheme turns it into a `samurai::flux_direction<d>` once per table of faces, after the indirect call and before the loop over the faces.
 
 ### Combine schemes with a kernel
 

@@ -64,7 +64,15 @@ namespace samurai
                 legacy.flux_definition()[d].direction = scheme().flux_definition()[d].direction;
                 legacy.flux_definition()[d].stencil   = scheme().flux_definition()[d].stencil;
                 copy_flux_settings(legacy, scheme());
-                make_explicit(legacy).apply_legacy(d, output_field, input_field, KernelFluxFunction<cfg, Kernel>(scheme().kernel(), d));
+                // The direction is turned into a flux_direction here, once for the whole traversal of the direction: the flux
+                // function passes it on to the kernel at each interface without a branch.
+                detail::with_flux_direction<cfg::dim>(
+                    d,
+                    [&](auto direction)
+                    {
+                        const KernelFluxFunction<cfg, Kernel, decltype(direction)::value> flux_function(scheme().kernel(), direction);
+                        make_explicit(legacy).apply_legacy(d, output_field, input_field, flux_function);
+                    });
             }
         }
 

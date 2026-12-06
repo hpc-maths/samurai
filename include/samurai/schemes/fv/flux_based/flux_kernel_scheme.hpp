@@ -17,15 +17,22 @@ namespace samurai
 {
     /**
      * A flux kernel as a conservative flux function of a FluxDefinition, for the direction d: for the paths that
-     * do not run the table loop.
+     * do not run the table loop. The direction is turned into a flux_direction here, once, and not at each call.
      */
     template <class cfg, class Kernel>
     typename NormalFluxDefinition<cfg>::cons_flux_func make_cons_flux_function(const Kernel& kernel, std::size_t d)
     {
-        return [kernel, d](FluxValue<cfg>& flux, const StencilData<cfg>& data, const StencilValues<cfg>& values)
-        {
-            KernelFluxFunction<cfg, Kernel>(kernel, d).conservative(flux, data, values);
-        };
+        typename NormalFluxDefinition<cfg>::cons_flux_func function;
+        detail::with_flux_direction<cfg::dim>(
+            d,
+            [&](auto direction)
+            {
+                function = [kernel, direction](FluxValue<cfg>& flux, const StencilData<cfg>& data, const StencilValues<cfg>& values)
+                {
+                    KernelFluxFunction<cfg, Kernel, decltype(direction)::value>(kernel, direction).conservative(flux, data, values);
+                };
+            });
+        return function;
     }
 
     /**
