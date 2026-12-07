@@ -221,4 +221,5 @@ The test `tests/test_load_balancing.py` uses it this way to check every load bal
 - [How-to: adapt a mesh with multiresolution](adapt.md), for the adaptation the example runs.
 - [How-to: save your samurai mesh and fields](save.md), for the output files.
 - [How-to: restart a simulation from a checkpoint](restart.md), for checkpoints on several processes.
+- The {doc}`MPI subdomains reference <../reference/mpi_subdomains>`, for the partition, what each process holds of the others, and the messages of a time step.
 - The {doc}`load balancing reference <../reference/load_balancing>`, for the strategies, weights and options of the load balancer.

@@ -37,7 +37,8 @@ A strategy that can fail to shed the load it computed may also expose `double la
 
 Without a periodic direction or PETSc, a rank holds of the mesh of each MPI neighbour only the cells near its own subdomain (`Mesh_base::neighbour_meshes_extent()` returns `NeighbourMeshExtent::halo`).
 A strategy that partitions with these halos declares `static constexpr bool supports_neighbour_halos = true;`, as `SFC` and `Void` do.
-For any other strategy, `Metis`, `Scotch` and `Diffusion` included, the driver calls `mesh.ensure_full_neighbour_meshes()` before `partition()`, which receives the full meshes of the neighbours, and cuts them back to their halo with `mesh.release_full_neighbour_meshes()` when no cell moved; a strategy written before the halos keeps working unchanged.
+For any other strategy, `Metis`, `Scotch` and `Diffusion` included, the driver calls `mesh.ensure_full_neighbour_meshes()` before `partition()`, which receives the full meshes of the neighbours, and cuts them back to their halo with `mesh.release_full_neighbour_meshes()` when no cell moved, so that a strategy needs no change to read the meshes of its neighbours.
+The {doc}`MPI subdomains reference <mpi_subdomains>` describes the halos and the full meshes.
 `build_cell_graph` and `Diffusion::partition` receive the full meshes themselves when they are called without the driver.
 
 ### Migration
