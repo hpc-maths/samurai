@@ -21,6 +21,7 @@
 #include "domain.hpp"
 #include "domain_builder.hpp"
 #include "mesh_config.hpp"
+#include "mpi/outer_ghost_owner.hpp"
 #include "petsc/cell_ownership.hpp"
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
@@ -489,12 +490,21 @@ namespace samurai
 #endif
     }
 
-    // The ghosts outside the domain filled from their children (project_bc,
-    // project_corner_below) average or copy the children found in the
-    // reference. Sequentially, these are the children of the global reference,
-    // which is the union of the references of all the ranks. The children held
-    // by a neighbour only are added here, so that every rank reads the same
-    // children as a single process would, whatever the partition.
+    // Two kinds of cells that the neighbours hold are added to the reference,
+    // so that every rank computes the ghosts outside the domain as a single
+    // process would, whatever the partition:
+    //
+    // 1. The ghosts outside the domain that a neighbour holds and that this
+    //    rank owns (see for_each_owned_outer_ghosts). A neighbour receives such
+    //    a ghost from its owner only, and only when both hold it: the
+    //    adaptation reads ghosts from level min_level - 1 on, and a rank whose
+    //    own cells are much finer near the boundary reads none of the coarse
+    //    ghosts it owns there, so without this nobody would fill them.
+    // 2. The children of the ghosts outside the domain filled from their
+    //    children (project_bc, project_corner_below), which average or copy the
+    //    children found in the reference. Sequentially, these are the children
+    //    of the global reference, which is the union of the references of all
+    //    the ranks. The children held by a neighbour only are added.
     template <class D, class Config>
     void Mesh_base<D, Config>::complete_reference_from_neighbours()
     {
@@ -506,6 +516,43 @@ namespace samurai
         ScopedTimer timer("complete_reference_from_neighbours");
         update_meshid_neighbour(mesh_id_t::reference);
 
+        // 1. the ghosts outside the domain that a neighbour holds and this rank owns, added first: their
+        // children are looked for below
+        {
+            const auto& ref = m_cells[mesh_id_t::reference];
+            cl_type owned(ref.origin_point(), ref.scaling_factor());
+            bool added_owned = false;
+            for (std::size_t level = ref.min_level(); level <= max_level(); ++level)
+            {
+                for (const auto& neighbour : m_mpi_neighbourhood)
+                {
+                    for_each_owned_outer_ghosts(*this,
+                                                level,
+                                                subdomain(level),
+                                                neighbour.mesh[mesh_id_t::reference][level],
+                                                [&](auto&& owned_ghosts)
+                                                {
+                                                    difference(owned_ghosts, ref[level])(
+                                                        [&](const auto& i, const auto& index)
+                                                        {
+                                                            owned[level][index].add_interval(i);
+                                                            added_owned = true;
+                                                        });
+                                                });
+                }
+            }
+            if (added_owned)
+            {
+                for_each_interval(ref,
+                                  [&](std::size_t level, const auto& i, const auto& index)
+                                  {
+                                      owned[level][index].add_interval(i);
+                                  });
+                m_cells[mesh_id_t::reference] = {owned, false};
+            }
+        }
+
+        // 2. the children of the ghosts outside the domain that only a neighbour holds
         const auto& ref = m_cells[mesh_id_t::reference];
         cl_type cell_list(ref.origin_point(), ref.scaling_factor());
         bool added = false;

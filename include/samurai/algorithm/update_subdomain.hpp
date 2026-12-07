@@ -8,6 +8,7 @@
 
 #include "../algorithm.hpp"
 #include "../array_of_interval_and_point.hpp"
+#include "../mpi/outer_ghost_owner.hpp"
 #include "../stencil.hpp"
 
 #ifdef SAMURAI_WITH_MPI
@@ -17,6 +18,9 @@ namespace mpi = boost::mpi;
 
 namespace samurai
 {
+    /// The ghosts outside the domain that this rank fills for `neighbour` (to_send) or that `neighbour`
+    /// fills for this rank (!to_send) at `level`: those both hold, owned by the sender (see
+    /// for_each_owned_outer_ghosts).
     template <bool to_send, class Field>
     auto outer_subdomain_corner(std::size_t level, Field& field, const typename Field::mesh_t::mpi_subdomain_t& neighbour)
     {
@@ -25,101 +29,23 @@ namespace samurai
         using interval_t = typename Field::mesh_t::interval_t;
         using coord_t    = typename lca_t::coord_type;
 
-        int ghost_width = field.mesh().ghost_width();
-
         ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
 
-        auto& mesh = field.mesh();
-        for_each_cartesian_direction<Field::dim>(
-            [&](auto bdry_direction_index, const auto& bdry_direction)
-            {
-                if (!mesh.is_periodic(bdry_direction_index))
-                {
-                    auto domain = self(mesh.domain(level));
-                    auto& mesh1 = to_send ? mesh : neighbour.mesh;
-                    auto& mesh2 = to_send ? neighbour.mesh : mesh;
-
-                    // The owner of an out-of-domain ghost is determined LAYER BY
-                    // LAYER: the ghost at distance `layer` from the boundary
-                    // belongs to the rank owning the inner cell facing it, i.e.
-                    // whose subdomain translated by layer*direction covers it.
-                    // A single translation of ghost_width for all layers would
-                    // designate the rank owning the cell at distance ghost_width
-                    // instead: wrong as soon as the partition splits the columns
-                    // adjacent to the boundary (e.g. SFC partitions), and the
-                    // wrong owner would then spread an unfilled value over the
-                    // correctly filled one.
-                    for (int layer = 1; layer <= ghost_width; ++layer)
-                    {
-                        // exact ghost layer `layer` in this direction
-                        auto layer_band = difference(translate(domain, layer * bdry_direction),
-                                                     translate(domain, (layer - 1) * bdry_direction));
-
-                        auto owned_ghosts = intersection(mesh1[mesh_id_t::reference][level],
-                                                         layer_band,
-                                                         translate(self(mesh1.subdomain(level)), layer * bdry_direction));
-
-                        auto neighbour_outer_corner = intersection(owned_ghosts, mesh2[mesh_id_t::reference][level]);
-                        neighbour_outer_corner(
-                            [&](const auto& i, const auto& index)
-                            {
-                                interval_list.push_back(i, index);
-                            });
-                    }
-                }
-            });
-
-        // Ghosts outside the domain in several directions (edges, corners) lie
-        // in no face band above. The corner extrapolation fills the ghost at
-        // corner + offset from the inner corner cell, so its owner is the rank
-        // whose subdomain holds that cell, as for the faces.
-        for_each_diagonal_direction<Field::dim>(
-            [&](const auto& direction)
-            {
-                for (std::size_t d = 0; d < Field::dim; ++d)
-                {
-                    if (direction[d] != 0 && mesh.is_periodic(d))
-                    {
-                        return;
-                    }
-                }
-                auto corner = self(mesh.corner(direction)).on(level);
-                auto& mesh1 = to_send ? mesh : neighbour.mesh;
-                auto& mesh2 = to_send ? neighbour.mesh : mesh;
-
-                // every offset with 1..ghost_width layers along each non-zero component
-                auto offset = direction;
-                std::vector<std::decay_t<decltype(direction)>> offsets{direction};
-                for (std::size_t d = 0; d < Field::dim; ++d)
-                {
-                    if (direction[d] == 0)
-                    {
-                        continue;
-                    }
-                    const std::size_t n = offsets.size();
-                    for (int layer = 2; layer <= ghost_width; ++layer)
-                    {
-                        for (std::size_t k = 0; k < n; ++k)
-                        {
-                            offset    = offsets[k];
-                            offset[d] = layer * direction[d];
-                            offsets.push_back(offset);
-                        }
-                    }
-                }
-                for (const auto& o : offsets)
-                {
-                    auto owned_ghosts = intersection(mesh1[mesh_id_t::reference][level],
-                                                     translate(corner, o),
-                                                     translate(self(mesh1.subdomain(level)), o),
-                                                     mesh2[mesh_id_t::reference][level]);
-                    owned_ghosts(
-                        [&](const auto& i, const auto& index)
-                        {
-                            interval_list.push_back(i, index);
-                        });
-                }
-            });
+        auto& mesh   = field.mesh();
+        auto& sender = to_send ? mesh : neighbour.mesh;
+        auto held    = intersection(mesh[mesh_id_t::reference][level], neighbour.mesh[mesh_id_t::reference][level]);
+        for_each_owned_outer_ghosts(mesh,
+                                    level,
+                                    sender.subdomain(level),
+                                    held,
+                                    [&](auto&& owned_ghosts)
+                                    {
+                                        owned_ghosts(
+                                            [&](const auto& i, const auto& index)
+                                            {
+                                                interval_list.push_back(i, index);
+                                            });
+                                    });
 
         interval_list.sort_intervals();
 
