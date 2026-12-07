@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 426" aria-label="The four ranks of the running example and the six pairs of neighbours, with the number of cells each rank sends the other when a mesh is built: the whole mesh with the full scope, the halo with the restricted scope, where only the adjacent stripes exchange at level 6">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.ghost{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lnd{fill:none;stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:4 3}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:2}
+.lrd{fill:none;stroke:var(--sm-red);stroke-width:1.5;stroke-dasharray:5 3}
+.heavy{fill:none;stroke:var(--sm-ink);stroke-width:1.5}
+.cl{stroke:var(--sm-ink-2);stroke-width:0.5}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker><pattern id="rank0" patternUnits="userSpaceOnUse" width="4.5" height="4.5" patternTransform="rotate(45)"><rect width="4.5" height="4.5" fill="var(--sm-rank-0)"/><line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--sm-ink-2)" stroke-width="0.5"/></pattern><pattern id="rank1" patternUnits="userSpaceOnUse" width="4.5" height="4.5"><rect width="4.5" height="4.5" fill="var(--sm-rank-1)"/><circle cx="2.25" cy="2.25" r="0.7" fill="var(--sm-ink-2)"/></pattern><pattern id="rank2" patternUnits="userSpaceOnUse" width="4.5" height="4.5" patternTransform="rotate(-45)"><rect width="4.5" height="4.5" fill="var(--sm-rank-2)"/><line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--sm-ink-2)" stroke-width="0.5"/></pattern><pattern id="rank3" patternUnits="userSpaceOnUse" width="4.5" height="4.5" patternTransform="rotate(45)"><rect width="4.5" height="4.5" fill="var(--sm-rank-3)"/><line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--sm-ink-2)" stroke-width="0.5"/><line x1="0" y1="0" x2="4.5" y2="0" stroke="var(--sm-ink-2)" stroke-width="0.5"/></pattern>
+</defs>
+<text x="14" y="22" font-size="12" text-anchor="start" class="sm-fig-label">full scope: each neighbour is sent the whole mesh and takes part at every level</text>
+<rect x="60" y="106" width="80" height="32" fill="url(#rank0)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="75" y="113" width="50" height="18" class="box"/>
+<text x="100" y="126" font-size="11" text-anchor="middle" class="sm-fig-label">rank 0</text>
+<rect x="220" y="106" width="80" height="32" fill="url(#rank1)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="235" y="113" width="50" height="18" class="box"/>
+<text x="260" y="126" font-size="11" text-anchor="middle" class="sm-fig-label">rank 1</text>
+<rect x="380" y="106" width="80" height="32" fill="url(#rank2)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="395" y="113" width="50" height="18" class="box"/>
+<text x="420" y="126" font-size="11" text-anchor="middle" class="sm-fig-label">rank 2</text>
+<rect x="540" y="106" width="80" height="32" fill="url(#rank3)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="555" y="113" width="50" height="18" class="box"/>
+<text x="580" y="126" font-size="11" text-anchor="middle" class="sm-fig-label">rank 3</text>
+<path d="M140,122H220" class="ln"/>
+<text x="180" y="116" font-size="10" text-anchor="middle" class="sm-fig-code">265 / 514</text>
+<path d="M300,122H380" class="ln"/>
+<text x="340" y="116" font-size="10" text-anchor="middle" class="sm-fig-code">514 / 361</text>
+<path d="M460,122H540" class="ln"/>
+<text x="500" y="116" font-size="10" text-anchor="middle" class="sm-fig-code">361 / 49</text>
+<path d="M115,106V76H405V106" class="ln"/>
+<text x="260" y="71" font-size="10" text-anchor="middle" class="sm-fig-code">265 / 361</text>
+<path d="M85,106V50H595V106" class="ln"/>
+<text x="340" y="45" font-size="10" text-anchor="middle" class="sm-fig-code">265 / 49</text>
+<path d="M260,138V168H580V138" class="ln"/>
+<text x="420" y="182" font-size="10" text-anchor="middle" class="sm-fig-code">514 / 49</text>
+<text x="14" y="212" font-size="12" text-anchor="start" class="sm-fig-label">restricted scope: each neighbour is sent its halo; the pairs take part at the levels where they are near</text>
+<rect x="60" y="296" width="80" height="32" fill="url(#rank0)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="75" y="303" width="50" height="18" class="box"/>
+<text x="100" y="316" font-size="11" text-anchor="middle" class="sm-fig-label">rank 0</text>
+<rect x="220" y="296" width="80" height="32" fill="url(#rank1)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="235" y="303" width="50" height="18" class="box"/>
+<text x="260" y="316" font-size="11" text-anchor="middle" class="sm-fig-label">rank 1</text>
+<rect x="380" y="296" width="80" height="32" fill="url(#rank2)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="395" y="303" width="50" height="18" class="box"/>
+<text x="420" y="316" font-size="11" text-anchor="middle" class="sm-fig-label">rank 2</text>
+<rect x="540" y="296" width="80" height="32" fill="url(#rank3)" stroke="var(--sm-ink)" stroke-width="1"/>
+<rect x="555" y="303" width="50" height="18" class="box"/>
+<text x="580" y="316" font-size="11" text-anchor="middle" class="sm-fig-label">rank 3</text>
+<path d="M140,312H220" class="ln"/>
+<text x="180" y="306" font-size="10" text-anchor="middle" class="sm-fig-code">265 / 514</text>
+<path d="M300,312H380" class="ln"/>
+<text x="340" y="306" font-size="10" text-anchor="middle" class="sm-fig-code">514 / 361</text>
+<path d="M460,312H540" class="ln"/>
+<text x="500" y="306" font-size="10" text-anchor="middle" class="sm-fig-code">361 / 49</text>
+<path d="M115,296V266H405V296" class="lnd"/>
+<text x="260" y="261" font-size="10" text-anchor="middle" class="sm-fig-code">117 / 117</text>
+<path d="M85,296V240H595V296" class="lnd"/>
+<text x="340" y="235" font-size="10" text-anchor="middle" class="sm-fig-code">34 / 49</text>
+<path d="M260,328V358H580V328" class="lnd"/>
+<text x="420" y="372" font-size="10" text-anchor="middle" class="sm-fig-code">106 / 49</text>
+<path d="M14,392H40" class="ln"/>
+<text x="46" y="396" font-size="11" text-anchor="start" class="sm-fig-label">the pair exchanges at every level</text>
+<path d="M260,392H286" class="lnd"/>
+<text x="292" y="396" font-size="11" text-anchor="start" class="sm-fig-label">the pair does not exchange at level 6</text>
+<text x="14" y="416" font-size="11" text-anchor="start" class="sm-fig-label">a / b: cells of the mesh id cells that the left rank sends the right one / the right one sends the left one</text>
+</svg>

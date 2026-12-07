@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 578" aria-label="The exchanges of one time step with adaptation: the ghost update, the tags, the graduation, the construction of the new mesh, the transfer, the optional load balancing, then the ghost update before the scheme, each marked as collective, with every neighbour, with the near neighbours at each level, or without message">
+<style>
+.box{fill:var(--sm-paper);stroke:var(--sm-ink);stroke-width:1}
+.soft{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1}
+.ghost{fill:var(--sm-ink-wash);stroke:var(--sm-fig-line);stroke-width:1;stroke-dasharray:3 3}
+.cache{fill:var(--sm-rank-0);stroke:var(--sm-ink);stroke-width:1}
+.stream{fill:var(--sm-rank-2);stroke:var(--sm-ink);stroke-width:1}
+.shared{fill:var(--sm-red-wash);stroke:var(--sm-red);stroke-width:1.5}
+.ln{fill:none;stroke:var(--sm-ink);stroke-width:1}
+.lnd{fill:none;stroke:var(--sm-ink);stroke-width:1;stroke-dasharray:4 3}
+.lr{fill:none;stroke:var(--sm-red);stroke-width:2}
+.lrd{fill:none;stroke:var(--sm-red);stroke-width:1.5;stroke-dasharray:5 3}
+.heavy{fill:none;stroke:var(--sm-ink);stroke-width:1.5}
+.cl{stroke:var(--sm-ink-2);stroke-width:0.5}
+.muted{fill:var(--sm-ink-2)}
+.red{fill:var(--sm-red)}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--sm-ink)"/></marker>
+</defs>
+<rect x="14" y="14" width="16" height="12" class="shared"/>
+<text x="36" y="24" font-size="11" text-anchor="start" class="sm-fig-label">collective</text>
+<rect x="124" y="14" width="16" height="12" class="cache"/>
+<text x="146" y="24" font-size="11" text-anchor="start" class="sm-fig-label">every neighbour</text>
+<rect x="264" y="14" width="16" height="12" class="stream"/>
+<text x="286" y="24" font-size="11" text-anchor="start" class="sm-fig-label">near neighbours, per level</text>
+<rect x="470" y="14" width="16" height="12" class="box"/>
+<text x="492" y="24" font-size="11" text-anchor="start" class="sm-fig-label">no message</text>
+<text x="14" y="62" font-size="12" text-anchor="start" class="sm-fig-label">adaptation: each iteration, until the cells no longer change</text>
+<path d="M14,68H666" class="ln"/>
+<rect x="24" y="78" width="250" height="28" rx="4" class="stream"/>
+<text x="149" y="96" font-size="11" text-anchor="middle" class="sm-fig-code">update_ghost_mr(fields)</text>
+<text x="288" y="96" font-size="12" text-anchor="start" class="sm-fig-label">the ghost update below, once per iteration</text>
+<rect x="24" y="116" width="250" height="28" rx="4" class="stream"/>
+<text x="149" y="134" font-size="11" text-anchor="middle" class="sm-fig-code">update_tag_subdomains(level, tag)</text>
+<text x="288" y="134" font-size="12" text-anchor="start" class="sm-fig-label">tags of the interface, at each level, twice</text>
+<path d="M149.0,106V115" class="ln" marker-end="url(#a)"/>
+<rect x="24" y="154" width="250" height="28" rx="4" class="stream"/>
+<text x="149" y="172" font-size="11" text-anchor="middle" class="sm-fig-code">make_graduation(..., scope)</text>
+<text x="288" y="172" font-size="12" text-anchor="start" class="sm-fig-label">one all_reduce, then F[l] cut for each near neighbour</text>
+<path d="M149.0,144V153" class="ln" marker-end="url(#a)"/>
+<rect x="24" y="192" width="250" height="28" rx="4" class="shared"/>
+<text x="149" y="210" font-size="11" text-anchor="middle" class="sm-fig-code">fixed point?</text>
+<text x="288" y="210" font-size="12" text-anchor="start" class="sm-fig-label">all_reduce of the cells being unchanged</text>
+<path d="M149.0,182V191" class="ln" marker-end="url(#a)"/>
+<rect x="24" y="230" width="250" height="28" rx="4" class="shared"/>
+<text x="149" y="248" font-size="11" text-anchor="middle" class="sm-fig-code">new mesh: neighbourhood</text>
+<text x="288" y="248" font-size="12" text-anchor="start" class="sm-fig-label">all_reduce; kept, or all_gather of boxes + subdomains</text>
+<path d="M149.0,220V229" class="ln" marker-end="url(#a)"/>
+<rect x="24" y="268" width="250" height="28" rx="4" class="cache"/>
+<text x="149" y="286" font-size="11" text-anchor="middle" class="sm-fig-code">new mesh: finalize_mesh</text>
+<text x="288" y="286" font-size="12" text-anchor="start" class="sm-fig-label">4 messages of cells cut to the halo, plan check</text>
+<path d="M149.0,258V267" class="ln" marker-end="url(#a)"/>
+<rect x="24" y="306" width="250" height="28" rx="4" class="box"/>
+<text x="149" y="324" font-size="11" text-anchor="middle" class="sm-fig-code">update_fields (transfer)</text>
+<text x="288" y="324" font-size="12" text-anchor="start" class="sm-fig-label">local: reads the ghosts already filled</text>
+<path d="M149.0,296V305" class="ln" marker-end="url(#a)"/>
+<text x="14" y="366" font-size="12" text-anchor="start" class="sm-fig-label">load balancing, every N adaptations</text>
+<path d="M14,372H666" class="ln"/>
+<rect x="24" y="382" width="250" height="28" rx="4" class="shared"/>
+<text x="149" y="400" font-size="11" text-anchor="middle" class="sm-fig-code">partition + migration</text>
+<text x="288" y="400" font-size="12" text-anchor="start" class="sm-fig-label">all_to_all of counts, cells to any rank</text>
+<rect x="24" y="420" width="250" height="28" rx="4" class="cache"/>
+<text x="149" y="438" font-size="11" text-anchor="middle" class="sm-fig-code">new mesh</text>
+<text x="288" y="438" font-size="12" text-anchor="start" class="sm-fig-label">neighbourhood found again, then finalize_mesh</text>
+<path d="M149.0,410V419" class="ln" marker-end="url(#a)"/>
+<text x="14" y="480" font-size="12" text-anchor="start" class="sm-fig-label">before the scheme</text>
+<path d="M14,486H666" class="ln"/>
+<rect x="24" y="496" width="250" height="28" rx="4" class="stream"/>
+<text x="149" y="514" font-size="11" text-anchor="middle" class="sm-fig-code">update_ghost_mr(u)</text>
+<text x="288" y="514" font-size="12" text-anchor="start" class="sm-fig-label">per level: down, then up, from the plan</text>
+<rect x="24" y="534" width="250" height="28" rx="4" class="box"/>
+<text x="149" y="552" font-size="11" text-anchor="middle" class="sm-fig-code">scheme(u)</text>
+<text x="288" y="552" font-size="12" text-anchor="start" class="sm-fig-label">reads the ghosts, sends nothing</text>
+<path d="M149.0,524V533" class="ln" marker-end="url(#a)"/>
+</svg>
