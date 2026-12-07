@@ -100,6 +100,7 @@ so that discrete source terms do not have to be multiplied by the cell measures.
 A flux-based scheme is described by a scheme type (`samurai::SchemeType`), a static configuration (`samurai::FluxConfig`) and the flux through the faces of each Cartesian direction (`samurai::FluxDefinition`).
 `samurai::make_flux_based_scheme` turns the flux definition into a discrete operator.
 The {doc}`finite volume scheme how-to guide <../howto/fv_scheme>` writes such schemes step by step and checks them against the built-in ones.
+The {doc}`flux-based scheme internals <flux_based_schemes>` describe how the scheme classes evaluate the fluxes, with or without flux tables and flux kernels.
 
 ### samurai::SchemeType
 

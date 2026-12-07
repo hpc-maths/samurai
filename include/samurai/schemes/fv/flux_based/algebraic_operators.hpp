@@ -1,4 +1,5 @@
 #pragma once
+#include "../scaled_scheme_name.hpp"
 #include "flux_based_scheme.hpp"
 
 namespace samurai
@@ -77,16 +78,7 @@ namespace samurai
             });
 
         multiplied_scheme.is_spd(scheme.is_spd() && scalar != 0);
-        std::ostringstream name;
-        if (scalar == static_cast<int>(scalar))
-        {
-            name << static_cast<int>(scalar) << " * " << scheme.name();
-        }
-        else
-        {
-            name << std::setprecision(1) << std::scientific << scalar << " * " << scheme.name();
-        }
-        multiplied_scheme.set_name(name.str());
+        multiplied_scheme.set_name(detail::scaled_scheme_name(scalar, scheme.name()));
         return multiplied_scheme;
     }
 
