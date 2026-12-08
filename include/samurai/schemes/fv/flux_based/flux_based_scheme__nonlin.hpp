@@ -122,8 +122,10 @@ namespace samurai
             int finer_level_flux       = 0; // this is the number of levels to go up to compute the flux
             std::size_t n_fine_fluxes  = 0; // number of fluxes at max_level to sum up together, or 1 if enable_max_finer_flux=false
 
-            // The prediction of the stencil values at level + delta_l, set when delta_l > 0.
-            detail::FinerLevelPrediction<dim, stencil_size, prediction_radius> prediction;
+            // The predictions of the direction, indexed by delta_l, built once per traversal (see detail::finer_level_items),
+            // and the one of the level, set when delta_l > 0.
+            std::vector<detail::FinerLevelPrediction<dim, stencil_size, prediction_radius>> predictions;
+            const detail::FinerLevelPrediction<dim, stencil_size, prediction_radius>* prediction = nullptr;
 
             void set_level(std::size_t l)
             {
@@ -134,10 +136,7 @@ namespace samurai
 
                 if constexpr (enable_finer_level_flux && !copies_coarse_values)
                 {
-                    if (delta_l > 0)
-                    {
-                        prediction = {flux_direction, delta_l};
-                    }
+                    prediction = delta_l > 0 ? &predictions[delta_l] : nullptr;
                 }
             }
         };
@@ -162,8 +161,8 @@ namespace samurai
             assert(cells[stencil_size / 2 - 1].indices[flux_params.flux_direction] + 1 == right[flux_params.flux_direction]);
             for (std::size_t k = 0; k < dim; ++k)
             {
-                lo[k] = right[k] + flux_params.prediction.box_offset()[k];
-                n[k]  = flux_params.prediction.box_shape()[k];
+                lo[k] = right[k] + flux_params.prediction->box_offset()[k];
+                n[k]  = flux_params.prediction->box_shape()[k];
             }
         }
 
@@ -255,8 +254,8 @@ namespace samurai
 
             for (std::size_t comp = 0; comp < n_comp; ++comp)
             {
-                read_coarse_box(field, comp, box_rows, shift, flux_params.prediction.box_shape()[0], box);
-                const auto& fine_values = flux_params.prediction.predict(box);
+                read_coarse_box(field, comp, box_rows, shift, flux_params.prediction->box_shape()[0], box);
+                const auto& fine_values = flux_params.prediction->predict(box);
 
                 for (std::size_t f = 0; f < flux_params.n_fine_fluxes; ++f)
                 {
@@ -427,6 +426,12 @@ namespace samurai
             flux_params.max_level        = mesh.max_level();
             flux_params.flux_direction   = d;
             flux_params.finer_level_flux = m_finer_level_flux;
+            if constexpr (enable_finer_level_flux && !copies_coarse_values)
+            {
+                flux_params.predictions = detail::finer_level_items<detail::FinerLevelPrediction<dim, stencil_size, prediction_radius>>(
+                    d,
+                    detail::finer_level_max_delta(mesh, m_finer_level_flux));
+            }
 
             // Same level
             for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)

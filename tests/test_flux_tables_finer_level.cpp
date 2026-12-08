@@ -95,6 +95,85 @@ namespace samurai
             });
     }
 
+    // The box of a prediction has the geometry of the prediction, built without its coefficients
+    TEST(flux_tables_finer_level, box_is_the_geometry_of_the_prediction)
+    {
+        auto check = [](auto dim_, auto stencil_size_, auto radius_)
+        {
+            static constexpr std::size_t dim          = decltype(dim_)::value;
+            static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
+            static constexpr std::size_t radius       = decltype(radius_)::value;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                for (std::size_t delta_l = 1; delta_l <= 8; ++delta_l)
+                {
+                    SCOPED_TRACE(testing::Message() << "dim " << dim << ", stencil " << stencil_size << ", radius " << radius << ", d " << d
+                                                    << ", delta_l " << delta_l);
+                    const auto built_before = detail::finer_level_predictions_built().load();
+                    const detail::FinerLevelBox<dim, stencil_size, radius> box(d, delta_l);
+                    EXPECT_EQ(detail::finer_level_predictions_built().load(), built_before);
+                    const detail::FinerLevelPrediction<dim, stencil_size, radius> prediction(d, delta_l);
+                    EXPECT_EQ(detail::finer_level_predictions_built().load(), built_before + 1);
+                    EXPECT_EQ(box.box_offset(), prediction.box_offset());
+                    EXPECT_EQ(box.box_shape(), prediction.box_shape());
+                    EXPECT_EQ(box.box_rows(), prediction.box_rows());
+                    EXPECT_EQ(box.n_fine_fluxes(), std::size_t{1} << ((dim - 1) * delta_l));
+                }
+            }
+        };
+        using std::integral_constant;
+        static_for<1, 4>::apply(
+            [&](auto dim)
+            {
+                check(dim, integral_constant<std::size_t, 2>{}, integral_constant<std::size_t, 1>{});
+                check(dim, integral_constant<std::size_t, 6>{}, integral_constant<std::size_t, 0>{});
+                check(dim, integral_constant<std::size_t, 6>{}, integral_constant<std::size_t, 2>{});
+            });
+    }
+
+    // The coefficients of the predictions of a direction are built once per evaluation: never again to decide whether the
+    // tables apply, nor to record a table, which needs the geometry of the boxes only
+    TEST(flux_tables_finer_level, predictions_built_once_per_evaluation)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
+                          auto input  = make_input<Field>(mesh, 0.23);
+                          auto& built = detail::finer_level_predictions_built();
+
+                          for (const int finer_level_flux : finer_level_settings)
+                          {
+                              SCOPED_TRACE(testing::Message() << "finer_level_flux " << finer_level_flux);
+                              // one prediction per delta_l of the mesh, per direction
+                              const std::size_t per_evaluation = 2 * detail::finer_level_max_delta(mesh, finer_level_flux);
+                              ASSERT_GT(per_evaluation, 0);
+
+                              auto kernel               = make_flux_based_scheme<cfg>(TestKernel<2, 2>{});
+                              kernel.finer_level_flux() = finer_level_flux;
+                              for (int call = 0; call < 3; ++call) // the first one records the tables, the others read them
+                              {
+                                  const auto before = built.load();
+                                  evaluate(kernel, input);
+                                  expect_tables_used(kernel);
+                                  EXPECT_EQ(built.load() - before, per_evaluation) << "call " << call;
+                              }
+                              {
+                                  const WithEntryTables without(false); // each call records the tables
+                                  const auto before = built.load();
+                                  evaluate(kernel, input);
+                                  EXPECT_EQ(built.load() - before, per_evaluation);
+                              }
+                              // the traversal of the interfaces builds them once too, not once per level
+                              kernel.use_flux_tables(false);
+                              const auto before = built.load();
+                              evaluate(kernel, input);
+                              EXPECT_EQ(built.load() - before, per_evaluation);
+                          }
+                      });
+    }
+
     TEST(flux_tables_finer_level, same_as_legacy_1d)
     {
         with_1d_mesh(
