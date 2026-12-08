@@ -334,6 +334,57 @@ namespace samurai::test
         expect_same_up_to_round_off(from_tables, expected);
     }
 
+    // Checks the rows of the table of the direction d with fluxes at finer levels on `mesh`, for the prediction stencil radius
+    // `radius`: a row of delta_l = 0 reads its stencil and has no box row; a row of delta_l > 0 has exactly
+    // `expected_box_rows(delta_l)` box rows in the pool, the first cells of the rows of its box, and the ranges of the rows
+    // follow one another in the pool, which holds nothing else.
+    template <std::size_t radius, class Mesh, std::size_t S, std::size_t dim, class Expected>
+    void expect_exact_box_rows(const Mesh& mesh,
+                               const StencilAnalyzer<S, dim>& stencil,
+                               std::size_t d,
+                               int finer_level_flux,
+                               Expected&& expected_box_rows)
+    {
+        const auto key       = detail::make_finer_flux_rows_key<radius>(d, stencil, true, finer_level_flux);
+        const auto table     = detail::record_entries(mesh, key);
+        const auto n_cells   = mesh.nb_cells(); // the stored cells, ghosts included
+        std::size_t next     = 0;
+        std::size_t n_finer  = 0;
+        std::size_t n_coarse = 0;
+        for (const auto& [row, box_rows, delta_l] : table.entries)
+        {
+            if (delta_l == 0)
+            {
+                ++n_coarse;
+                EXPECT_EQ(box_rows.count, 0);
+                for (const auto index : row.stencil)
+                {
+                    EXPECT_LT(index, n_cells);
+                }
+                continue;
+            }
+            ++n_finer;
+            const detail::FinerLevelBox<dim, S, radius> box(d, delta_l);
+            EXPECT_EQ(box.box_rows(), expected_box_rows(delta_l)) << "delta_l " << delta_l;
+            EXPECT_EQ(box_rows.count, expected_box_rows(delta_l)) << "delta_l " << delta_l;
+            EXPECT_EQ(box_rows.first, next);
+            next += box_rows.count;
+            for (const auto index : cells_of(table.pool, box_rows))
+            {
+                EXPECT_LT(index + box.box_shape()[0] - 1, n_cells);
+            }
+            for (const auto index : row.stencil)
+            {
+                EXPECT_EQ(index, detail::no_flux_cell); // unused
+            }
+        }
+        EXPECT_EQ(table.pool.size(), next);
+        EXPECT_GT(n_coarse, 0);
+#ifndef SAMURAI_WITH_MPI // a subdomain may hold the finest level only
+        EXPECT_GT(n_finer, 0);
+#endif
+    }
+
     template <std::size_t S, class Mesh>
     void expect_tables_same_as_legacy_for_every_setting(Mesh& mesh)
     {
