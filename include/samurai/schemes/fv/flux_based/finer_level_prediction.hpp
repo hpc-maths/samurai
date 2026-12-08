@@ -247,8 +247,8 @@ namespace samurai::detail
 #ifdef SAMURAI_COUNT_FINER_LEVEL_PREDICTIONS
     /**
      * The number of FinerLevelPrediction built by the program, defined only when SAMURAI_COUNT_FINER_LEVEL_PREDICTIONS is
-     * (the test targets): the tests check with it that the coefficients of the prediction of a direction are built once
-     * per evaluation of a scheme. The macro must be defined for every translation unit of a program, or none.
+     * defined, which the test targets do: the tests check with it that the coefficients of the prediction of a direction
+     * are built once per evaluation of a scheme. The macro must be defined for every translation unit of a program, or none.
      */
     inline std::atomic<std::size_t>& finer_level_predictions_built()
     {
