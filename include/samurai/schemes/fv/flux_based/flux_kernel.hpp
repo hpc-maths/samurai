@@ -244,22 +244,60 @@ namespace samurai
             }
         };
 
+        // How a table loop calls the kernel on the values of a stencil, for the flux of an interface:
+        // - KernelCall: directly, on the values it reads, the input or what its prepare() wrote (the plain table loop);
+        // - PreparingKernelCall: on raw values, each prepared on its own first (see call_flux_kernel()).
+        struct KernelCall
+        {
+            template <class Kernel, std::size_t d, class T, std::size_t S, class Flux>
+            SAMURAI_ALWAYS_INLINE void
+            operator()(const Kernel& kernel, flux_direction<d> direction, const std::array<const T*, S>& values, double h, Flux& flux) const
+            {
+                kernel(direction, values, h, flux.data());
+            }
+        };
+
+        template <std::size_t dim, std::size_t n_comp>
+        struct PreparingKernelCall
+        {
+            template <class Kernel, std::size_t d, class T, std::size_t S, class Flux>
+            SAMURAI_ALWAYS_INLINE void
+            operator()(const Kernel& kernel, flux_direction<d> direction, const std::array<const T*, S>& values, double h, Flux& flux) const
+            {
+                call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, flux.data());
+            }
+        };
+
         // The flux of the next interface of a row of stencil cells: `values` point to the cells of the stencil of that
-        // interface, then move on to the next one. A function object rather than a lambda: its call is always inlined into
-        // the loop of add_row_fluxes(), with `values` kept by value, where gcc leaves a lambda as a call and the flux loop
-        // up to 1.5 times slower.
-        template <std::size_t n_comp, class T, std::size_t S, class Kernel, std::size_t d>
+        // interface, then move on to the next one; `call` says how the kernel is called on them. A function object rather
+        // than a lambda: its call is always inlined into the loop of add_row_fluxes(), with `values` kept by value, where gcc
+        // leaves a lambda as a call and the flux loop up to 1.5 times slower.
+        template <std::size_t n_comp, class T, std::size_t S, class Kernel, std::size_t d, class Call = KernelCall>
         struct StencilFluxOf
         {
             const Kernel& kernel;
             flux_direction<d> direction;
             std::array<const T*, S> values;
             double h;
+            [[no_unique_address]] Call call{};
+
+            // The stencil cells of the first interface of `flux_row`, in `data`
+            StencilFluxOf(const Kernel& kernel_, flux_direction<d> direction_, const FluxRow<S>& flux_row, const T* data, Call call_ = {})
+                : kernel(kernel_)
+                , direction(direction_)
+                , h(flux_row.cell_length)
+                , call(call_)
+            {
+                for (std::size_t s = 0; s < S; ++s)
+                {
+                    values[s] = data + flux_row.stencil[s] * n_comp;
+                }
+            }
 
             template <class Flux>
             SAMURAI_ALWAYS_INLINE void operator()(Flux& flux)
             {
-                kernel(direction, values, h, flux.data());
+                call(kernel, direction, values, h, flux);
                 next_interface<n_comp>(values);
             }
         };
@@ -272,11 +310,7 @@ namespace samurai
         {
             for (const auto& flux_row : flux_rows)
             {
-                StencilFluxOf<n_comp, T, S, Kernel, d> flux_of{kernel, direction, {}, flux_row.cell_length};
-                for (std::size_t s = 0; s < S; ++s)
-                {
-                    flux_of.values[s] = prepared + flux_row.stencil[s] * n_comp;
-                }
+                StencilFluxOf<n_comp, T, S, Kernel, d> flux_of(kernel, direction, flux_row, prepared);
                 add_row_fluxes<output_n_comp>(flux_row, output, flux_of);
             }
         }
@@ -370,19 +404,8 @@ namespace samurai
             {
                 if (delta_l == 0)
                 {
-                    std::array<const T*, S> values;
-                    for (std::size_t s = 0; s < S; ++s)
-                    {
-                        values[s] = input + flux_row.stencil[s] * n_comp;
-                    }
-                    const double h = flux_row.cell_length;
-                    add_row_fluxes<output_n_comp>(flux_row,
-                                                  output,
-                                                  [&](auto& flux)
-                                                  {
-                                                      call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, flux.data());
-                                                      next_interface<n_comp>(values);
-                                                  });
+                    StencilFluxOf<n_comp, T, S, Kernel, d, PreparingKernelCall<dim, n_comp>> flux_of(kernel, direction, flux_row, input);
+                    add_row_fluxes<output_n_comp>(flux_row, output, flux_of);
                 }
                 else
                 {
