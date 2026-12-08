@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -23,8 +22,9 @@
 // of the set of interfaces. The rows come in the order of those iterators, which
 // fixes the order in which the contributions reach a cell and thus the round-off.
 //
-// With the fluxes at finer levels, a row reads, instead of the stencil, the rows of the box of coarse cells that the
-// prediction of the fine stencil values reads (FinerFluxRow, FinerFluxRowsKey): one table per setting.
+// With the fluxes at finer levels, a row whose fine stencil values are predicted reads, instead of the stencil, the rows of
+// the box of coarse cells that the prediction reads, kept in the pool of the table (FinerFluxRow, FinerFluxRowsKey): one
+// table per setting.
 //
 // This header holds the row formats, the keys of the tables and the entry point that gives the rows of a mesh
 // (with_flux_rows). A table is recorded from the set expressions of interface.hpp, in any dimension and with
@@ -115,36 +115,18 @@ namespace samurai::detail
     //////////////////////////////////////////////////////////////////////
 
     /**
-     * A bound on the number of rows (lines of cells along x) of the coarse box that the prediction of the fluxes at finer
-     * levels reads (see FinerLevelPrediction), in every direction and for every delta_l, and on the stencil size. The
-     * children of a coarse cell read the coarse cells within 2 * radius of it; the stencil_size fine cells around an
-     * interface lie in stencil_size / 2 + 1 coarse cells at most.
+     * A row of interfaces whose fluxes are computed `delta_l` levels finer, at the cell length `row.cell_length` of that
+     * level, with contribution factors that take it into account. The stencil values of their fine fluxes are
+     *   - with delta_l = 0: the values of the stencil cells `row.stencil`, as in a FluxRow, and `box_rows` is empty;
+     *   - otherwise, predicted from a box of coarse cells (see FinerLevelBox): `box_rows` holds, in the pool of the table,
+     *     the storage index of the first cell of each row of the box of the first interface, and the interface ii reads
+     *     the cells ii further, as in a FluxRow. `row.stencil` is then unused, set to no_flux_cell.
      */
-    template <std::size_t dim, std::size_t stencil_size, std::size_t radius>
-    constexpr std::size_t finer_flux_row_cells()
-    {
-        const std::size_t across = 4 * radius + 1;
-        const std::size_t along  = stencil_size / 2 + 1 + 4 * radius;
-        std::size_t rows_x       = 1; // the box of the direction 0: across cells in each other direction
-        std::size_t rows_other   = 1; // the box of another direction: along cells in it, across in the others
-        for (std::size_t k = 1; k < dim; ++k)
-        {
-            rows_x *= across;
-            rows_other *= k == 1 ? along : across;
-        }
-        return std::max({stencil_size, rows_x, rows_other});
-    }
-
-    /**
-     * A row of interfaces whose fluxes are computed `delta_l` levels finer. `row` is a FluxRow on R cells: for its first
-     * interface, the cells of the stencil if delta_l is 0, the first cell of each row of the coarse box of the prediction
-     * (see FinerLevelPrediction) otherwise; for the interface ii, the cells ii further, as in a FluxRow. Its cell length is
-     * the one of the cells the flux is computed on, and its contribution factors take it into account.
-     */
-    template <std::size_t R>
+    template <std::size_t S>
     struct FinerFluxRow
     {
-        FluxRow<R> row;
+        FluxRow<S> row;
+        PoolRange box_rows;
         std::size_t delta_l;
     };
 
@@ -156,7 +138,7 @@ namespace samurai::detail
     template <std::size_t S, std::size_t dim, std::size_t radius>
     struct FinerFluxRowsKey
     {
-        using entry_type = FinerFluxRow<finer_flux_row_cells<dim, S, radius>()>;
+        using entry_type = FinerFluxRow<S>;
 
         FluxRowsKey<S, dim> interfaces;
         std::size_t finer_level_flux;
@@ -185,23 +167,24 @@ namespace samurai::detail
     // Access to the rows of a mesh
     //////////////////////////////////////////////////////////////////////
 
-    // Calls `f(std::span<const entry_type>)` with the rows of `key`: those kept by the mesh when it keeps
-    // tables, those it records for the call otherwise.
+    // Calls `f(std::span<const entry_type> rows, std::span<const std::size_t> pool)` with the rows of `key` and the pool of
+    // their table: those kept by the mesh when it keeps tables, those it records for the call otherwise.
     template <class Mesh, class Key, class Func>
     void with_flux_rows(const Mesh& mesh, const Key& key, Func&& f)
     {
+        using entry_t = typename Key::entry_type;
         check_entry_table_key<Key>();
         if constexpr (has_entry_tables<Mesh>)
         {
             if (entry_tables_enabled())
             {
                 const auto& kept = mesh.entry_tables().get(key, mesh);
-                f(std::span<const typename Key::entry_type>(kept.entries));
+                f(std::span<const entry_t>(kept.entries), std::span<const std::size_t>(kept.pool));
                 return;
             }
         }
         const auto recorded = record_entries(mesh, key);
-        f(std::span<const typename Key::entry_type>(recorded.entries));
+        f(std::span<const entry_t>(recorded.entries), std::span<const std::size_t>(recorded.pool));
     }
 }
 

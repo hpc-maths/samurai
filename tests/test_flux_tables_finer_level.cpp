@@ -63,38 +63,6 @@ namespace samurai
         detail::check_entry_table_key<detail::FinerFluxRowsKey<6, 3, 2>>();
     }
 
-    // The rows of the coarse box of every direction and every delta_l fit in a flux row
-    TEST(flux_tables_finer_level, box_rows_fit_in_a_row)
-    {
-        auto check = [](auto dim_, auto stencil_size_, auto radius_)
-        {
-            static constexpr std::size_t dim          = decltype(dim_)::value;
-            static constexpr std::size_t stencil_size = decltype(stencil_size_)::value;
-            static constexpr std::size_t radius       = decltype(radius_)::value;
-            static constexpr std::size_t bound        = detail::finer_flux_row_cells<dim, stencil_size, radius>();
-            for (std::size_t d = 0; d < dim; ++d)
-            {
-                for (std::size_t delta_l = 1; delta_l <= 8; ++delta_l)
-                {
-                    const detail::FinerLevelPrediction<dim, stencil_size, radius> prediction(d, delta_l);
-                    EXPECT_LE(prediction.box_rows(), bound) << "dim " << dim << ", stencil " << stencil_size << ", radius " << radius;
-                    EXPECT_EQ(prediction.n_fine_fluxes(), std::size_t{1} << ((dim - 1) * delta_l));
-                }
-            }
-        };
-        using std::integral_constant;
-        static_for<1, 4>::apply(
-            [&](auto dim)
-            {
-                check(dim, integral_constant<std::size_t, 2>{}, integral_constant<std::size_t, 1>{});
-                check(dim, integral_constant<std::size_t, 4>{}, integral_constant<std::size_t, 1>{});
-                check(dim, integral_constant<std::size_t, 6>{}, integral_constant<std::size_t, 1>{});
-                check(dim, integral_constant<std::size_t, 6>{}, integral_constant<std::size_t, 0>{});
-                check(dim, integral_constant<std::size_t, 2>{}, integral_constant<std::size_t, 2>{});
-                check(dim, integral_constant<std::size_t, 8>{}, integral_constant<std::size_t, 3>{});
-            });
-    }
-
     // The box of a prediction has the geometry of the prediction, built without its coefficients
     TEST(flux_tables_finer_level, box_is_the_geometry_of_the_prediction)
     {
@@ -129,6 +97,80 @@ namespace samurai
                 check(dim, integral_constant<std::size_t, 6>{}, integral_constant<std::size_t, 0>{});
                 check(dim, integral_constant<std::size_t, 6>{}, integral_constant<std::size_t, 2>{});
             });
+    }
+
+    // The rows of the table of the direction d: a row of delta_l = 0 reads its stencil, with no box row in the pool; a row of
+    // delta_l > 0 holds in the pool exactly the box_rows() first cells of the rows of its box, `expected_box_rows(d)`, and
+    // the ranges of the rows follow one another in the pool.
+    TEST(flux_tables_finer_level, pool_holds_the_box_rows_of_each_row)
+    {
+        with_box_mesh(1,
+                      [&](auto& mesh)
+                      {
+                          using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                          auto scheme = make_test_scheme<Field, 2>();
+                          // The box of a prediction of radius 1 for a stencil of 2 cells: 4 coarse cells along the direction (the 2
+                          // fine cells lie in the 2 coarse cells of the interface, each read with its 2 neighbours), and across it 3
+                          // with delta_l = 1 (a child reads its parent and the 2 neighbours of it) and 5 beyond (a grandchild reads
+                          // the neighbours of its parent, which reach 2 coarse cells further).
+                          auto across = [](std::size_t delta_l) -> std::size_t
+                          {
+                              return delta_l == 1 ? 3 : 5;
+                          };
+                          for (const int finer_level_flux : finer_level_settings)
+                          {
+                              SCOPED_TRACE(testing::Message() << "finer_level_flux " << finer_level_flux);
+                              expect_exact_box_rows<1>(mesh, scheme.flux_definition()[0].stencil, 0, finer_level_flux, across);
+                              expect_exact_box_rows<1>(mesh,
+                                                       scheme.flux_definition()[1].stencil,
+                                                       1,
+                                                       finer_level_flux,
+                                                       [](std::size_t)
+                                                       {
+                                                           return std::size_t{4};
+                                                       });
+                          }
+                      });
+    }
+
+    // A uniform mesh: every interface is at the max level, so its flux is computed at its own level and the result is the
+    // one without fluxes at finer levels
+    TEST(flux_tables_finer_level, uniform_mesh_at_max_level)
+    {
+        auto config = mesh_config<2>().min_level(5).max_level(5).max_stencil_radius(2).disable_args_parse();
+        auto mesh   = mra::make_mesh(Box<double, 2>({0., 0.}, {1., 1.}), config);
+        using Field = VectorField<decltype(mesh), double, 2>;
+        using cfg   = FluxConfig<SchemeType::NonLinear, 4, Field, Field>;
+        auto input  = make_input<Field>(mesh, 0.17);
+
+        auto plain                = make_test_scheme<Field, 4>();
+        const auto without        = evaluate(plain, input);
+        auto legacy               = make_test_scheme<Field, 4>();
+        legacy.finer_level_flux() = -1;
+        auto tables               = make_test_scheme<Field, 4>();
+        tables.finer_level_flux() = -1;
+        tables.use_flux_tables();
+        EXPECT_EQ(evaluate(legacy, input), without);
+        EXPECT_EQ(evaluate(tables, input), without);
+        expect_tables_used(tables);
+
+        auto kernel               = make_flux_based_scheme<cfg>(TestKernel<4, 2>{});
+        kernel.finer_level_flux() = -1;
+        expect_same_up_to_round_off(evaluate(kernel, input), without);
+        expect_tables_used(kernel);
+
+        // every row of the tables has delta_l = 0 and reads its stencil
+        for (std::size_t d = 0; d < 2; ++d)
+        {
+            const auto key    = detail::make_finer_flux_rows_key<1>(d, tables.flux_definition()[d].stencil, true, -1);
+            const auto& table = mesh.entry_tables().get(key, mesh);
+            EXPECT_TRUE(table.pool.empty());
+            for (const auto& row : table.entries)
+            {
+                EXPECT_EQ(row.delta_l, 0);
+                EXPECT_EQ(row.box_rows.count, 0);
+            }
+        }
     }
 
     // The coefficients of the predictions of a direction are built once per evaluation: never again to decide whether the

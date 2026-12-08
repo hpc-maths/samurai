@@ -322,7 +322,7 @@ namespace samurai
                 const auto key = make_flux_rows_key(d, stencil, include_boundary_fluxes);
                 with_flux_rows(mesh,
                                key,
-                               [&](std::span<const FluxRow<traits::stencil>> flux_rows)
+                               [&](std::span<const FluxRow<traits::stencil>> flux_rows, std::span<const std::size_t>)
                                {
                                    dispatch_flux_rows<traits::dim, traits::stencil, traits::n_comp, traits::out_n_comp>(
                                        kernel,
@@ -340,11 +340,12 @@ namespace samurai
                 const auto predictions = finer_level_predictions<cfg>(mesh, finer_level_flux, d);
                 with_flux_rows(mesh,
                                key,
-                               [&](std::span<const typename decltype(key)::entry_type> flux_rows)
+                               [&](std::span<const FinerFluxRow<traits::stencil>> flux_rows, std::span<const std::size_t> pool)
                                {
                                    run_finer_flux_rows<traits::dim, traits::stencil, traits::n_comp, traits::out_n_comp>(
                                        kernel,
                                        flux_rows,
+                                       pool,
                                        predictions,
                                        d,
                                        static_cast<const T*>(input.data()),

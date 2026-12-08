@@ -295,13 +295,14 @@ namespace samurai
         /**
          * The loop over the rows of a table with fluxes at finer levels (see FinerFluxRow). A row of delta_l = 0 calls the kernel
          * on its stencil cells. A row of delta_l > 0 predicts, at each interface, the stencil values of its fine fluxes from the
-         * coarse box of predictions[delta_l], calls the kernel on each of them and adds the fine fluxes, in their order, before
-         * the contributions. The kernel reads the raw input: a kernel that prepares its values gets each value prepared on its
-         * own (see call_flux_kernel()), as on the traversal of the interfaces.
+         * coarse box of predictions[delta_l], whose rows it holds in the pool, calls the kernel on each of them and adds the fine fluxes,
+         * in their order, before the contributions. The kernel reads the raw input: a kernel that prepares its values gets each value
+         * prepared on its own (see call_flux_kernel()), as on the traversal of the interfaces.
          */
-        template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, std::size_t R, class Prediction, std::size_t d>
+        template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, class Prediction, std::size_t d>
         void apply_finer_flux_rows(const Kernel& kernel,
-                                   std::span<const FinerFluxRow<R>> flux_rows,
+                                   std::span<const FinerFluxRow<S>> flux_rows,
+                                   std::span<const std::size_t> pool,
                                    const std::vector<Prediction>& predictions,
                                    flux_direction<d> direction,
                                    const T* input,
@@ -313,7 +314,7 @@ namespace samurai
 
             std::array<const T*, S> values;
             std::array<T, output_n_comp> fine_flux;
-            for (const auto& [flux_row, delta_l] : flux_rows)
+            for (const auto& [flux_row, box_rows, delta_l] : flux_rows)
             {
                 const double h = flux_row.cell_length;
                 if (delta_l == 0)
@@ -333,6 +334,7 @@ namespace samurai
                 }
 
                 const auto& level_prediction = predictions[delta_l];
+                const auto rows              = cells_of(pool, box_rows);
                 const std::size_t n_rows     = level_prediction.box_rows();
                 const std::size_t n_x        = level_prediction.box_shape()[0];
                 const std::size_t n_fluxes   = level_prediction.n_fine_fluxes();
@@ -348,7 +350,7 @@ namespace samurai
                         {
                             for (std::size_t i_row = 0; i_row < n_rows; ++i_row)
                             {
-                                const T* first = input + (flux_row.stencil[i_row] + shift) * n_comp + c;
+                                const T* first = input + (rows[i_row] + shift) * n_comp + c;
                                 for (std::size_t i = 0; i < n_x; ++i)
                                 {
                                     box[i_row * n_x + i] = first[i * n_comp];
@@ -384,9 +386,10 @@ namespace samurai
         }
 
         // Turns the direction into a flux_direction, then runs the loop over the rows of a table with fluxes at finer levels.
-        template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, std::size_t R, class Prediction>
+        template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, class Prediction>
         void run_finer_flux_rows(const Kernel& kernel,
-                                 std::span<const FinerFluxRow<R>> flux_rows,
+                                 std::span<const FinerFluxRow<S>> flux_rows,
+                                 std::span<const std::size_t> pool,
                                  const std::vector<Prediction>& predictions,
                                  std::size_t d,
                                  const T* input,
@@ -396,7 +399,7 @@ namespace samurai
                 d,
                 [&](auto direction)
                 {
-                    apply_finer_flux_rows<dim, S, n_comp, output_n_comp>(kernel, flux_rows, predictions, direction, input, output);
+                    apply_finer_flux_rows<dim, S, n_comp, output_n_comp>(kernel, flux_rows, pool, predictions, direction, input, output);
                 });
         }
     }

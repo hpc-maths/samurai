@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -22,21 +23,20 @@
 namespace samurai::detail
 {
     /**
-     * Emits `emit_row(row, delta_l)` for the rows of the interfaces of `key` on `mesh`, a FluxRow<R> each. The fluxes of the
-     * interior interfaces of level l are computed delta_l = finer_level_delta(l, finer_level_flux, max_level) levels finer:
-     * with delta_l = 0, a row reads the cells of the stencil; with delta_l > 0, the rows of the coarse box boxes[delta_l]
-     * (see FinerLevelBox), which must hold the boxes of every such delta_l. The boundary interfaces are computed at their
-     * level, as the traversal of the interfaces does.
+     * Emits `emit_row(row, delta_l, box_rows)` for the rows of the interfaces of `key` on `mesh`, a FluxRow<S> each. The fluxes
+     * of the interior interfaces of level l are computed delta_l = finer_level_delta(l, finer_level_flux, max_level) levels
+     * finer. A row reads the cells of its stencil, and `box_rows` is empty, unless delta_l > 0 and `boxes` is not empty: it
+     * then reads the rows of the coarse box of boxes[delta_l] (see FinerLevelBox), `box_rows` holds the first cell of each
+     * of them and its stencil is unused. `boxes` holds a box per delta_l with fluxes at finer levels, and is empty without.
+     * The boundary interfaces are computed at their level, as the traversal of the interfaces does.
      */
-    template <std::size_t R, std::size_t S, std::size_t dim, class Mesh, class Box, class EmitRow>
+    template <std::size_t S, std::size_t dim, class Mesh, class Box, class EmitRow>
     void
     record_flux_rows(const Mesh& mesh, const FluxRowsKey<S, dim>& key, int finer_level_flux, const std::vector<Box>& boxes, EmitRow&& emit_row)
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
         using value_t   = typename Mesh::interval_t::value_t;
         using cell_t    = Cell<dim, typename Mesh::interval_t>;
-
-        static_assert(R >= S, "a row holds at least the cells of the stencil");
 
         const std::size_t d = key.d;
         Stencil<S, dim> offsets;
@@ -87,29 +87,24 @@ namespace samurai::detail
             return *index;
         };
 
-        // The first cell of each row of the coarse box read by the first interface of a row of delta_l > 0, from the cells of
-        // its stencil
-        auto box_row_cells = [&](std::size_t delta_l, const auto& stencil_cells)
+        // The first cell of each row of the coarse box `box` read by the first interface of a row, from the cells of its stencil
+        std::vector<cell_t> box_row_cells;
+        auto find_box_row_cells = [&](const auto& box, const auto& stencil_cells) -> const std::vector<cell_t>&
         {
-            std::array<cell_t, R> cells;
-            const auto& level_prediction = boxes[delta_l];
-            const auto& right            = stencil_cells[S / 2];
-            const auto& lca              = reference[right.level];
-            if (level_prediction.box_rows() > R)
+            const auto& right = stencil_cells[S / 2];
+            const auto& lca   = reference[right.level];
+            box_row_cells.resize(box.box_rows());
+            for (std::size_t i_row = 0; i_row < box.box_rows(); ++i_row)
             {
-                throw std::logic_error("The coarse box of a flux at a finer level has more rows than a flux row holds.");
-            }
-            for (std::size_t i_row = 0; i_row < level_prediction.box_rows(); ++i_row)
-            {
-                cell_t& cell = cells[i_row];
+                cell_t& cell = box_row_cells[i_row];
                 cell         = right;
                 for (std::size_t k = 0, rest = i_row; k < dim; ++k)
                 {
-                    cell.indices[k] += static_cast<value_t>(level_prediction.box_offset()[k]);
+                    cell.indices[k] += static_cast<value_t>(box.box_offset()[k]);
                     if (k > 0)
                     {
-                        cell.indices[k] += static_cast<value_t>(rest % level_prediction.box_shape()[k]);
-                        rest /= level_prediction.box_shape()[k];
+                        cell.indices[k] += static_cast<value_t>(rest % box.box_shape()[k]);
+                        rest /= box.box_shape()[k];
                     }
                 }
                 const auto at = find(lca, cell.indices);
@@ -119,17 +114,19 @@ namespace samurai::detail
                 }
                 cell.index = lca[0][static_cast<std::size_t>(at)].index + cell.indices[0];
             }
-            return cells;
+            return box_row_cells;
         };
 
-        // The rows of the n consecutive interfaces whose first interface reads the first `count` cells of `read`, each followed
-        // along x by `extent` more cells: one row if every cell they read or receive is stored consecutively, one row per
-        // interface otherwise. `receiving[side]` points to the cell of that side
-        // of the first interface, or is null for the side of a boundary interface without a cell, which receives nothing.
+        // The rows of the n consecutive interfaces whose first interface reads the cells of `read`, each followed along x by
+        // `extent` more cells: one row if every cell they read or receive is stored consecutively, one row per interface
+        // otherwise. The cells read are the stencil of the row, or the first cells of the rows of its box (`reads_box`).
+        // `receiving[side]` points to the cell of that side of the first interface, or is null for the side of a boundary
+        // interface without a cell, which receives nothing.
+        std::vector<std::size_t> box_rows;
         auto append_rows = [&](std::size_t n,
                                std::size_t delta_l,
                                const auto& read,
-                               std::size_t count,
+                               bool reads_box,
                                std::size_t extent,
                                const auto& receiving,
                                const std::array<ReceivingCellMode, 2>& mode,
@@ -140,7 +137,8 @@ namespace samurai::detail
             {
                 return;
             }
-            bool is_contiguous = true;
+            const std::size_t count = reads_box ? read.size() : S;
+            bool is_contiguous      = true;
             for (std::size_t s = 0; s < count && is_contiguous; ++s)
             {
                 is_contiguous = stored_consecutively(read[s], n - 1 + extent);
@@ -150,7 +148,12 @@ namespace samurai::detail
                 is_contiguous = receiving[side] == nullptr || stored_consecutively(*receiving[side], flux_row_step(mode[side], n - 1));
             }
 
-            FluxRow<R> row{};
+            FluxRow<S> row{};
+            if (reads_box)
+            {
+                row.stencil.fill(no_flux_cell); // unused
+            }
+            box_rows.resize(reads_box ? count : 0);
             row.cell_length          = cell_length;
             row.contribution_factor  = contribution_factor;
             row.interface_count      = is_contiguous ? n : 1;
@@ -160,9 +163,10 @@ namespace samurai::detail
             {
                 for (std::size_t s = 0; s < count; ++s)
                 {
-                    row.stencil[s] = index_at(read[s], ii);
+                    const std::size_t index                    = index_at(read[s], ii);
+                    (reads_box ? box_rows[s] : row.stencil[s]) = index;
                     // The extent of a cell is read from consecutive storage indices.
-                    if (!is_contiguous && extent > 0 && index_after(read[s], ii + extent) != row.stencil[s] + extent)
+                    if (!is_contiguous && extent > 0 && index_after(read[s], ii + extent) != index + extent)
                     {
                         throw std::runtime_error("The flux table of a scheme needs a row of cells that is not stored consecutively.");
                     }
@@ -172,7 +176,7 @@ namespace samurai::detail
                     row.receiving_cell[side] = receiving[side] == nullptr ? no_flux_cell
                                                                           : index_at(*receiving[side], flux_row_step(mode[side], ii));
                 }
-                emit_row(row, delta_l);
+                emit_row(row, delta_l, std::span<const std::size_t>(box_rows));
             }
         };
 
@@ -192,17 +196,17 @@ namespace samurai::detail
             const auto& cells = interface_it.cells();
             const std::array receiving{&cells[0], &cells[1]};
             const std::array contribution_factor{flux_h_factor<dim>(h_face, h_0), flux_h_factor<dim>(h_face, h_1)};
-            if (delta_l == 0)
+            if (delta_l == 0 || boxes.empty())
             {
-                append_rows(n, 0, stencil_it.cells(), S, 0, receiving, mode, h_face, contribution_factor);
+                append_rows(n, delta_l, stencil_it.cells(), false, 0, receiving, mode, h_face, contribution_factor);
             }
             else
             {
                 const auto& box = boxes[delta_l];
                 append_rows(n,
                             delta_l,
-                            box_row_cells(delta_l, stencil_it.cells()),
-                            box.box_rows(),
+                            find_box_row_cells(box, stencil_it.cells()),
+                            true,
                             box.box_shape()[0] - 1,
                             receiving,
                             mode,
@@ -275,7 +279,7 @@ namespace samurai::detail
             append_rows(stencil_it.interval().size(),
                         0,
                         stencil_it.cells(),
-                        S,
+                        false,
                         0,
                         receiving,
                         {ReceivingCellMode::consecutive, ReceivingCellMode::consecutive},
@@ -312,14 +316,14 @@ namespace samurai::detail
     {
         // No fluxes at finer levels: no box.
         const std::vector<FinerLevelBox<dim, 2, 0>> no_box;
-        record_flux_rows<S>(mesh,
-                            *this,
-                            0,
-                            no_box,
-                            [&](const entry_type& row, std::size_t)
-                            {
-                                emit(row);
-                            });
+        record_flux_rows(mesh,
+                         *this,
+                         0,
+                         no_box,
+                         [&](const entry_type& row, std::size_t, std::span<const std::size_t>)
+                         {
+                             emit(row);
+                         });
     }
 
     template <std::size_t S, std::size_t dim, std::size_t radius>
@@ -329,13 +333,22 @@ namespace samurai::detail
         // The boxes of the delta_l the mesh reaches: their geometry only, the coefficients of the prediction are not needed to
         // record the rows.
         const auto boxes = finer_level_items<FinerLevelBox<dim, S, radius>>(interfaces.d, finer_level_max_delta(mesh, finer_levels()));
-        record_flux_rows<finer_flux_row_cells<dim, S, radius>()>(mesh,
-                                                                 interfaces,
-                                                                 finer_levels(),
-                                                                 boxes,
-                                                                 [&](const auto& row, std::size_t delta_l)
-                                                                 {
-                                                                     emit(entry_type{row, delta_l});
-                                                                 });
+        record_flux_rows(mesh,
+                         interfaces,
+                         finer_levels(),
+                         boxes,
+                         [&](const FluxRow<S>& row, std::size_t delta_l, std::span<const std::size_t> box_rows)
+                         {
+                             PoolRange range{.first = 0, .count = 0};
+                             if (!box_rows.empty())
+                             {
+                                 range = emit.new_range();
+                                 for (const auto index : box_rows)
+                                 {
+                                     emit.add(range, index);
+                                 }
+                             }
+                             emit(entry_type{row, range, delta_l});
+                         });
     }
 }
