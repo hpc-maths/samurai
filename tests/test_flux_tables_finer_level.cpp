@@ -216,6 +216,36 @@ namespace samurai
                       });
     }
 
+    // With a prediction stencil radius of 0 and at most 4 cells, the fluxes at finer levels copy the coarse stencil values:
+    // the tables compute them too, for a stencil of any size, and hold no box row
+    TEST(flux_tables_finer_level, copied_values)
+    {
+        with_box_mesh<0>(2,
+                         [&](auto& mesh)
+                         {
+                             expect_tables_same_as_legacy_for_every_setting<2>(mesh);
+                             expect_tables_same_as_legacy_for_every_setting<3>(mesh);
+                             expect_tables_same_as_legacy_for_every_setting<4>(mesh);
+
+                             using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                             auto scheme = make_test_scheme<Field, 3>();
+                             for (std::size_t d = 0; d < 2; ++d)
+                             {
+                                 const auto key    = detail::make_finer_flux_rows_key<0>(d, scheme.flux_definition()[d].stencil, true, -1);
+                                 const auto& table = mesh.entry_tables().get(key, mesh);
+                                 EXPECT_TRUE(table.pool.empty());
+#ifndef SAMURAI_WITH_MPI // a subdomain may hold the finest level only
+                                 bool has_finer_rows = false;
+                                 for (const auto& row : table.entries)
+                                 {
+                                     has_finer_rows = has_finer_rows || row.delta_l > 0;
+                                 }
+                                 EXPECT_TRUE(has_finer_rows);
+#endif
+                             }
+                         });
+    }
+
     TEST(flux_tables_finer_level, same_as_legacy_1d)
     {
         with_1d_mesh(
@@ -315,11 +345,20 @@ namespace samurai
                           evaluate(kernel, input);
                           expect_tables_used(kernel);
 
-                          // a stencil of odd size: the tables do not compute its fluxes at finer levels
+                          // a stencil of odd size whose values are predicted: no path computes its fluxes at finer levels
                           using odd_cfg = FluxConfig<SchemeType::NonLinear, 3, Field, Field>;
                           EXPECT_EQ(detail::flux_tables_fallback<odd_cfg>(mesh, -1, 0), FluxTablesFallback::finer_level_flux);
                           EXPECT_EQ(detail::flux_tables_fallback<odd_cfg>(mesh, 0, 0), FluxTablesFallback::none);
                       });
+
+        // the same stencil with copied values: the tables compute them
+        with_box_mesh<0>(2,
+                         [&](auto& mesh)
+                         {
+                             using Field   = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
+                             using odd_cfg = FluxConfig<SchemeType::NonLinear, 3, Field, Field>;
+                             EXPECT_EQ(detail::flux_tables_fallback<odd_cfg>(mesh, -1, 0), FluxTablesFallback::none);
+                         });
 
         // a periodic direction
         with_periodic_mesh({true, false},

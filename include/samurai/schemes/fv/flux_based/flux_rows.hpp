@@ -117,7 +117,8 @@ namespace samurai::detail
     /**
      * A row of interfaces whose fluxes are computed `delta_l` levels finer, at the cell length `row.cell_length` of that
      * level, with contribution factors that take it into account. The stencil values of their fine fluxes are
-     *   - with delta_l = 0: the values of the stencil cells `row.stencil`, as in a FluxRow, and `box_rows` is empty;
+     *   - with delta_l = 0, or when the fluxes at finer levels copy them (finer_level_values_copied): the values of the
+     *     stencil cells `row.stencil`, as in a FluxRow, and `box_rows` is empty;
      *   - otherwise, predicted from a box of coarse cells (see FinerLevelBox): `box_rows` holds, in the pool of the table,
      *     the storage index of the first cell of each row of the box of the first interface, and the interface ii reads
      *     the cells ii further, as in a FluxRow. `row.stencil` is then unused, set to no_flux_cell.

@@ -103,9 +103,9 @@ namespace samurai
 
         static constexpr auto prediction_radius = static_cast<std::size_t>(mesh_t::config_t::prediction_stencil_radius);
 
-        // With a prediction stencil radius of 0 and at most 4 cells, the fine stencil values are copies of
-        // the coarse ones; they are predicted otherwise.
-        static constexpr bool copies_coarse_values = prediction_radius == 0 && stencil_size <= 4;
+        // With a prediction stencil radius of 0 and at most 4 cells, the fluxes at finer levels copy the values of the coarse
+        // stencil (see detail::finer_level_values_copied); they predict them otherwise.
+        static constexpr bool copies_coarse_values = detail::finer_level_values_copied<stencil_size, prediction_radius>;
 
         using prediction_t = detail::FinerLevelPrediction<dim, stencil_size, prediction_radius>;
 

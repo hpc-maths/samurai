@@ -129,6 +129,21 @@ namespace samurai::detail
     }
 
     /**
+     * Whether the fluxes at finer levels copy the values of the coarse stencil instead of predicting them: the choice of the
+     * scheme for a prediction stencil radius of 0 and at most 4 cells. Each fine flux of an interface is then the flux of
+     * its coarse stencil, at the cell length of the finer level.
+     */
+    template <std::size_t stencil_size, std::size_t radius>
+    inline constexpr bool finer_level_values_copied = radius == 0 && stencil_size <= 4;
+
+    /**
+     * Whether the fluxes at finer levels are implemented for a stencil of stencil_size cells: predicted values need an even
+     * stencil, half of it on each side of the interface; copied values take any stencil.
+     */
+    template <std::size_t stencil_size, std::size_t radius>
+    inline constexpr bool finer_level_flux_implemented = stencil_size % 2 == 0 || finer_level_values_copied<stencil_size, radius>;
+
+    /**
      * The geometry of the prediction of the stencil values of the fine fluxes of an interface of direction d, delta_l > 0
      * levels finer (see FinerLevelPrediction): the box of coarse cells it reads, without the coefficients.
      */
@@ -136,6 +151,8 @@ namespace samurai::detail
     class FinerLevelBox
     {
       public:
+
+        static constexpr std::size_t prediction_stencil_radius = radius;
 
         FinerLevelBox() = default;
 
