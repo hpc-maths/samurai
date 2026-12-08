@@ -9,11 +9,13 @@
 #include <cassert>
 #include <cstddef>
 #include <limits>
+#include <span>
 #include <utility>
 #include <vector>
 
 #include "../../../numeric/prediction.hpp"
 #include "../../../reconstruction.hpp"
+#include "../../../samurai_config.hpp"
 
 // The prediction of the stencil values of the fluxes at finer levels (--finer-level-flux): the flux through an
 // interface of level l is the sum of the fluxes through its children at level l + delta_l, each computed on
@@ -234,6 +236,73 @@ namespace samurai::detail
     }
 
     /**
+     * The stencil values of the fine fluxes of an interface: [fine flux][stencil cell][component], as the flux tables pass
+     * them to a flux kernel. The traversal of the interfaces has them in the same order, as the StencilValues its flux
+     * function takes (see FinerLevelPrediction::predict_fine_stencils()).
+     */
+    template <class T, std::size_t stencil_size, std::size_t n_comp>
+    class FineStencilValues
+    {
+      public:
+
+        using cell_values_t    = std::array<T, n_comp>;
+        using stencil_values_t = std::array<cell_values_t, stencil_size>;
+
+        void resize(std::size_t n_fine_fluxes)
+        {
+            m_values.resize(n_fine_fluxes);
+        }
+
+        std::size_t size() const
+        {
+            return m_values.size();
+        }
+
+        stencil_values_t& operator[](std::size_t fine_flux)
+        {
+            return m_values[fine_flux];
+        }
+
+        const stencil_values_t& operator[](std::size_t fine_flux) const
+        {
+            return m_values[fine_flux];
+        }
+
+        // The values of each stencil cell of a fine flux, as a flux kernel reads them
+        std::array<const T*, stencil_size> pointers(std::size_t fine_flux) const
+        {
+            std::array<const T*, stencil_size> values;
+            for (std::size_t s = 0; s < stencil_size; ++s)
+            {
+                values[s] = m_values[fine_flux][s].data();
+            }
+            return values;
+        }
+
+      private:
+
+        std::vector<stencil_values_t> m_values;
+    };
+
+    /**
+     * The flux of an interface as the sum of its n_fine_fluxes fine fluxes: `flux_of(f, flux)` computes the fine flux f
+     * and `add(sum, flux)` adds it to the sum, `fine_flux` holding each fine flux after the first. The fine fluxes are
+     * computed in their order and added in this order, the first one being the start of the sum: the traversal of the
+     * interfaces and the flux tables sum them here, so that they round alike.
+     */
+    template <class Flux, class FluxOf, class Add>
+    SAMURAI_ALWAYS_INLINE void
+    evaluate_and_sum_fine_fluxes(std::size_t n_fine_fluxes, Flux& sum, Flux& fine_flux, FluxOf&& flux_of, Add&& add)
+    {
+        flux_of(std::size_t{0}, sum);
+        for (std::size_t f = 1; f < n_fine_fluxes; ++f)
+        {
+            flux_of(f, fine_flux);
+            add(sum, fine_flux);
+        }
+    }
+
+    /**
      * The stencil values of the fine fluxes of an interface of direction d, delta_l > 0 levels finer: stencil_size fine cells,
      * half on each side of the interface, for each of the 2^((dim-1) delta_l) children of the interface.
      *
@@ -344,6 +413,60 @@ namespace samurai::detail
                 inner *= across.n_rows;
             }
             return buf.in;
+        }
+
+        /**
+         * The stencil values of the fine fluxes of an interface, each component predicted from its box. `rows` holds the
+         * storage index of the first cell of each row of the box of the first interface of a row of interfaces, x fastest; the
+         * interface `shift` reads box_shape()[0] consecutive cells from each, `shift` cells further. `read(index, c)` gives the
+         * component c of the cell of storage index `index`, `write(f, s, c, value)` sets the component c of the stencil cell s
+         * of the fine flux f: the only parts that depend on where the values are stored.
+         */
+        template <class T, std::size_t n_comp, class ReadValue, class WriteValue>
+        void predict_fine_stencils(std::span<const std::size_t> rows, std::size_t shift, ReadValue&& read, WriteValue&& write) const
+        {
+            thread_local std::vector<T> box;
+
+            assert(rows.size() == box_rows());
+            const std::size_t n_x      = box_shape()[0];
+            const std::size_t n_fluxes = n_fine_fluxes();
+            box.resize(rows.size() * n_x);
+            for (std::size_t c = 0; c < n_comp; ++c)
+            {
+                for (std::size_t i_row = 0; i_row < rows.size(); ++i_row)
+                {
+                    const std::size_t first = rows[i_row] + shift;
+                    for (std::size_t i = 0; i < n_x; ++i)
+                    {
+                        box[i_row * n_x + i] = read(first + i, c);
+                    }
+                }
+                const auto& predicted = predict(box);
+                for (std::size_t f = 0; f < n_fluxes; ++f)
+                {
+                    for (std::size_t s = 0; s < stencil_size; ++s)
+                    {
+                        write(f, s, c, predicted[f][s]);
+                    }
+                }
+            }
+        }
+
+        // The same into FineStencilValues
+        template <class T, std::size_t n_comp, class ReadValue>
+        void predict_fine_stencils(std::span<const std::size_t> rows,
+                                   std::size_t shift,
+                                   ReadValue&& read,
+                                   FineStencilValues<T, stencil_size, n_comp>& fine_stencils) const
+        {
+            fine_stencils.resize(n_fine_fluxes());
+            predict_fine_stencils<T, n_comp>(rows,
+                                             shift,
+                                             std::forward<ReadValue>(read),
+                                             [&](std::size_t f, std::size_t s, std::size_t c, T value)
+                                             {
+                                                 fine_stencils[f][s][c] = value;
+                                             });
         }
 
       private:

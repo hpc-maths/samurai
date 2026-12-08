@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../../../samurai_config.hpp"
+#include "finer_level_prediction.hpp"
 #include "flux_rows.hpp"
 
 // Flux kernels: the flux through one interface, as a functor whose type the compiler knows, and the
@@ -208,6 +209,41 @@ namespace samurai
             }
         }
 
+        // Calls a kernel on the raw values of the stencil cells: a kernel that prepares its values gets each one prepared
+        // first. For the paths that do not run the table loop.
+        template <std::size_t dim, std::size_t S, std::size_t n_comp, class T, class Kernel, std::size_t d>
+        void call_flux_kernel(const Kernel& kernel, flux_direction<d> direction, const std::array<const T*, S>& raw, double h, T* flux)
+        {
+            if constexpr (preparing_flux_kernel<Kernel, T, dim>)
+            {
+                std::array<std::array<T, n_comp>, S> prepared;
+                std::array<const T*, S> values;
+                for (std::size_t s = 0; s < S; ++s)
+                {
+                    kernel.prepare(direction, raw[s], 1, prepared[s].data());
+                    values[s] = prepared[s].data();
+                }
+                kernel(direction, values, h, flux);
+            }
+            else
+            {
+                kernel(direction, raw, h, flux);
+            }
+        }
+
+        // Adds a fine flux to the sum of the fine fluxes of an interface (see evaluate_and_sum_fine_fluxes()).
+        struct AddFineFlux
+        {
+            template <class T, std::size_t output_n_comp>
+            SAMURAI_ALWAYS_INLINE void operator()(std::array<T, output_n_comp>& sum, const std::array<T, output_n_comp>& fine_flux) const
+            {
+                for (std::size_t c = 0; c < output_n_comp; ++c)
+                {
+                    sum[c] += fine_flux[c];
+                }
+            }
+        };
+
         // The flux of the next interface of a row of stencil cells: `values` point to the cells of the stencil of that
         // interface, then move on to the next one. A function object rather than a lambda: its call is always inlined into
         // the loop of add_row_fluxes(), with `values` kept by value, where gcc leaves a lambda as a call and the flux loop
@@ -266,38 +302,58 @@ namespace samurai
                                          apply_flux_rows<S, n_comp, output_n_comp>(kernel, flux_rows, direction, prepared, output);
                                      });
         }
-
-        // Calls a kernel on the raw values of the stencil cells: a kernel that prepares its values gets each one prepared
-        // first. For the paths that do not run the table loop.
-        template <std::size_t dim, std::size_t S, std::size_t n_comp, class T, class Kernel, std::size_t d>
-        void call_flux_kernel(const Kernel& kernel, flux_direction<d> direction, const std::array<const T*, S>& raw, double h, T* flux)
-        {
-            if constexpr (preparing_flux_kernel<Kernel, T, dim>)
-            {
-                std::array<std::array<T, n_comp>, S> prepared;
-                std::array<const T*, S> values;
-                for (std::size_t s = 0; s < S; ++s)
-                {
-                    kernel.prepare(direction, raw[s], 1, prepared[s].data());
-                    values[s] = prepared[s].data();
-                }
-                kernel(direction, values, h, flux);
-            }
-            else
-            {
-                kernel(direction, raw, h, flux);
-            }
-        }
     }
 
     namespace detail
     {
+        // The flux of the next interface of a row whose fine stencil values are predicted (see FinerFluxRow): the prediction
+        // of its fine stencils from the rows of its box, then its fine fluxes, summed. The kernel reads the raw predicted
+        // values: a kernel that prepares its values gets each one prepared on its own (see call_flux_kernel()). Its call is
+        // inlined into the loop of add_row_fluxes(), as the one of StencilFluxOf: left as a call, gcc inlines the rest
+        // otherwise, and the rows of a std::function flux are up to 15 % slower.
+        template <std::size_t dim, std::size_t n_comp, class T, std::size_t S, class Kernel, std::size_t d, class Prediction>
+        struct PredictedFineFluxesOf
+        {
+            const Kernel& kernel;
+            flux_direction<d> direction;
+            const Prediction& prediction;
+            std::span<const std::size_t> box_rows;
+            const T* input;
+            double h;
+            FineStencilValues<T, S, n_comp>& fine_stencils;
+            std::size_t shift = 0; // the interface in the row
+
+            template <class Flux>
+            SAMURAI_ALWAYS_INLINE void operator()(Flux& flux)
+            {
+                prediction.predict_fine_stencils(
+                    box_rows,
+                    shift,
+                    [this](std::size_t index, std::size_t c)
+                    {
+                        return input[index * n_comp + c];
+                    },
+                    fine_stencils);
+                Flux fine_flux;
+                evaluate_and_sum_fine_fluxes(
+                    prediction.n_fine_fluxes(),
+                    flux,
+                    fine_flux,
+                    [&](std::size_t f, Flux& fine)
+                    {
+                        call_flux_kernel<dim, S, n_comp>(kernel, direction, fine_stencils.pointers(f), h, fine.data());
+                    },
+                    AddFineFlux{});
+                ++shift;
+            }
+        };
+
         /**
          * The loop over the rows of a table with fluxes at finer levels (see FinerFluxRow). A row of delta_l = 0 calls the kernel
-         * on its stencil cells. A row of delta_l > 0 predicts, at each interface, the stencil values of its fine fluxes from the
-         * coarse box of predictions[delta_l], whose rows it holds in the pool, calls the kernel on each of them and adds the fine fluxes,
-         * in their order, before the contributions. The kernel reads the raw input: a kernel that prepares its values gets each value
-         * prepared on its own (see call_flux_kernel()), as on the traversal of the interfaces.
+         * on its stencil cells. A row of delta_l > 0 predicts the stencil values of the fine fluxes of each interface from its box
+         * with predictions[delta_l] (see PredictedFineFluxesOf), calls the kernel on each of them and adds the fine fluxes, in
+         * their order, before the contributions. The kernel reads the raw input: a kernel that prepares its values gets each
+         * value prepared on its own (see call_flux_kernel()), as on the traversal of the interfaces.
          */
         template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, class Prediction, std::size_t d>
         void apply_finer_flux_rows(const Kernel& kernel,
@@ -308,21 +364,18 @@ namespace samurai
                                    const T* input,
                                    T* output)
         {
-            using cell_values_t = std::array<T, n_comp>;
-            thread_local std::vector<T> box;
-            thread_local std::vector<std::array<cell_values_t, S>> fine_values; // [fine flux][stencil cell][component]
+            thread_local FineStencilValues<T, S, n_comp> fine_stencils;
 
-            std::array<const T*, S> values;
-            std::array<T, output_n_comp> fine_flux;
             for (const auto& [flux_row, box_rows, delta_l] : flux_rows)
             {
-                const double h = flux_row.cell_length;
                 if (delta_l == 0)
                 {
+                    std::array<const T*, S> values;
                     for (std::size_t s = 0; s < S; ++s)
                     {
                         values[s] = input + flux_row.stencil[s] * n_comp;
                     }
+                    const double h = flux_row.cell_length;
                     add_row_fluxes<output_n_comp>(flux_row,
                                                   output,
                                                   [&](auto& flux)
@@ -330,58 +383,19 @@ namespace samurai
                                                       call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, flux.data());
                                                       next_interface<n_comp>(values);
                                                   });
-                    continue;
                 }
-
-                const auto& level_prediction = predictions[delta_l];
-                const auto rows              = cells_of(pool, box_rows);
-                const std::size_t n_rows     = level_prediction.box_rows();
-                const std::size_t n_x        = level_prediction.box_shape()[0];
-                const std::size_t n_fluxes   = level_prediction.n_fine_fluxes();
-                box.resize(n_rows * n_x);
-                fine_values.resize(n_fluxes);
-                std::size_t shift = 0; // the interface in the row
-                add_row_fluxes<output_n_comp>(
-                    flux_row,
-                    output,
-                    [&](auto& flux)
-                    {
-                        for (std::size_t c = 0; c < n_comp; ++c)
-                        {
-                            for (std::size_t i_row = 0; i_row < n_rows; ++i_row)
-                            {
-                                const T* first = input + (rows[i_row] + shift) * n_comp + c;
-                                for (std::size_t i = 0; i < n_x; ++i)
-                                {
-                                    box[i_row * n_x + i] = first[i * n_comp];
-                                }
-                            }
-                            const auto& predicted = level_prediction.predict(box);
-                            for (std::size_t f = 0; f < n_fluxes; ++f)
-                            {
-                                for (std::size_t s = 0; s < S; ++s)
-                                {
-                                    fine_values[f][s][c] = predicted[f][s];
-                                }
-                            }
-                        }
-                        for (std::size_t f = 0; f < n_fluxes; ++f)
-                        {
-                            for (std::size_t s = 0; s < S; ++s)
-                            {
-                                values[s] = fine_values[f][s].data();
-                            }
-                            call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, f == 0 ? flux.data() : fine_flux.data());
-                            if (f > 0)
-                            {
-                                for (std::size_t c = 0; c < output_n_comp; ++c)
-                                {
-                                    flux[c] += fine_flux[c];
-                                }
-                            }
-                        }
-                        ++shift;
-                    });
+                else
+                {
+                    assert(delta_l < predictions.size() && box_rows.count == predictions[delta_l].box_rows());
+                    PredictedFineFluxesOf<dim, n_comp, T, S, Kernel, d, Prediction> flux_of{kernel,
+                                                                                            direction,
+                                                                                            predictions[delta_l],
+                                                                                            cells_of(pool, box_rows),
+                                                                                            input,
+                                                                                            flux_row.cell_length,
+                                                                                            fine_stencils};
+                    add_row_fluxes<output_n_comp>(flux_row, output, flux_of);
+                }
             }
         }
 
