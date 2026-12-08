@@ -189,8 +189,8 @@ The two scheme classes and the two paths give four combinations:
 
 | | Flux tables | Legacy traversal |
 | --- | --- | --- |
-| `FluxBasedScheme` | **Called per interface:** `FunctionFluxKernel<cfg>`, wrapping `cons_flux_function`. **Per interface:** copy of the `S` values into a `StencilValues`, one `std::function` call, copy of the flux out. **Direction:** made compile-time in `run_flux_rows`, then ignored by the function. **`prepare`:** none. **Restrictions:** conservative flux only, no parameter field, no periodic direction, fluxes at finer levels only with an even stencil, predicted values and a prediction box within the ghosts, not requested by default, `data.cells` default-constructed (see the warning in {ref}`reference-flux-based-fallback`). | **Called per interface:** `applied_flux_function(d)`, a `std::function`. **Per interface:** the iterators give the stencil cells, their values are copied into a `StencilValues`, one `std::function` call, contributions added with `omp atomic`. **Direction:** not passed. **`prepare`:** none. **Restrictions:** none; this path handles non-conservative fluxes, fluxes at finer levels, periodic directions and parameter fields. |
-| `FluxKernelScheme` | **Called per interface:** the kernel itself, inlined in the loop. **Per interface:** one call on pointers into the input or the prepared buffer, no copy. **Direction:** made compile-time once per table, in `run_flux_rows`. **`prepare`:** once per stored cell, before the loop. **Restrictions:** those of the class (no parameter field, xtensor fields, both checked at compile time); no periodic direction; fluxes at finer levels only with an even stencil, predicted values and a prediction box within the ghosts. | **Called per interface:** `KernelFluxFunction<cfg, Kernel, d>`, through the legacy adapter, a `FluxBasedScheme` built on the first fallback of the `Explicit`. **Per interface:** values copied into arrays, then `call_flux_kernel`. **Direction:** made compile-time once per direction and call, before the traversal. **`prepare`:** each stencil cell, at each interface. **Restrictions:** those of the class only (no parameter field, xtensor fields); handles fluxes at finer levels and periodic directions. |
+| `FluxBasedScheme` | **Called per interface:** `FunctionFluxKernel<cfg>`, wrapping `cons_flux_function`. **Per interface:** copy of the `S` values into a `StencilValues`, one `std::function` call, copy of the flux out. **Direction:** made compile-time in `run_flux_rows`, then ignored by the function. **`prepare`:** none. **Restrictions:** conservative flux only, no parameter field, no periodic direction, fluxes at finer levels only where the legacy traversal computes them (an even stencil, or copied values) and with a prediction box within the ghosts, not requested by default, `data.cells` default-constructed (see the warning in {ref}`reference-flux-based-fallback`). | **Called per interface:** `applied_flux_function(d)`, a `std::function`. **Per interface:** the iterators give the stencil cells, their values are copied into a `StencilValues`, one `std::function` call, contributions added with `omp atomic`. **Direction:** not passed. **`prepare`:** none. **Restrictions:** none; this path handles non-conservative fluxes, fluxes at finer levels, periodic directions and parameter fields. |
+| `FluxKernelScheme` | **Called per interface:** the kernel itself, inlined in the loop. **Per interface:** one call on pointers into the input or the prepared buffer, no copy. **Direction:** made compile-time once per table, in `run_flux_rows`. **`prepare`:** once per stored cell, before the loop. **Restrictions:** those of the class (no parameter field, xtensor fields, both checked at compile time); no periodic direction; fluxes at finer levels only where the legacy traversal computes them (an even stencil, or copied values) and with a prediction box within the ghosts. | **Called per interface:** `KernelFluxFunction<cfg, Kernel, d>`, through the legacy adapter, a `FluxBasedScheme` built on the first fallback of the `Explicit`. **Per interface:** values copied into arrays, then `call_flux_kernel`. **Direction:** made compile-time once per direction and call, before the traversal. **`prepare`:** each stencil cell, at each interface. **Restrictions:** those of the class only (no parameter field, xtensor fields); handles fluxes at finer levels and periodic directions. |
 
 `Explicit<FluxKernelScheme>` keeps its adapter in a `std::shared_ptr`.
 Before each use it copies into the adapter the direction and the stencil of `d` and the settings of the scheme (`copy_flux_settings`), so a change the user made between two calls is never missed.
@@ -228,12 +228,12 @@ The boundary fluxes are always computed at the level of their cell, whatever `fi
 
 With `enable_finer_level_flux`, an interface between cells of level $l$ (or a level jump whose finer side is $l$) has its flux computed at the level `detail::get_dest_level(l, finer_level_flux, max_level)`: `max_level` for `-1`, `min(l + finer_level_flux, max_level)` otherwise.
 `FluxParameters::set_level` derives from it `delta_l = detail::finer_level_delta(l, finer_level_flux, max_level)`, the number of levels up, and `n_fine_fluxes` $= 2^{(\text{dim}-1)\,\delta_l}$, the number of fine interfaces that cover the interface.
-For each interface, `process_interior_interfaces` computes the flux of each fine interface, sums them in the order of the fine interfaces, then multiplies the sum by the factor of each side and passes it to `contrib` once per side; `h_face`, in the factors and in `data.cell_length`, is the cell length of the destination level.
+For each interface, `process_interior_interfaces` computes the flux of each fine interface, sums them in the order of the fine interfaces with `detail::evaluate_and_sum_fine_fluxes`, then multiplies the sum by the factor of each side and passes it to `contrib` once per side; `h_face`, in the factors and in `data.cell_length`, is the cell length of the destination level.
 
-`compute_stencil_values` fills one `StencilValues<cfg>` per fine interface:
+The stencil values of the fine interfaces are:
 
-- when `delta_l` is 0, or when the prediction stencil radius of the mesh is 0 and `stencil_size` is at most 4, it copies the values of the coarse stencil cells;
-- otherwise it predicts them with `detail::FinerLevelPrediction<dim, stencil_size, radius>` (`finer_level_prediction.hpp`), built by `set_level` for the direction and `delta_l` of the level.
+- when `delta_l` is 0, or when the values are copied (`detail::finer_level_values_copied`: a prediction stencil radius of 0 and at most 4 cells), the values of the coarse stencil cells, the same for every fine interface;
+- otherwise predicted with `detail::FinerLevelPrediction<dim, stencil_size, radius>` (`finer_level_prediction.hpp`), into one `StencilValues<cfg>` per fine interface, the form the flux function takes. The predictions of the direction are built once per traversal, one per `delta_l` (`detail::finer_level_items`), and `set_level` points to the one of the level.
 
 `FinerLevelPrediction` is the prediction of radius `prediction_stencil_radius` written as a tensor product of two dense 1D matrices (`detail::PredictionMatrix1D`, built by `detail::prediction_matrix_1d`):
 
@@ -241,16 +241,18 @@ For each interface, `process_interior_interfaces` computes the flux of each fine
 - `across`, in each other direction, gives the $2^{\delta_l}$ children of a coarse cell; 1D has none.
 
 The columns of each matrix are exactly the coarse cells its rows read, so the prediction of an interface reads a box of coarse cells: `box_offset()` is its first cell, as an offset from the cell right of the interface (the stencil cell `stencil_size / 2`), and `box_shape()` its number of cells in each direction.
+This geometry is `detail::FinerLevelBox`, the base of `FinerLevelPrediction`, which computes it from the prediction maps without building the coefficients: what the recording of a table and the fallback decision need.
 `predict(box)` takes the values of one component on that box, x fastest, applies `along`, then `across` in each other direction, lowest first, and returns the `stencil_size` fine values of each fine interface; the fine interface `c1 + n_children * c2` uses the children `c1` and `c2` in the other directions.
 
 The interfaces of an interval advance along x and share the rows of their boxes: `find_coarse_box_rows` looks up, once per interval, the storage index of the first cell of each row of the box of its first interface, and the interface `ii` reads `n_x` cells from each row, `ii` cells further.
-`predict_stencil_values` copies them into a `thread_local` box, one component at a time, and calls `predict`.
+`FinerLevelPrediction::predict_fine_stencils(rows, ii, read, write)` copies them into a `thread_local` box, one component at a time, calls `predict` and writes the fine stencil values, `[fine flux][stencil cell][component]`; `read(index, c)` reads the component `c` of a stored cell and `write(f, s, c, value)` writes a value, through the field and into `StencilValues<cfg>` on the traversal, through a pointer and into a `detail::FineStencilValues` on the tables: the only parts of the prediction that differ between the two.
+Writing the values once, where the flux function reads them, matters: predicting into a `FineStencilValues` and copying it into the `StencilValues` makes the traversal of the 2D WENO5 Burgers demo 4 % slower.
 
 The prediction needs an even `stencil_size`.
-`Explicit` for `NonLinear` instantiates `_apply<true>` only when `finer_level_flux_supported` holds (an even stencil size, or a prediction stencil radius of 0 and at most 4 cells), and throws `std::runtime_error` when fluxes at finer levels are asked for on any other scheme.
+`Explicit` for `NonLinear` instantiates `_apply<true>` only when `detail::finer_level_flux_implemented` holds (an even stencil size, or copied values), and throws `std::runtime_error` when fluxes at finer levels are asked for on any other scheme.
 
-The flux tables compute the fluxes at finer levels with the same prediction, from a table of their own per setting of `finer_level_flux()` (see {ref}`reference-flux-based-finer-level-tables`).
-They do not compute them when the stencil size is odd or the values are copied (reason `finer_level_flux`), nor when the box of the prediction reaches beyond the ghost width of the mesh (reason `prediction_beyond_ghosts`): the direction then runs the legacy traversal.
+The flux tables compute the fluxes at finer levels with the same prediction, or the same copies, from a table of their own per setting of `finer_level_flux()` (see {ref}`reference-flux-based-finer-level-tables`).
+They do not compute them where no path does, an odd stencil size whose values are predicted (reason `finer_level_flux`), nor when the box of the prediction reaches beyond the ghost width of the mesh (reason `prediction_beyond_ghosts`): the direction then runs the legacy traversal.
 
 (reference-flux-based-tables)=
 
@@ -348,28 +350,29 @@ With `finer_level_flux()` not 0, a direction reads another table, keyed by `deta
 | `finer_level_flux` | `finer_level_flux()`, as two's complement |
 
 `detail::make_finer_flux_rows_key<radius>(d, stencil, include_boundary, finer_level_flux)` builds it, so each setting has a table of its own.
-Its entries are `detail::FinerFluxRow<R>`: a `FluxRow<R>` and the `delta_l` of its interfaces.
-`R`, `detail::finer_flux_row_cells<dim, S, radius>()`, bounds the number of rows of the box of every direction and every `delta_l`, and the stencil size.
+Its entries are `detail::FinerFluxRow<S>`: a `FluxRow<S>`, a `PoolRange box_rows` in the pool of the table (see `tables/entry_table.hpp`) and the `delta_l` of its interfaces.
+A row holds the box rows it reads and no more: `box_rows.count` is the `box_rows()` of the box of its `delta_l`, 0 for a row that reads its stencil.
 
-| `delta_l` of the row | `row.stencil[i]` for the first interface | The interface `ii` reads |
+| Row | What the first interface reads | The interface `ii` reads |
 | --- | --- | --- |
-| 0 | the stencil cell `i`, for `i < S` | the stencil cells `ii` further, as a `FluxRow` |
-| > 0 | the first cell of the row `i` of the coarse box of `FinerLevelPrediction`, for `i < box_rows()` | `box_shape()[0]` consecutive cells from `row.stencil[i] + ii` |
+| `delta_l` 0, or copied values | the stencil cells `row.stencil`, `box_rows` empty | the stencil cells `ii` further, as a `FluxRow` |
+| `delta_l` > 0, predicted values | the first cell of each row of the coarse box of `FinerLevelBox`, `cells_of(pool, box_rows)`; `row.stencil` unused, `no_flux_cell` | `box_shape()[0]` consecutive cells from each of them plus `ii` |
 
 `cell_length` is the cell length of the destination level, and the contribution factors are `flux_h_factor(h_face, h_cell)` with that length, as on the legacy traversal.
 
 **Recording.**
-`FluxRowsKey::produce` and `FinerFluxRowsKey::produce` share `detail::record_flux_rows`, which visits the interfaces as described in {ref}`reference-flux-based-recording`; the first passes no prediction and `finer_level_flux` 0.
-`FinerFluxRowsKey::produce` builds a `FinerLevelPrediction` for each `delta_l` from 1 to `max_level - min_level` of the mesh.
+`FluxRowsKey::produce` and `FinerFluxRowsKey::produce` share `detail::record_flux_rows`, which visits the interfaces as described in {ref}`reference-flux-based-recording`; the first passes no box and `finer_level_flux` 0.
+`FinerFluxRowsKey::produce` builds the `FinerLevelBox` of each `delta_l` the mesh reaches, from 1 to `detail::finer_level_max_delta(mesh, finer_level_flux)`, and none when the values are copied; it opens a range of the pool for each row that reads a box (`emit.new_range()`, `emit.add()`).
 For an interface of level $l$ (the finer side of a level jump), the recorder computes `delta_l = finer_level_delta(l, finer_level_flux, max_level)`; when it is not 0, it looks up the first cell of each row of the box in the reference mesh of $l$.
 A row covers the interfaces of an interval when, besides the stencil or receiving cells, the `box_shape()[0] - 1` cells after the last interface are stored consecutively; otherwise it emits one row per interface, each of whose box rows must still be stored consecutively, or `produce` throws `std::runtime_error("The flux table of a scheme needs a row of cells that is not stored consecutively.")`.
 The boundary interfaces have `delta_l` 0, since the legacy traversal computes them at their level.
 
 **Reading.**
-`apply_flux_tables` builds this key, the predictions of the direction (`detail::finer_level_predictions<cfg>`) and calls `detail::run_finer_flux_rows`, which turns `d` into a `flux_direction<d>` once per table and calls `detail::apply_finer_flux_rows`.
-For a row of `delta_l` 0, it calls the kernel on the stencil cells.
-For a row of `delta_l` > 0, at each interface, it copies the box of each component into a `thread_local` buffer, calls `predict`, calls the kernel on the stencil values of each fine interface and sums the fine fluxes in their order, then adds the sum to the receiving cells.
-Both kinds of rows add their contributions through `detail::add_row_fluxes`, the loop of `apply_flux_rows`.
+`apply_flux_tables` builds this key and the predictions of the direction (`detail::finer_level_predictions<cfg>`, none for copied values), once per call: the fallback decision and the recording only build boxes.
+It calls `detail::run_finer_flux_rows` with the rows and the pool, which turns `d` into a `flux_direction<d>` once per table and calls `detail::apply_finer_flux_rows`.
+For a row of `delta_l` 0, it calls the kernel on the stencil cells; for a row of copied values, it calls it $2^{(\text{dim}-1)\,\delta_l}$ times on the stencil cells and sums the fine fluxes. Both are a `detail::StencilFluxOf`, the function object of `apply_flux_rows`, whose `Call` (`PreparingKernelCall`, `CopiedFineFluxesCall`) says how the kernel is called.
+For a row of predicted values, at each interface, `detail::PredictedFineFluxesOf` predicts the stencil values of the fine interfaces with `predict_fine_stencils`, calls the kernel on each and sums the fine fluxes in their order with `evaluate_and_sum_fine_fluxes`, then adds the sum to the receiving cells.
+All rows add their contributions through `detail::add_row_fluxes`, the loop of `apply_flux_rows`.
 The fine fluxes are summed and added in the order of the legacy traversal: without OpenMP, a `FluxBasedScheme` gives the same result bit for bit with and without the tables, as at the level of the interfaces.
 
 There is no `prepare` pass on this path: the kernel is called through `call_flux_kernel`, which prepares each value on its own, the predicted values included, as on the legacy traversal (see {ref}`reference-flux-based-prepare`).
@@ -389,8 +392,8 @@ does the scheme ask for the tables?  (use_flux_tables(), false by default for Fl
 +-- yes -> detail::flux_tables_fallback<cfg>(mesh, finer_level_flux(), d), first reason that applies:
            unsupported_fields         fields not in xtensor containers, or of different value types (compile time)
            parameter_field            cfg::has_parameter_field                                   (compile time)
-           finer_level_flux           finer_level_flux() != 0 and the tables do not compute it: an odd
-                                      stencil size, or copied values (prediction radius 0, at most 4 cells)
+           finer_level_flux           finer_level_flux() != 0 and no path computes it: an odd stencil size
+                                      whose values are predicted (the legacy traversal throws too)
            periodic_direction         mesh.periodicity()[d]
            stencil_too_large          cfg::stencil_size > mesh.cfg().max_stencil_size()
            prediction_beyond_ghosts   finer_level_flux() != 0 and the box of a prediction reaches beyond the
@@ -625,7 +628,7 @@ A flux that reads `data.cells` does not: see the warning in {ref}`reference-flux
 - **The next calls reuse.** Until the cells change, every evaluation with the same key (another stage of a time step, another scheme with the same stencil) reads the indices and the factors and traverses no set expression.
 - **Adaptation and load balancing drop the tables.** The mesh drops them when its cells change; the first call after records again. A mesh adapted at every time step pays one recording per step and per key.
 - **`SAMURAI_ENTRY_TABLES=0`** keeps the tables path, but records a table at each call and drops it after: the result is the same, the cost of a recording is paid each time.
-- **Storage.** A table holds one `FluxRow<S>` per row, 72 bytes for `S = 2` and 88 for `S = 4`; a row covers `interface_count` interfaces, so the size follows the number of rows, which is about the number of intervals of interfaces, not the number of interfaces. A table with fluxes at finer levels holds a `FinerFluxRow<R>` per row, `R` being at least `S` and the number of rows of the largest box, and each setting of `finer_level_flux()` has its own table.
+- **Storage.** A table holds one `FluxRow<S>` per row, 72 bytes for `S = 2` and 88 for `S = 4`; a row covers `interface_count` interfaces, so the size follows the number of rows, which is about the number of intervals of interfaces, not the number of interfaces. A table with fluxes at finer levels holds a `FinerFluxRow<S>` per row, 128 bytes for `S = 6`, and in its pool the first cell of each row of the box of each row whose values are predicted, `box_rows()` indices; each setting of `finer_level_flux()` has its own table.
 - **Fluxes at finer levels.** The tables save the traversal and the lookup of the box rows, which the legacy traversal does once per interval; the prediction and the $2^{(\text{dim}-1)\,\delta_l}$ fine fluxes of each interface are computed at each call on both paths, and dominate when `delta_l` is large.
 - **One thread.** The table loop runs on the calling thread, while the legacy traversal runs OpenMP tasks: with several threads, the legacy traversal may be faster.
 - **`prepare`.** A kernel that prepares its values gains the most, since the tables prepare each stored cell once per direction instead of at each interface (see {ref}`reference-flux-based-prepare`).
@@ -643,7 +646,7 @@ A flux that reads `data.cells` does not: see the warning in {ref}`reference-flux
 | `flux_based_scheme.hpp` | the primary template of the scheme, its common base and its factory | `FluxBasedScheme`, `FluxBasedSchemeBase`, `make_flux_based_scheme(flux_definition)`, `is_FluxBasedScheme` |
 | `flux_based_scheme__lin_hom.hpp`, `flux_based_scheme__lin_het.hpp` | the linear families: coefficients per interface | `FluxBasedScheme` for `LinearHomogeneous` and `LinearHeterogeneous` |
 | `flux_based_scheme__nonlin.hpp` | the non-linear family: the legacy traversal, the fluxes at finer levels, the Jacobian | `FluxBasedScheme` for `NonLinear`, `detail::get_dest_level` |
-| `finer_level_prediction.hpp` | the prediction of the stencil values of the fluxes at finer levels, shared by the legacy traversal and the flux tables | `detail::FinerLevelPrediction`, `detail::PredictionMatrix1D`, `detail::prediction_matrix_1d`, `detail::finer_level_delta` |
+| `finer_level_prediction.hpp` | the prediction of the stencil values of the fluxes at finer levels, shared by the legacy traversal and the flux tables | `detail::FinerLevelBox`, `detail::FinerLevelPrediction`, `detail::FineStencilValues`, `detail::evaluate_and_sum_fine_fluxes`, `detail::PredictionMatrix1D`, `detail::prediction_matrix_1d`, `detail::finer_level_delta` |
 | `explicit_flux_based_scheme__lin_hom.hpp`, `explicit_flux_based_scheme__lin_het.hpp`, `explicit_flux_based_scheme__nonlin.hpp` | the explicit application of each family | `Explicit<FluxBasedScheme<cfg, bdry_cfg>>` |
 | `flux_rows.hpp` | the formats of the flux tables, their keys and their access | `detail::FluxRow`, `detail::ReceivingCellMode`, `detail::FluxRowsKey`, `detail::make_flux_rows_key`, `detail::FinerFluxRow`, `detail::FinerFluxRowsKey`, `detail::make_finer_flux_rows_key`, `detail::with_flux_rows` |
 | `flux_rows_recorder.hpp` | the recording of the flux tables, included at the end of `flux_rows.hpp` | `detail::record_flux_rows`, `detail::FluxRowsKey::produce`, `detail::FinerFluxRowsKey::produce` |
@@ -886,10 +889,11 @@ A `FluxKernelScheme` has no `Assembly`.
 | `tests/test_flux_tables.cpp` | the flux tables against the legacy traversal on meshes with level jumps in both orientations and both directions, boundaries, a domain with a hole, a stencil of 4 cells and 3D; `flux_row_step`; the key; the conditions of use; the tables kept by the mesh; the decision per direction and the report |
 | `tests/test_flux_tables_bc.cpp` | the tables, with a `std::function` and with a kernel, against the legacy traversal, on a vector field with Dirichlet and Neumann conditions on an adapted mesh, with and without the boundary fluxes |
 | `tests/test_flux_kernel_scheme.cpp` | the schemes with a kernel against the same flux as a `std::function`; the algebra, `make_operator_sum` and type erasure; `prepare`; the direction known at compile time; the fallbacks, the report and the warning; the settings shared with `FluxBasedScheme`; fluxes at the max level; the restrictions of a sum |
-| `tests/test_flux_tables_finer_level.cpp`, `_3d.cpp`, `_weno5.cpp` | the tables with fluxes at finer levels against the legacy traversal, at the max level and a fixed number of levels finer, in 1D, 2D and 3D, on scalar and vector fields, with level jumps, a domain with a hole and WENO5 with Dirichlet conditions; a kernel that prepares its values; the key, the size of the rows, the report and its reasons, the tables kept by the mesh |
+| `tests/test_flux_tables_finer_level.cpp`, `_3d.cpp`, `_weno5.cpp` | the tables with fluxes at finer levels against the legacy traversal, at the max level and a fixed number of levels finer, in 1D, 2D and 3D, on scalar and vector fields, with level jumps, a domain with a hole and WENO5 with Dirichlet conditions; a kernel that prepares its values; copied values, odd stencils included; a uniform mesh, where every row has `delta_l` 0; the key, the box rows each row holds in the pool, the geometry of the boxes, the predictions built once per evaluation, the report and its reasons, the tables kept by the mesh |
 | `tests/test_flux_based_nonlin.cpp` | `NonLinear` schemes with an odd stencil size, and the fluxes at the max level |
 | `tests/test_flux_based_nonlin_prediction.cpp`, `_3d.cpp` | the stencil values that the legacy traversal predicts for the fluxes at finer levels, against `portion` (shared code in `tests/flux_based_nonlin_prediction.hpp`) |
 | `tests/flux_table_test_utils.hpp` | what the tests share: a non-linear flux as a function and as a kernel, the meshes with level jumps, `expect_same_as_legacy` |
+| `benchmark/benchmark_flux_tables_finer_level.cpp` | the size and the recording time of the tables with fluxes at finer levels of a 3D mesh, for a stencil of 6 cells and prediction radii 0 to 2; one evaluation with a kernel or a `std::function`, from the tables or the traversal, at `finer_level_flux()` 0, 1 and -1; the rows of `delta_l` 0 against the plain rows on a uniform mesh |
 
 A comparison of the tables with the legacy traversal is bit for bit without OpenMP and to a round-off tolerance with OpenMP (`expect_same_as_legacy`); a comparison of a kernel with a `std::function` is to a relative tolerance.
 No test runs the tables on a periodic direction, since such a direction falls back.
@@ -900,7 +904,7 @@ No test runs the tables on a periodic direction, since such a direction falls ba
 
 Each limit is also stated where its feature is described.
 
-- **Conservative non-linear schemes only.** The linear families and the non-conservative flux functions always run the legacy traversal, and so do the fluxes at finer levels with an odd stencil, copied values or a prediction box beyond the ghosts ({ref}`reference-flux-based-fallback`).
+- **Conservative non-linear schemes only.** The linear families and the non-conservative flux functions always run the legacy traversal, and so do the fluxes at finer levels with an odd stencil whose values are predicted or a prediction box beyond the ghosts ({ref}`reference-flux-based-fallback`).
 - **Periodic directions.** A periodic direction runs the legacy traversal; the tables are not validated there ({ref}`reference-flux-based-fallback`).
 - **Empty cells with a `std::function`.** A `FluxBasedScheme` that asks for the tables calls its flux function with default-constructed `data.cells`; nothing detects a flux function that reads them ({ref}`reference-flux-based-fallback`).
 - **One thread on the tables.** The table loop does not use OpenMP ({ref}`reference-flux-based-costs`).
