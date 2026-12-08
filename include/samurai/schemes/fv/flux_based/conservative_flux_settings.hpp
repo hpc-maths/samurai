@@ -44,8 +44,8 @@ namespace samurai
         not_requested,            // the scheme does not ask for them (see use_flux_tables())
         unsupported_fields,       // the fields are not stored by cells in xtensor containers
         parameter_field,          // the scheme has a parameter field
-        finer_level_flux,         // the scheme asks for fluxes at finer levels with an odd stencil, or with copied values
-                                  // (prediction radius 0 and at most 4 cells): the tables do not compute them
+        finer_level_flux,         // the scheme asks for fluxes at finer levels with an odd stencil whose fine values are
+                                  // predicted: no path computes them (copied values are computed by the tables)
         periodic_direction,       // the mesh is periodic in this direction
         stencil_too_large,        // the stencil radius of the scheme exceeds the max stencil radius of the mesh
         prediction_beyond_ghosts, // the coarse cells read by the fluxes at finer levels reach beyond the ghost width
@@ -66,7 +66,7 @@ namespace samurai
             case FluxTablesFallback::parameter_field:
                 return "the scheme has a parameter field";
             case FluxTablesFallback::finer_level_flux:
-                return "the fluxes at finer levels of this scheme are not computed by the tables (odd stencil, or copied values)";
+                return "fluxes at finer levels require an even stencil size when the fine values are predicted";
             case FluxTablesFallback::periodic_direction:
                 return "the mesh is periodic in this direction";
             case FluxTablesFallback::stencil_too_large:
