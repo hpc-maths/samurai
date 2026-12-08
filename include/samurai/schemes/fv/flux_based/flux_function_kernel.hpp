@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <type_traits>
+#include <vector>
 
 #include "../../../arguments.hpp"
 #include "../../../field/concepts.hpp"
@@ -13,6 +14,7 @@
 #include "../../../stencil.hpp"
 #include "../../../tables/entry_table.hpp"
 #include "conservative_flux_settings.hpp"
+#include "finer_level_prediction.hpp"
 #include "flux_definition.hpp"
 #include "flux_kernel.hpp"
 
@@ -42,6 +44,61 @@ namespace samurai
             return is_xtensor_container<typename input_t::data_type::container_t>
                 && is_xtensor_container<typename output_t::data_type::container_t>
                 && std::is_same_v<typename input_t::value_type, typename output_t::value_type>;
+        }
+
+        // The prediction stencil radius of the mesh of a scheme
+        template <class cfg>
+        inline constexpr auto prediction_radius_of = static_cast<std::size_t>(cfg::input_field_t::mesh_t::config_t::prediction_stencil_radius);
+
+        // Whether the flux tables can compute the fluxes at finer levels of the scheme: whenever they are implemented (see
+        // finer_level_flux_implemented), with predicted or copied values.
+        template <class cfg>
+        constexpr bool finer_level_flux_tables_supported()
+        {
+            return flux_tables_supported<cfg>() && finer_level_flux_implemented<cfg::stencil_size, prediction_radius_of<cfg>>;
+        }
+
+        // Whether the fluxes at finer levels of the scheme predict the fine stencil values, instead of copying them.
+        template <class cfg>
+        inline constexpr bool finer_level_values_predicted = !finer_level_values_copied<cfg::stencil_size, prediction_radius_of<cfg>>;
+
+        // The predictions of the fluxes at finer levels of the direction d on `mesh`, indexed by delta_l (the first one, of
+        // delta_l = 0, is not used); none when the values are copied. Their coefficients are built here: once per evaluation
+        // of a direction.
+        template <class cfg, class Mesh>
+        auto finer_level_predictions(const Mesh& mesh, int finer_level_flux, std::size_t d)
+        {
+            using prediction_t = FinerLevelPrediction<cfg::dim, cfg::stencil_size, prediction_radius_of<cfg>>;
+            if constexpr (finer_level_values_predicted<cfg>)
+            {
+                return finer_level_items<prediction_t>(d, finer_level_max_delta(mesh, finer_level_flux));
+            }
+            else
+            {
+                return std::vector<prediction_t>{};
+            }
+        }
+
+        // Whether the coarse boxes (FinerLevelBox, or the FinerLevelPrediction that hold them) lie within the ghost width of
+        // the mesh around the interface: in the direction d, as a stencil of 2 * ghost_width cells would; in the other
+        // directions, within ghost_width cells.
+        template <class Box>
+        bool finer_level_boxes_within_ghosts(const std::vector<Box>& boxes, std::size_t d, int ghost_width)
+        {
+            for (std::size_t delta_l = 1; delta_l < boxes.size(); ++delta_l)
+            {
+                const auto& offset    = boxes[delta_l].box_offset();
+                const auto& box_shape = boxes[delta_l].box_shape();
+                for (std::size_t k = 0; k < offset.size(); ++k)
+                {
+                    const int last = offset[k] + static_cast<int>(box_shape[k]) - 1;
+                    if (offset[k] < -ghost_width || last > (k == d ? ghost_width - 1 : ghost_width))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         // The number of stored cells of a field: its cells and its ghosts.
@@ -190,9 +247,11 @@ namespace samurai
     {
         /**
          * Why the flux tables cannot evaluate the direction d of a scheme of configuration cfg on this mesh, none if they
-         * can: no fluxes at finer levels, no periodicity in this direction, no parameter field, and a stencil radius within the
-         * max stencil radius of the mesh (the check of the explicit application, which the tables bypass). The other directions are
-         * not concerned by the periodicity of this one.
+         * can: no periodicity in this direction, no parameter field, a stencil radius within the max stencil radius of the mesh (the check
+         * of the explicit application, which the tables bypass) and, with fluxes at finer levels, a scheme whose fluxes at
+         * finer levels are implemented (see finer_level_flux_tables_supported()) and, when they predict the fine stencil values,
+         * coarse boxes within the ghost width.
+         * The other directions are not concerned by the periodicity of this one.
          * `finer_level_flux` is the setting of the scheme.
          */
         template <class cfg, class Mesh>
@@ -208,9 +267,12 @@ namespace samurai
             }
             else
             {
-                if (args::finer_level_flux != 0 || finer_level_flux != 0)
+                if constexpr (!finer_level_flux_tables_supported<cfg>())
                 {
-                    return FluxTablesFallback::finer_level_flux;
+                    if (finer_level_flux != 0)
+                    {
+                        return FluxTablesFallback::finer_level_flux;
+                    }
                 }
                 if (mesh.periodicity()[d])
                 {
@@ -219,6 +281,18 @@ namespace samurai
                 if (static_cast<int>(cfg::stencil_size) > static_cast<int>(mesh.cfg().max_stencil_size()))
                 {
                     return FluxTablesFallback::stencil_too_large;
+                }
+                if constexpr (finer_level_flux_tables_supported<cfg>() && finer_level_values_predicted<cfg>)
+                {
+                    // The geometry of the boxes only: the coefficients of the predictions are built by apply_flux_tables().
+                    using box_t = FinerLevelBox<cfg::dim, cfg::stencil_size, prediction_radius_of<cfg>>;
+                    if (finer_level_flux != 0
+                        && !finer_level_boxes_within_ghosts(finer_level_items<box_t>(d, finer_level_max_delta(mesh, finer_level_flux)),
+                                                            d,
+                                                            mesh.cfg().ghost_width()))
+                    {
+                        return FluxTablesFallback::prediction_beyond_ghosts;
+                    }
                 }
                 return FluxTablesFallback::none;
             }
@@ -240,33 +314,61 @@ namespace samurai
 
         /**
          * Adds to `output` the contributions of the fluxes of the direction d, computed by `kernel` on the
-         * rows of the flux table of `input`'s mesh. The ghosts of `input` are up to date and the boundary
-         * conditions of the direction applied.
+         * rows of the flux table of `input`'s mesh, `finer_level_flux` levels finer (see FluxBasedScheme). The ghosts of
+         * `input` are up to date and the boundary conditions of the direction applied.
          */
         template <class cfg, class Kernel, class Stencil, class InputField, class OutputField>
         void apply_flux_tables(const Kernel& kernel,
                                const Stencil& stencil,
                                bool include_boundary_fluxes,
+                               int finer_level_flux,
                                std::size_t d,
                                InputField& input,
                                OutputField& output)
         {
             using traits = flux_kernel_traits<cfg>;
+            using T      = typename traits::value_type;
 
             const auto& mesh = input.mesh();
-            const auto key   = make_flux_rows_key(d, stencil, include_boundary_fluxes);
-            with_flux_rows(mesh,
-                           key,
-                           [&](std::span<const FluxRow<traits::stencil>> flux_rows)
-                           {
-                               dispatch_flux_rows<traits::dim, traits::stencil, traits::n_comp, traits::out_n_comp>(
-                                   kernel,
-                                   flux_rows,
-                                   d,
-                                   static_cast<const typename traits::value_type*>(input.data()),
-                                   stored_cells(input),
-                                   output.data());
-                           });
+            if (finer_level_flux == 0)
+            {
+                const auto key = make_flux_rows_key(d, stencil, include_boundary_fluxes);
+                with_flux_rows(mesh,
+                               key,
+                               [&](std::span<const FluxRow<traits::stencil>> flux_rows, std::span<const std::size_t>)
+                               {
+                                   dispatch_flux_rows<traits::dim, traits::stencil, traits::n_comp, traits::out_n_comp>(
+                                       kernel,
+                                       flux_rows,
+                                       d,
+                                       static_cast<const T*>(input.data()),
+                                       stored_cells(input),
+                                       output.data());
+                               });
+            }
+            else if constexpr (finer_level_flux_tables_supported<cfg>())
+            {
+                const auto key = make_finer_flux_rows_key<prediction_radius_of<cfg>>(d, stencil, include_boundary_fluxes, finer_level_flux);
+                // Built once for the direction, before the table: recording it needs the geometry of the boxes only.
+                const auto predictions = finer_level_predictions<cfg>(mesh, finer_level_flux, d);
+                with_flux_rows(mesh,
+                               key,
+                               [&](std::span<const FinerFluxRow<traits::stencil>> flux_rows, std::span<const std::size_t> pool)
+                               {
+                                   run_finer_flux_rows<traits::dim, traits::stencil, traits::n_comp, traits::out_n_comp>(
+                                       kernel,
+                                       flux_rows,
+                                       pool,
+                                       predictions,
+                                       d,
+                                       static_cast<const T*>(input.data()),
+                                       output.data());
+                               });
+            }
+            else
+            {
+                assert(false && "the flux tables do not compute the fluxes at finer levels of this scheme");
+            }
             output.ghosts_updated() = false;
         }
     }

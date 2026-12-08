@@ -1,9 +1,16 @@
 #pragma once
 #include "../../../field/concepts.hpp"
+#include "finer_level_prediction.hpp"
 #include "flux_based_scheme.hpp"
 #include "flux_levels.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
+#include <limits>
+#include <span>
+#include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 #include <stdexcept>
@@ -51,7 +58,6 @@ namespace samurai
 
         using interval_t       = typename mesh_t::interval_t;
         using interval_value_t = typename interval_t::value_t;
-        using cell_indices_t   = typename mesh_t::cell_t::indices_t;
 
         static constexpr std::size_t stencil_size = cfg::stencil_size;
 
@@ -95,37 +101,45 @@ namespace samurai
 
       private:
 
+        static constexpr auto prediction_radius = static_cast<std::size_t>(mesh_t::config_t::prediction_stencil_radius);
+
+        // With a prediction stencil radius of 0 and at most 4 cells, the fluxes at finer levels copy the values of the coarse
+        // stencil (see detail::finer_level_values_copied); they predict them otherwise.
+        static constexpr bool copies_coarse_values = detail::finer_level_values_copied<stencil_size, prediction_radius>;
+
+        using prediction_t = detail::FinerLevelPrediction<dim, stencil_size, prediction_radius>;
+
         /**
          * We store here everything that we compute only once per level
          */
         template <bool enable_finer_level_flux>
         struct FluxParameters
         {
-            std::size_t flux_direction      = 0;
-            std::size_t max_level           = 0;
-            std::size_t level               = 0;
-            std::size_t delta_l             = 0;
-            double left_factor              = 0;
-            double right_factor             = 0;
-            double cell_length              = 0; // cell length at the level where the flux is computed
-            int finer_level_flux            = 0; // this is the number of levels to go up to compute the flux
-            std::size_t n_fine_fluxes       = 0; // number of fluxes at max_level to sum up together, or 1 if enable_max_finer_flux=false
-            int n_children_at_max_level     = 0; // number of 1D children at max_level of one cell at the current level
-            std::size_t coarse_stencil_size = 0; // number of cells at the current level used to predict the required values at
-                                                 // max_level
+            std::size_t flux_direction = 0;
+            std::size_t max_level      = 0;
+            std::size_t level          = 0;
+            std::size_t delta_l        = 0;
+            double left_factor         = 0;
+            double right_factor        = 0;
+            double cell_length         = 0; // cell length at the level where the flux is computed
+            int finer_level_flux       = 0; // this is the number of levels to go up to compute the flux
+            std::size_t n_fine_fluxes  = 0; // number of fluxes at max_level to sum up together, or 1 if enable_max_finer_flux=false
+
+            // The predictions of the direction, indexed by delta_l, built once per traversal (see detail::finer_level_items),
+            // and the one of the level, set when delta_l > 0 and the values are predicted.
+            std::vector<prediction_t> predictions;
+            const prediction_t* prediction = nullptr;
 
             void set_level(std::size_t l)
             {
                 assert(l <= max_level);
-                level   = l;
-                delta_l = (finer_level_flux < 0) ? max_level - l : std::min(l + static_cast<std::size_t>(finer_level_flux), max_level) - l;
-                n_fine_fluxes           = (1 << ((dim - 1) * delta_l));
-                n_children_at_max_level = 1 << delta_l;
+                level         = l;
+                delta_l       = detail::finer_level_delta(l, finer_level_flux, max_level);
+                n_fine_fluxes = (1 << ((dim - 1) * delta_l));
 
-                coarse_stencil_size = 2;
-                while (stencil_size > static_cast<std::size_t>(n_children_at_max_level) * coarse_stencil_size)
+                if constexpr (enable_finer_level_flux && !copies_coarse_values)
                 {
-                    coarse_stencil_size += 2;
+                    prediction = delta_l > 0 ? &predictions[delta_l] : nullptr;
                 }
             }
         };
@@ -139,144 +153,78 @@ namespace samurai
             }
         }
 
-        SAMURAI_INLINE void predict_value(typename cfg::input_field_t::local_data_type& predicted_value,
-                                          const input_field_t& field,
-                                          const std::size_t level,
-                                          const std::size_t delta_l,
-                                          const cell_indices_t& coarse_cell_indices,
-                                          const cell_indices_t& fine_cell_indices)
+        // The rows of the coarse boxes of the `n_interfaces` interfaces of an interval, `cells` being
+        // the stencil of the first one: the storage index of the first cell of each row, x fastest.
+        // The interfaces advance along x, so they share these rows: the box of the interface ii
+        // starts ii cells further on each row. The rows are looked up once for the whole interval.
+        // The storage index of a cell is this offset plus its x: the offset of the interval of the mesh that holds the
+        // cells `row_interval` of the row `index` (index[0] is ignored).
+        static auto storage_offset(const input_field_t& field,
+                                   std::size_t level,
+                                   const interval_t& row_interval,
+                                   const std::array<interval_value_t, dim>& index)
         {
-            portion(predicted_value, field, level, delta_l, coarse_cell_indices, fine_cell_indices);
+            return [&]<std::size_t... K>(std::index_sequence<K...>)
+            {
+                return field.get_interval(level, row_interval, index[K + 1]...).index;
+            }(std::make_index_sequence<dim - 1>{});
         }
 
-        template <bool enable_finer_level_flux>
-        void compute_stencil_values(const FluxParameters<enable_finer_level_flux>& flux_params,
-                                    const StencilCells<cfg>& cells,
-                                    const input_field_t& field,
-                                    std::vector<StencilValues<cfg>>& stencil_values_list)
+        static void find_coarse_box_rows(const prediction_t& prediction,
+                                         std::size_t level,
+                                         const StencilCells<cfg>& cells,
+                                         const input_field_t& field,
+                                         std::size_t n_interfaces,
+                                         std::vector<std::size_t>& rows)
         {
-            if constexpr (!enable_finer_level_flux)
+            // The first cell of the box: the cell right of the interface, the cell 0 of the prediction, shifted by its offset
+            const auto& right = cells[stencil_size / 2].indices;
+            std::array<interval_value_t, dim> lo;
+            for (std::size_t k = 0; k < dim; ++k)
             {
-                copy_stencil_values(field, cells, stencil_values_list[0]);
+                lo[k] = right[k] + prediction.box_offset()[k];
             }
-            else if constexpr (mesh_t::config_t::prediction_stencil_radius == 0 && stencil_size <= 4)
+            const auto& n = prediction.box_shape();
+
+            rows.resize(prediction.box_rows());
+            const interval_t row_interval{lo[0], lo[0] + static_cast<interval_value_t>(n[0] + n_interfaces - 1)};
+            for (std::size_t i_row = 0; i_row < rows.size(); ++i_row)
             {
-                for (std::size_t fine_flux_index = 0; fine_flux_index < flux_params.n_fine_fluxes; ++fine_flux_index)
+                std::array<interval_value_t, dim> index = lo;
+                for (std::size_t k = 1, rest = i_row; k < dim; ++k)
                 {
-                    copy_stencil_values(field, cells, stencil_values_list[fine_flux_index]);
+                    index[k] += static_cast<interval_value_t>(rest % n[k]);
+                    rest /= n[k];
                 }
-            }
-            else
-            {
-                static_assert(!enable_finer_level_flux || stencil_size % 2 == 0, "not implemented for odd stencil sizes");
-
-                if (flux_params.delta_l == 0)
-                {
-                    copy_stencil_values(field, cells, stencil_values_list[0]);
-                }
-                else
-                {
-                    // We need `stencil_size` cells at max_level, half to the left, half to the right of the interface.
-                    // WENO5 example with delta_l = 1:
-                    //
-                    // We have a stencil of 3+3 coarse cells, and we want 3+3 cells at the upper level.
-                    //
-                    //                |___|___|___|___|___|___|
-                    //    |_______|_______|_______|_______|_______|_______|
-                    //                       left | right
-
-                    const auto& left  = cells[stencil_size / 2 - 1];
-                    const auto& right = cells[stencil_size / 2];
-
-                    // To get 3+3 children (x marks), we need to predict the children of 2+2 coarse cells (o marks).
-                    //
-                    //                  x   x   x   x   x   x
-                    //            |___|___|___|___|___|___|___|___|
-                    //    |_______|_______|_______|_______|_______|_______|
-                    //                o       o   |   o       o
-
-                    auto& flux_direction          = flux_params.flux_direction;
-                    auto& n_children_at_max_level = flux_params.n_children_at_max_level;
-
-                    cell_indices_t left_coarse_cell_indices;
-                    cell_indices_t right_coarse_cell_indices;
-
-                    cell_indices_t left_fine_cell_indices;
-                    cell_indices_t right_fine_cell_indices;
-                    left_fine_cell_indices.fill(0);
-                    right_fine_cell_indices.fill(0);
-
-                    for (std::size_t fine_flux_index = 0; fine_flux_index < flux_params.n_fine_fluxes; ++fine_flux_index)
-                    {
-                        left_coarse_cell_indices  = left.indices;
-                        right_coarse_cell_indices = right.indices;
-
-                        // Compute the necessary stencil values for the current fine flux.
-                        // We need (stencil_size / 2) on each side of the interface.
-                        int remaining_values_to_compute = stencil_size / 2;
-
-                        for (std::size_t coarse_cell = 0; coarse_cell < flux_params.coarse_stencil_size / 2; ++coarse_cell)
-                        {
-                            int n_values_to_compute = std::min(remaining_values_to_compute, n_children_at_max_level);
-
-                            // left side of the interface: we fill from right to left
-                            std::size_t index_in_stencil = stencil_size / 2 - 1
-                                                         - coarse_cell * static_cast<std::size_t>(n_children_at_max_level);
-                            left_fine_cell_indices[flux_direction] = n_children_at_max_level - 1;
-
-                            for (std::size_t s = 0; s < static_cast<std::size_t>(n_values_to_compute); ++s)
-                            {
-                                predict_value(stencil_values_list[fine_flux_index][index_in_stencil - s],
-                                              field,
-                                              flux_params.level,
-                                              flux_params.delta_l,
-                                              left_coarse_cell_indices,
-                                              left_fine_cell_indices);
-                                left_fine_cell_indices[flux_direction]--;
-                            }
-
-                            // right side of the interface: we fill from left to right
-                            index_in_stencil = stencil_size / 2 + coarse_cell * static_cast<std::size_t>(n_children_at_max_level);
-                            right_fine_cell_indices[flux_direction] = 0;
-
-                            for (std::size_t s = 0; s < static_cast<std::size_t>(n_values_to_compute); ++s)
-                            {
-                                predict_value(stencil_values_list[fine_flux_index][index_in_stencil + s],
-                                              field,
-                                              flux_params.level,
-                                              flux_params.delta_l,
-                                              right_coarse_cell_indices,
-                                              right_fine_cell_indices);
-                                right_fine_cell_indices[flux_direction]++;
-                            }
-
-                            remaining_values_to_compute -= n_values_to_compute;
-
-                            left_coarse_cell_indices[flux_direction]--;
-                            right_coarse_cell_indices[flux_direction]++;
-                        }
-
-                        // Move to the next fine flux: count through the transverse children like an odometer,
-                        // the first direction other than flux_direction changing fastest.
-                        for (std::size_t d = 0; d < dim; ++d)
-                        {
-                            if (d == flux_direction)
-                            {
-                                continue;
-                            }
-                            if (left_fine_cell_indices[d] < n_children_at_max_level - 1)
-                            {
-                                left_fine_cell_indices[d]++;
-                                right_fine_cell_indices[d]++;
-                                break;
-                            }
-                            left_fine_cell_indices[d]  = 0;
-                            right_fine_cell_indices[d] = 0;
-                        }
-                    }
-                }
+                rows[i_row] = static_cast<std::size_t>(storage_offset(field, level, row_interval, index) + lo[0]);
             }
         }
+
+        // Adds the flux of a fine interface to the sum of the fine fluxes of an interface (see
+        // detail::evaluate_and_sum_fine_fluxes()).
+        SAMURAI_ALWAYS_INLINE static void add_fine_flux(FluxValuePair<cfg>& sum, const FluxValuePair<cfg>& fine_flux)
+        {
+            sum[0] += fine_flux[0];
+            sum[1] += fine_flux[1];
+        }
+
+        // The flux of the fine interface f of an interface (see detail::evaluate_and_sum_fine_fluxes()): the flux function on
+        // its predicted stencil values `fine[f]`, or on the values of the stencil when they are not predicted (`fine` null). A
+        // function object rather than a lambda, always inlined: gcc leaves the lambda as a call, and the traversal with a flux
+        // kernel up to 10 % slower.
+        template <class FluxFunction>
+        struct FineFluxOf
+        {
+            const FluxFunction& flux_function;
+            const StencilData<cfg>& data;
+            const StencilValues<cfg>* fine;
+            const StencilValues<cfg>& stencil_values;
+
+            SAMURAI_ALWAYS_INLINE void operator()(std::size_t f, FluxValuePair<cfg>& flux) const
+            {
+                flux_function(flux, data, fine != nullptr ? fine[f] : stencil_values);
+            }
+        };
 
         template <bool enable_finer_level_flux, class InterfaceIterator, class StencilIterator, class FluxFunction, class Func>
         void process_interior_interfaces(const FluxParameters<enable_finer_level_flux>& flux_params,
@@ -286,24 +234,92 @@ namespace samurai
                                          const input_field_t& field,
                                          Func&& apply_contrib)
         {
-            std::vector<StencilValues<cfg>> stencil_values_list(flux_params.n_fine_fluxes);
-            FluxValuePair<cfg> flux_values;
+            StencilValues<cfg> stencil_values;
+            FluxValuePair<cfg> flux_sum;
+            FluxValuePair<cfg> fine_flux;
             StencilData<cfg> data(comput_stencil_it.cells());
 
             data.cell_length = flux_params.cell_length;
 
+            // The fine stencil values are predicted when delta_l > 0, unless they are copied
+            const bool predicted = enable_finer_level_flux && !copies_coarse_values && flux_params.delta_l > 0;
+
+            // The stencil values of the fine fluxes of an interface, [fine flux][stencil cell][component] as with
+            // detail::FineStencilValues, written by the prediction directly as the flux function takes them: through a copy,
+            // the traversal of the 2D WENO5 Burgers demo is 4 % slower.
+            thread_local std::vector<StencilValues<cfg>> fine_stencils;
+            thread_local std::vector<std::size_t> box_rows; // see find_coarse_box_rows()
+            if constexpr (enable_finer_level_flux && !copies_coarse_values)
+            {
+                if (predicted)
+                {
+                    fine_stencils.resize(flux_params.n_fine_fluxes);
+                    find_coarse_box_rows(*flux_params.prediction,
+                                         flux_params.level,
+                                         comput_stencil_it.cells(),
+                                         field,
+                                         comput_stencil_it.interval().size(),
+                                         box_rows);
+                }
+            }
+
             for (std::size_t ii = 0; ii < comput_stencil_it.interval().size(); ++ii)
             {
-                compute_stencil_values<enable_finer_level_flux>(flux_params, comput_stencil_it.cells(), field, stencil_values_list);
-
-                for (std::size_t k = 0; k < flux_params.n_fine_fluxes; ++k)
+                if constexpr (enable_finer_level_flux && !copies_coarse_values)
                 {
-                    flux_function(flux_values, data, stencil_values_list[k]);
-                    flux_values[0] *= flux_params.left_factor;
-                    flux_values[1] *= flux_params.right_factor;
-                    apply_contrib(interface_it.cells()[0], flux_values[0]);
-                    apply_contrib(interface_it.cells()[1], flux_values[1]);
+                    if (predicted)
+                    {
+                        flux_params.prediction->template predict_fine_stencils<field_value_type, n_comp>(
+                            std::span<const std::size_t>(box_rows),
+                            ii,
+                            [&](std::size_t index, [[maybe_unused]] std::size_t c)
+                            {
+                                if constexpr (input_field_t::is_scalar)
+                                {
+                                    return field[CellRef{index}];
+                                }
+                                else
+                                {
+                                    return field[CellRef{index}][c];
+                                }
+                            },
+                            [&](std::size_t f, std::size_t s, [[maybe_unused]] std::size_t c, field_value_type value)
+                            {
+                                if constexpr (input_field_t::is_scalar)
+                                {
+                                    fine_stencils[f][s] = value;
+                                }
+                                else
+                                {
+                                    fine_stencils[f][s](static_cast<size_type>(c)) = value;
+                                }
+                            });
+                    }
                 }
+                if (!predicted)
+                {
+                    copy_stencil_values(field, comput_stencil_it.cells(), stencil_values);
+                }
+
+                if constexpr (enable_finer_level_flux)
+                {
+                    // The fine fluxes of an interface all go to the same two cells: sum them first. With copied values, or with
+                    // delta_l = 0, each fine flux reads the stencil.
+                    detail::evaluate_and_sum_fine_fluxes(
+                        flux_params.n_fine_fluxes,
+                        flux_sum,
+                        fine_flux,
+                        FineFluxOf<FluxFunction>{flux_function, data, predicted ? fine_stencils.data() : nullptr, stencil_values},
+                        add_fine_flux);
+                }
+                else
+                {
+                    flux_function(flux_sum, data, stencil_values);
+                }
+                flux_sum[0] *= flux_params.left_factor;
+                flux_sum[1] *= flux_params.right_factor;
+                apply_contrib(interface_it.cells()[0], flux_sum[0]);
+                apply_contrib(interface_it.cells()[1], flux_sum[1]);
 
                 interface_it.move_next();
                 comput_stencil_it.move_next();
@@ -381,6 +397,10 @@ namespace samurai
             flux_params.max_level        = mesh.max_level();
             flux_params.flux_direction   = d;
             flux_params.finer_level_flux = m_finer_level_flux;
+            if constexpr (enable_finer_level_flux && !copies_coarse_values)
+            {
+                flux_params.predictions = detail::finer_level_items<prediction_t>(d, detail::finer_level_max_delta(mesh, m_finer_level_flux));
+            }
 
             // Same level
             for (std::size_t level = levels.min_level; level <= levels.max_level; ++level)

@@ -48,11 +48,11 @@ namespace samurai
      * has no Jacobian: it cannot be assembled. The direction and the stencil of each direction come from the
      * FluxDefinition it is given, whose functions are not used.
      *
-     * The tables are decided per direction: a direction where they do not apply (fluxes at finer levels, periodicity in this
-     * direction, parameter field, fields in another container than xtensor's, a stencil radius larger than the max stencil
-     * radius of the mesh) runs the kernel on the legacy traversal of the interfaces, called directly and not through a std::function,
-     * while the other directions use the tables. flux_tables_report(d) says what the last application did and why
-     * (see NonLinearFluxSettings), and warn_on_flux_tables_fallback() prints it once.
+     * The tables are decided per direction: a direction where they do not apply (periodicity in this direction, parameter
+     * field, fields in another container than xtensor's, a stencil radius larger than the max stencil radius of the mesh, fluxes at finer
+     * levels they do not compute, see FluxTablesFallback) runs the kernel on the legacy traversal of the interfaces, called directly and
+     * not through a std::function, while the other directions use the tables. flux_tables_report(d) says what the last application did and
+     * why (see NonLinearFluxSettings), and warn_on_flux_tables_fallback() prints it once.
      */
     template <class cfg, class bdry_cfg, class Kernel>
     class FluxKernelScheme : public FVScheme<FluxKernelScheme<cfg, bdry_cfg, Kernel>, cfg, bdry_cfg>,

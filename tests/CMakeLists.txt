@@ -28,6 +28,11 @@ set(COMMON_BASE
     main.cpp
 )
 
+# Test-only instrumentation, defined for every translation unit of a test executable (see finer_level_prediction.hpp).
+function(samurai_test_instrumentation target)
+    target_compile_definitions(${target} PRIVATE SAMURAI_COUNT_FINER_LEVEL_PREDICTIONS)
+endfunction()
+
 # Helper translation units, compiled next to the test file that uses them.
 set(TEST_ARGUMENTS_HELPERS
     arguments_other_translation_unit.cpp
@@ -57,9 +62,14 @@ set(SAMURAI_TESTS
     test_field.cpp
     test_find.cpp
     test_flux_based_nonlin.cpp
+    test_flux_based_nonlin_prediction.cpp
+    test_flux_based_nonlin_prediction_3d.cpp
     test_flux_kernel_scheme.cpp
     test_flux_tables.cpp
     test_flux_tables_bc.cpp
+    test_flux_tables_finer_level.cpp
+    test_flux_tables_finer_level_3d.cpp
+    test_flux_tables_finer_level_weno5.cpp
     test_for_each.cpp
     test_fv_operators.cpp
     test_ghost_update.cpp
@@ -120,6 +130,7 @@ if (SPLIT_TESTS)
         endif()
         add_executable(${targetname} ${COMMON_BASE} ${filename} ${helpers} ${SAMURAI_HEADERS})
         target_include_directories(${targetname} PRIVATE ${SAMURAI_INCLUDE_DIR})
+        samurai_test_instrumentation(${targetname})
 
         if(MSVC)
             target_compile_options(${targetname} PUBLIC /bigobj)
@@ -135,6 +146,7 @@ endif()
 
 add_executable(test_samurai_lib ${COMMON_BASE} ${SAMURAI_TESTS} ${TEST_ARGUMENTS_HELPERS} ${TEST_TIMERS_HELPERS} ${TEST_STATISTICS_HELPERS} ${SAMURAI_HEADERS})
 target_include_directories(test_samurai_lib PRIVATE ${SAMURAI_INCLUDE_DIR})
+samurai_test_instrumentation(test_samurai_lib)
 
 if(MSVC)
     target_compile_options(test_samurai_lib PUBLIC /bigobj)

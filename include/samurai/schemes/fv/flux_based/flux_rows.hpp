@@ -22,9 +22,13 @@
 // of the set of interfaces. The rows come in the order of those iterators, which
 // fixes the order in which the contributions reach a cell and thus the round-off.
 //
-// This header holds the row format, the key of a table and the entry point that gives the rows of a mesh
+// With the fluxes at finer levels, a row whose fine stencil values are predicted reads, instead of the stencil, the rows of
+// the box of coarse cells that the prediction reads, kept in the pool of the table (FinerFluxRow, FinerFluxRowsKey): one
+// table per setting.
+//
+// This header holds the row formats, the keys of the tables and the entry point that gives the rows of a mesh
 // (with_flux_rows). A table is recorded from the set expressions of interface.hpp, in any dimension and with
-// MPI neighbours (FluxRowsKey::produce, flux_rows_recorder.hpp, which this header includes at its end).
+// MPI neighbours (record_flux_rows, flux_rows_recorder.hpp, which this header includes at its end).
 namespace samurai::detail
 {
     // Index of a cell that is not there: the side of a boundary interface without a cell.
@@ -107,26 +111,81 @@ namespace samurai::detail
     }
 
     //////////////////////////////////////////////////////////////////////
+    // Fluxes at finer levels
+    //////////////////////////////////////////////////////////////////////
+
+    /**
+     * A row of interfaces whose fluxes are computed `delta_l` levels finer, at the cell length `row.cell_length` of that
+     * level, with contribution factors that take it into account. The stencil values of their fine fluxes are
+     *   - with delta_l = 0, or when the fluxes at finer levels copy them (finer_level_values_copied): the values of the
+     *     stencil cells `row.stencil`, as in a FluxRow, and `box_rows` is empty;
+     *   - otherwise, predicted from a box of coarse cells (see FinerLevelBox): `box_rows` holds, in the pool of the table,
+     *     the storage index of the first cell of each row of the box of the first interface, and the interface ii reads
+     *     the cells ii further, as in a FluxRow. `row.stencil` is then unused, set to no_flux_cell.
+     */
+    template <std::size_t S>
+    struct FinerFluxRow
+    {
+        FluxRow<S> row;
+        PoolRange box_rows;
+        std::size_t delta_l;
+    };
+
+    /**
+     * Key of the table of the rows of a direction with fluxes at finer levels: the interfaces of `interfaces`, with their
+     * fluxes computed `finer_level_flux` levels finer (the setting of the scheme, as two's complement). The prediction
+     * radius of the mesh is a template parameter.
+     */
+    template <std::size_t S, std::size_t dim, std::size_t radius>
+    struct FinerFluxRowsKey
+    {
+        using entry_type = FinerFluxRow<S>;
+
+        FluxRowsKey<S, dim> interfaces;
+        std::size_t finer_level_flux;
+
+        int finer_levels() const
+        {
+            return static_cast<int>(static_cast<std::ptrdiff_t>(finer_level_flux));
+        }
+
+        // Emits the rows of `mesh` (flux_rows_recorder.hpp).
+        template <class Mesh, class Emit>
+        void produce(const Mesh& mesh, Emit& emit) const;
+    };
+
+    template <std::size_t radius, std::size_t S, std::size_t dim>
+    FinerFluxRowsKey<S, dim, radius>
+    make_finer_flux_rows_key(std::size_t d, const StencilAnalyzer<S, dim>& stencil, bool include_boundary, int finer_level_flux)
+    {
+        FinerFluxRowsKey<S, dim, radius> key{};
+        key.interfaces       = make_flux_rows_key(d, stencil, include_boundary);
+        key.finer_level_flux = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(finer_level_flux));
+        return key;
+    }
+
+    //////////////////////////////////////////////////////////////////////
     // Access to the rows of a mesh
     //////////////////////////////////////////////////////////////////////
 
-    // Calls `f(std::span<const FluxRow<S>>)` with the rows of `key`: those kept by the mesh when it keeps
-    // tables, those it records for the call otherwise.
+    // Calls `f(std::span<const entry_type> rows, std::span<const std::size_t> pool)` with the rows of `key` and the pool of
+    // their table: those kept by the mesh when it keeps tables, those it records for the call otherwise.
     template <class Mesh, class Key, class Func>
     void with_flux_rows(const Mesh& mesh, const Key& key, Func&& f)
     {
+        using entry_t = typename Key::entry_type;
         check_entry_table_key<Key>();
         if constexpr (has_entry_tables<Mesh>)
         {
             if (entry_tables_enabled())
             {
                 const auto& kept = mesh.entry_tables().get(key, mesh);
-                f(std::span<const typename Key::entry_type>(kept.entries));
+                f(std::span<const entry_t>(kept.entries), std::span<const std::size_t>(kept.pool));
                 return;
             }
         }
         const auto recorded = record_entries(mesh, key);
-        f(std::span<const typename Key::entry_type>(recorded.entries));
+        f(std::span<const entry_t>(recorded.entries), std::span<const std::size_t>(recorded.pool));
     }
 }
 
