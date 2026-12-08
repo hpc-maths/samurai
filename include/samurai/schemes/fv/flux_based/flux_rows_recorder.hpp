@@ -24,16 +24,13 @@ namespace samurai::detail
     /**
      * Emits `emit_row(row, delta_l)` for the rows of the interfaces of `key` on `mesh`, a FluxRow<R> each. The fluxes of the
      * interior interfaces of level l are computed delta_l = finer_level_delta(l, finer_level_flux, max_level) levels finer:
-     * with delta_l = 0, a row reads the cells of the stencil; with delta_l > 0, the rows of the coarse box of
-     * predictions[delta_l] (see FinerLevelPrediction), which must hold the predictions of every such delta_l. The boundary
-     * interfaces are computed at their level, as the traversal of the interfaces does.
+     * with delta_l = 0, a row reads the cells of the stencil; with delta_l > 0, the rows of the coarse box boxes[delta_l]
+     * (see FinerLevelBox), which must hold the boxes of every such delta_l. The boundary interfaces are computed at their
+     * level, as the traversal of the interfaces does.
      */
-    template <std::size_t R, std::size_t S, std::size_t dim, class Mesh, class Prediction, class EmitRow>
-    void record_flux_rows(const Mesh& mesh,
-                          const FluxRowsKey<S, dim>& key,
-                          int finer_level_flux,
-                          const std::vector<Prediction>& predictions,
-                          EmitRow&& emit_row)
+    template <std::size_t R, std::size_t S, std::size_t dim, class Mesh, class Box, class EmitRow>
+    void
+    record_flux_rows(const Mesh& mesh, const FluxRowsKey<S, dim>& key, int finer_level_flux, const std::vector<Box>& boxes, EmitRow&& emit_row)
     {
         using mesh_id_t = typename Mesh::mesh_id_t;
         using value_t   = typename Mesh::interval_t::value_t;
@@ -95,7 +92,7 @@ namespace samurai::detail
         auto box_row_cells = [&](std::size_t delta_l, const auto& stencil_cells)
         {
             std::array<cell_t, R> cells;
-            const auto& level_prediction = predictions[delta_l];
+            const auto& level_prediction = boxes[delta_l];
             const auto& right            = stencil_cells[S / 2];
             const auto& lca              = reference[right.level];
             if (level_prediction.box_rows() > R)
@@ -201,7 +198,7 @@ namespace samurai::detail
             }
             else
             {
-                const auto& box = predictions[delta_l];
+                const auto& box = boxes[delta_l];
                 append_rows(n,
                             delta_l,
                             box_row_cells(delta_l, stencil_it.cells()),
@@ -313,12 +310,12 @@ namespace samurai::detail
     template <class Mesh, class Emit>
     void FluxRowsKey<S, dim>::produce(const Mesh& mesh, Emit& emit) const
     {
-        // No fluxes at finer levels: no prediction.
-        const std::vector<FinerLevelPrediction<dim, S, 1>> no_prediction;
+        // No fluxes at finer levels: no box.
+        const std::vector<FinerLevelBox<dim, 2, 0>> no_box;
         record_flux_rows<S>(mesh,
                             *this,
                             0,
-                            no_prediction,
+                            no_box,
                             [&](const entry_type& row, std::size_t)
                             {
                                 emit(row);
@@ -329,16 +326,13 @@ namespace samurai::detail
     template <class Mesh, class Emit>
     void FinerFluxRowsKey<S, dim, radius>::produce(const Mesh& mesh, Emit& emit) const
     {
-        // The predictions of every delta_l of the mesh, indexed by delta_l
-        std::vector<FinerLevelPrediction<dim, S, radius>> predictions(mesh.max_level() - mesh.min_level() + 1);
-        for (std::size_t delta_l = 1; delta_l < predictions.size(); ++delta_l)
-        {
-            predictions[delta_l] = {interfaces.d, delta_l};
-        }
+        // The boxes of the delta_l the mesh reaches: their geometry only, the coefficients of the prediction are not needed to
+        // record the rows.
+        const auto boxes = finer_level_items<FinerLevelBox<dim, S, radius>>(interfaces.d, finer_level_max_delta(mesh, finer_levels()));
         record_flux_rows<finer_flux_row_cells<dim, S, radius>()>(mesh,
                                                                  interfaces,
                                                                  finer_levels(),
-                                                                 predictions,
+                                                                 boxes,
                                                                  [&](const auto& row, std::size_t delta_l)
                                                                  {
                                                                      emit(entry_type{row, delta_l});
