@@ -28,10 +28,9 @@ namespace samurai
 
         // The fluxes at finer levels predict stencil_size / 2 values on each side of the face, which needs an
         // even stencil size, unless the stencil values are copied (prediction stencil radius 0, at most 4 cells).
-        // See compute_stencil_values() in flux_based_scheme__nonlin.hpp.
-        static constexpr bool finer_level_flux_supported = cfg::stencil_size % 2 == 0
-                                                        || (input_field_t::mesh_t::config_t::prediction_stencil_radius == 0
-                                                            && cfg::stencil_size <= 4);
+        // See detail::finer_level_flux_implemented.
+        static constexpr bool
+            finer_level_flux_supported = detail::finer_level_flux_implemented<cfg::stencil_size, detail::prediction_radius_of<cfg>>;
 
       public:
 

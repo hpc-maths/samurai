@@ -27,8 +27,9 @@ namespace samurai::detail
      * of the interior interfaces of level l are computed delta_l = finer_level_delta(l, finer_level_flux, max_level) levels
      * finer. A row reads the cells of its stencil, and `box_rows` is empty, unless delta_l > 0 and `boxes` is not empty: it
      * then reads the rows of the coarse box of boxes[delta_l] (see FinerLevelBox), `box_rows` holds the first cell of each
-     * of them and its stencil is unused. `boxes` holds a box per delta_l with fluxes at finer levels, and is empty without.
-     * The boundary interfaces are computed at their level, as the traversal of the interfaces does.
+     * of them and its stencil is unused. `boxes` holds a box per delta_l when the fine stencil values are predicted, and is
+     * empty when they are not (no fluxes at finer levels, or copied values). The boundary interfaces are computed at their
+     * level, as the traversal of the interfaces does.
      */
     template <std::size_t S, std::size_t dim, class Mesh, class Box, class EmitRow>
     void
@@ -330,9 +331,13 @@ namespace samurai::detail
     template <class Mesh, class Emit>
     void FinerFluxRowsKey<S, dim, radius>::produce(const Mesh& mesh, Emit& emit) const
     {
-        // The boxes of the delta_l the mesh reaches: their geometry only, the coefficients of the prediction are not needed to
-        // record the rows.
-        const auto boxes = finer_level_items<FinerLevelBox<dim, S, radius>>(interfaces.d, finer_level_max_delta(mesh, finer_levels()));
+        // The boxes of the delta_l the mesh reaches, when the fine stencil values are predicted: their geometry only, the
+        // coefficients of the prediction are not needed to record the rows.
+        std::vector<FinerLevelBox<dim, S, radius>> boxes;
+        if constexpr (!finer_level_values_copied<S, radius>)
+        {
+            boxes = finer_level_items<FinerLevelBox<dim, S, radius>>(interfaces.d, finer_level_max_delta(mesh, finer_levels()));
+        }
         record_flux_rows(mesh,
                          interfaces,
                          finer_levels(),

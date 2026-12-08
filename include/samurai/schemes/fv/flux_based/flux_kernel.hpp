@@ -246,7 +246,9 @@ namespace samurai
 
         // How a table loop calls the kernel on the values of a stencil, for the flux of an interface:
         // - KernelCall: directly, on the values it reads, the input or what its prepare() wrote (the plain table loop);
-        // - PreparingKernelCall: on raw values, each prepared on its own first (see call_flux_kernel()).
+        // - PreparingKernelCall: on raw values, each prepared on its own first (see call_flux_kernel());
+        // - CopiedFineFluxesCall: the same, n_fine_fluxes times on the same values, the fine fluxes summed in their order: the
+        //   fluxes at finer levels with copied values (see finer_level_values_copied).
         struct KernelCall
         {
             template <class Kernel, std::size_t d, class T, std::size_t S, class Flux>
@@ -265,6 +267,28 @@ namespace samurai
             operator()(const Kernel& kernel, flux_direction<d> direction, const std::array<const T*, S>& values, double h, Flux& flux) const
             {
                 call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, flux.data());
+            }
+        };
+
+        template <std::size_t dim, std::size_t n_comp>
+        struct CopiedFineFluxesCall
+        {
+            std::size_t n_fine_fluxes;
+
+            template <class Kernel, std::size_t d, class T, std::size_t S, class Flux>
+            SAMURAI_ALWAYS_INLINE void
+            operator()(const Kernel& kernel, flux_direction<d> direction, const std::array<const T*, S>& values, double h, Flux& flux) const
+            {
+                Flux fine_flux;
+                evaluate_and_sum_fine_fluxes(
+                    n_fine_fluxes,
+                    flux,
+                    fine_flux,
+                    [&](std::size_t, Flux& fine)
+                    {
+                        call_flux_kernel<dim, S, n_comp>(kernel, direction, values, h, fine.data());
+                    },
+                    AddFineFlux{});
             }
         };
 
@@ -384,10 +408,12 @@ namespace samurai
 
         /**
          * The loop over the rows of a table with fluxes at finer levels (see FinerFluxRow). A row of delta_l = 0 calls the kernel
-         * on its stencil cells. A row of delta_l > 0 predicts the stencil values of the fine fluxes of each interface from its box
-         * with predictions[delta_l] (see PredictedFineFluxesOf), calls the kernel on each of them and adds the fine fluxes, in
-         * their order, before the contributions. The kernel reads the raw input: a kernel that prepares its values gets each
-         * value prepared on its own (see call_flux_kernel()), as on the traversal of the interfaces.
+         * on its stencil cells. A row of delta_l > 0 computes the stencil values of the fine fluxes of each interface, predicted
+         * from its box with predictions[delta_l] (see PredictedFineFluxesOf) or copied from its stencil (see
+         * finer_level_values_copied), calls the kernel on each of them and adds the fine fluxes, in their order, before the
+         * contributions. The kernel reads the raw input: a kernel that prepares its values gets each value prepared on its own
+         * (see call_flux_kernel()), as on the traversal of the interfaces. `predictions` is empty when the values are copied: the
+         * type of its elements gives the prediction stencil radius, and so whether they are.
          */
         template <std::size_t dim, std::size_t S, std::size_t n_comp, std::size_t output_n_comp, class T, class Kernel, class Prediction, std::size_t d>
         void apply_finer_flux_rows(const Kernel& kernel,
@@ -398,13 +424,22 @@ namespace samurai
                                    const T* input,
                                    T* output)
         {
-            thread_local FineStencilValues<T, S, n_comp> fine_stencils;
+            static constexpr bool copied = finer_level_values_copied<S, Prediction::prediction_stencil_radius>;
+            thread_local FineStencilValues<T, S, n_comp> fine_stencils; // unused when the values are copied
 
             for (const auto& [flux_row, box_rows, delta_l] : flux_rows)
             {
                 if (delta_l == 0)
                 {
                     StencilFluxOf<n_comp, T, S, Kernel, d, PreparingKernelCall<dim, n_comp>> flux_of(kernel, direction, flux_row, input);
+                    add_row_fluxes<output_n_comp>(flux_row, output, flux_of);
+                }
+                else if constexpr (copied)
+                {
+                    // Every fine flux of an interface reads its stencil.
+                    assert(box_rows.count == 0);
+                    const CopiedFineFluxesCall<dim, n_comp> copies{std::size_t{1} << ((dim - 1) * delta_l)};
+                    StencilFluxOf<n_comp, T, S, Kernel, d, CopiedFineFluxesCall<dim, n_comp>> flux_of(kernel, direction, flux_row, input, copies);
                     add_row_fluxes<output_n_comp>(flux_row, output, flux_of);
                 }
                 else

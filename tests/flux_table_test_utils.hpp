@@ -101,14 +101,19 @@ namespace samurai::test
         return make_flux_based_scheme(flux);
     }
 
-    // 2D mesh of the unit square adapted around a blob at the corner, so that every level has jumps in all directions
-    template <class Func>
+    // 2D mesh of the unit square adapted around a blob at the corner, so that every level has jumps in all directions. Its
+    // max stencil radius is `radius`, its prediction stencil radius `prediction_radius`.
+    template <int prediction_radius = default_config::prediction_stencil_radius, class Func>
     void with_box_mesh(std::size_t radius, Func&& f)
     {
         constexpr std::size_t dim = 2;
-        auto config = mesh_config<dim>().min_level(2).max_level(6).max_stencil_radius(static_cast<int>(radius)).disable_args_parse();
-        auto mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
-        auto u      = make_scalar_field<double>("u", mesh);
+        auto config               = mesh_config<dim, prediction_radius>()
+                          .min_level(2)
+                          .max_level(6)
+                          .max_stencil_radius(static_cast<int>(radius))
+                          .disable_args_parse();
+        auto mesh = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        auto u    = make_scalar_field<double>("u", mesh);
         for_each_cell(mesh,
                       [&](const auto& cell)
                       {

@@ -50,21 +50,33 @@ namespace samurai
         template <class cfg>
         inline constexpr auto prediction_radius_of = static_cast<std::size_t>(cfg::input_field_t::mesh_t::config_t::prediction_stencil_radius);
 
-        // Whether the flux tables can compute the fluxes at finer levels of the scheme: its stencil has an even size, and its
-        // values are predicted (not the copies of a prediction radius 0 with at most 4 cells, see FluxBasedScheme).
+        // Whether the flux tables can compute the fluxes at finer levels of the scheme: whenever they are implemented (see
+        // finer_level_flux_implemented), with predicted or copied values.
         template <class cfg>
         constexpr bool finer_level_flux_tables_supported()
         {
-            return flux_tables_supported<cfg>() && cfg::stencil_size % 2 == 0 && !(prediction_radius_of<cfg> == 0 && cfg::stencil_size <= 4);
+            return flux_tables_supported<cfg>() && finer_level_flux_implemented<cfg::stencil_size, prediction_radius_of<cfg>>;
         }
 
+        // Whether the fluxes at finer levels of the scheme predict the fine stencil values, instead of copying them.
+        template <class cfg>
+        inline constexpr bool finer_level_values_predicted = !finer_level_values_copied<cfg::stencil_size, prediction_radius_of<cfg>>;
+
         // The predictions of the fluxes at finer levels of the direction d on `mesh`, indexed by delta_l (the first one, of
-        // delta_l = 0, is not used). Their coefficients are built here: once per evaluation of a direction.
+        // delta_l = 0, is not used); none when the values are copied. Their coefficients are built here: once per evaluation
+        // of a direction.
         template <class cfg, class Mesh>
         auto finer_level_predictions(const Mesh& mesh, int finer_level_flux, std::size_t d)
         {
             using prediction_t = FinerLevelPrediction<cfg::dim, cfg::stencil_size, prediction_radius_of<cfg>>;
-            return finer_level_items<prediction_t>(d, finer_level_max_delta(mesh, finer_level_flux));
+            if constexpr (finer_level_values_predicted<cfg>)
+            {
+                return finer_level_items<prediction_t>(d, finer_level_max_delta(mesh, finer_level_flux));
+            }
+            else
+            {
+                return std::vector<prediction_t>{};
+            }
         }
 
         // Whether the coarse boxes (FinerLevelBox, or the FinerLevelPrediction that hold them) lie within the ghost width of
@@ -237,7 +249,8 @@ namespace samurai
          * Why the flux tables cannot evaluate the direction d of a scheme of configuration cfg on this mesh, none if they
          * can: no periodicity in this direction, no parameter field, a stencil radius within the max stencil radius of the mesh (the check
          * of the explicit application, which the tables bypass) and, with fluxes at finer levels, a scheme whose fluxes at
-         * finer levels the tables compute (see finer_level_flux_tables_supported()) and coarse boxes within the ghost width.
+         * finer levels are implemented (see finer_level_flux_tables_supported()) and, when they predict the fine stencil values,
+         * coarse boxes within the ghost width.
          * The other directions are not concerned by the periodicity of this one.
          * `finer_level_flux` is the setting of the scheme.
          */
@@ -269,7 +282,7 @@ namespace samurai
                 {
                     return FluxTablesFallback::stencil_too_large;
                 }
-                if constexpr (finer_level_flux_tables_supported<cfg>())
+                if constexpr (finer_level_flux_tables_supported<cfg>() && finer_level_values_predicted<cfg>)
                 {
                     // The geometry of the boxes only: the coefficients of the predictions are built by apply_flux_tables().
                     using box_t = FinerLevelBox<cfg::dim, cfg::stencil_size, prediction_radius_of<cfg>>;
