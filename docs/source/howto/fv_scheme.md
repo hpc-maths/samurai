@@ -254,7 +254,7 @@ Keep it for small functions called for every face, and time the scheme before an
 A conservative `SchemeType::NonLinear` flux is applied face by face through a `std::function`, and the faces are found by traversing set expressions at each application.
 Flux tables remove the traversal, and flux kernels remove the `std::function`.
 Both are decided for each direction: a direction where the tables do not apply (a periodic direction, a parameter field, a non-conservative flux function) keeps the evaluation above and gives the same result, while the other directions use them.
-The tables also compute the fluxes at finer levels (`--finer-level-flux`), with one table per setting, unless the stencil has an odd size, the prediction radius is 0 with at most 4 cells, or the coarse cells read by the prediction reach beyond the ghost width of the mesh.
+The tables also compute the fluxes at finer levels (`--finer-level-flux`), with one table per setting, unless the stencil has an odd size and the values are predicted (no path computes them then), or the coarse cells read by the prediction reach beyond the ghost width of the mesh.
 `scheme.flux_tables_report(d)` tells, after an application, whether the direction `d` was requested, applicable and used, and the reason of a fallback; `scheme.warn_on_flux_tables_fallback()` prints that reason once on the standard error.
 The {doc}`flux-based scheme internals <../reference/flux_based_schemes>` list every reason and describe both paths.
 
