@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#ifdef SAMURAI_COUNT_FINER_LEVEL_PREDICTIONS
 #include <atomic>
+#endif
 #include <cassert>
 #include <cstddef>
 #include <limits>
@@ -242,15 +244,18 @@ namespace samurai::detail
         std::array<std::size_t, dim> m_box_shape{};
     };
 
+#ifdef SAMURAI_COUNT_FINER_LEVEL_PREDICTIONS
     /**
-     * The number of FinerLevelPrediction built by the program: the coefficients of the prediction of a direction are built
-     * once per evaluation of a scheme, which the tests check with it.
+     * The number of FinerLevelPrediction built by the program, defined only when SAMURAI_COUNT_FINER_LEVEL_PREDICTIONS is
+     * (the test targets): the tests check with it that the coefficients of the prediction of a direction are built once
+     * per evaluation of a scheme. The macro must be defined for every translation unit of a program, or none.
      */
     inline std::atomic<std::size_t>& finer_level_predictions_built()
     {
         static std::atomic<std::size_t> count{0};
         return count;
     }
+#endif
 
     /**
      * The stencil values of the fine fluxes of an interface: [fine flux][stencil cell][component], as the flux tables pass
@@ -493,7 +498,9 @@ namespace samurai::detail
             , m_along(std::move(along))
             , m_across(std::move(across))
         {
+#ifdef SAMURAI_COUNT_FINER_LEVEL_PREDICTIONS
             finer_level_predictions_built().fetch_add(1, std::memory_order_relaxed);
+#endif
             for (std::size_t k = 0, o = 0; k < dim; ++k)
             {
                 m_stride[k] = k == 0 ? 1 : m_stride[k - 1] * box_shape()[k - 1];
