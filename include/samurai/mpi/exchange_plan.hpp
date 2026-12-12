@@ -141,43 +141,49 @@ namespace samurai
         using interval_t = typename Mesh::interval_t;
         using coord_t    = typename lca_t::coord_type;
 
-        int ghost_width = mesh.ghost_width();
+        const int ghost_width = mesh.ghost_width();
+        const auto& mesh1     = to_send ? mesh : neighbour.mesh;
+        const auto& mesh2     = to_send ? neighbour.mesh : mesh;
+        auto domain           = self(mesh.domain(level));
 
         ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
 
-        for_each_cartesian_direction<Mesh::dim>(
-            [&](auto bdry_direction_index, const auto& bdry_direction)
-            {
-                if (!mesh.is_periodic(bdry_direction_index))
+        // A ghost outside the domain belongs to the rank whose subdomain holds the cell of the
+        // boundary that the boundary conditions fill it from: the ghosts of mesh1 are its boundary
+        // cells pushed out by `offset`, as the boundary conditions find them (see
+        // domain_boundary_outer_layer). Removing the whole domain keeps the cells across a slit or a
+        // thin part of the domain out of the exchange.
+        auto add_ghosts = [&](const auto& boundary_cells, const DirectionVector<Mesh::dim>& offset)
+        {
+            intersection(difference(translate(boundary_cells, offset), domain),
+                         mesh1[mesh_id_t::reference][level],
+                         mesh2[mesh_id_t::reference][level])(
+                [&](const auto& i, const auto& index)
                 {
-                    auto domain = self(mesh.domain(level));
-                    auto& mesh1 = to_send ? mesh : neighbour.mesh;
-                    auto& mesh2 = to_send ? neighbour.mesh : mesh;
+                    interval_list.push_back(i, index);
+                });
+        };
 
-                    // A ghost outside the domain at distance `layer` from the boundary belongs to
-                    // the rank whose subdomain holds the boundary cell facing it: the boundary cells
-                    // of mesh1 pushed out by `layer`, as the boundary conditions find these ghosts
-                    // (see domain_boundary_outer_layer). Removing the whole domain keeps the cells
-                    // across a slit or a thin part of the domain out of the exchange.
-                    auto boundary_cells = intersection(mesh.domain_face(level, bdry_direction), mesh1.subdomain(level));
+        // Faces: the ghost at distance `layer` from the boundary, layer by layer. A single
+        // translation of ghost_width for all layers would designate the owner of the cell at
+        // distance ghost_width instead, wrong as soon as the partition splits the columns along the
+        // boundary.
+        for_each_cartesian_direction<Mesh::dim>(
+            [&](auto d, const auto& direction)
+            {
+                if (!mesh.is_periodic(d))
+                {
+                    auto boundary_cells = intersection(mesh.domain_face(level, direction), mesh1.subdomain(level));
                     for (int layer = 1; layer <= ghost_width; ++layer)
                     {
-                        auto neighbour_outer_corner = intersection(difference(translate(boundary_cells, layer * bdry_direction), domain),
-                                                                   mesh1[mesh_id_t::reference][level],
-                                                                   mesh2[mesh_id_t::reference][level]);
-                        neighbour_outer_corner(
-                            [&](const auto& i, const auto& index)
-                            {
-                                interval_list.push_back(i, index);
-                            });
+                        add_ghosts(boundary_cells, layer * direction);
                     }
                 }
             });
 
-        // Ghosts outside the domain in several directions (edges, corners) lie
-        // in no face band above. The corner extrapolation fills the ghost at
-        // corner + offset from the inner corner cell, so its owner is the rank
-        // whose subdomain holds that cell, as for the faces.
+        // Edges and corners: the ghosts outside the domain in several directions lie in no face
+        // above. The corner extrapolation fills the ghost at corner + offset from the corner cell,
+        // for every offset with 1..ghost_width layers along each non-zero component.
         for_each_diagonal_direction<Mesh::dim>(
             [&](const auto& direction)
             {
@@ -188,13 +194,8 @@ namespace samurai
                         return;
                     }
                 }
-                auto corner = self(mesh.corner(direction)).on(level);
-                auto& mesh1 = to_send ? mesh : neighbour.mesh;
-                auto& mesh2 = to_send ? neighbour.mesh : mesh;
 
-                // every offset with 1..ghost_width layers along each non-zero component
-                auto offset = direction;
-                std::vector<std::decay_t<decltype(direction)>> offsets{direction};
+                std::vector<DirectionVector<Mesh::dim>> offsets{direction};
                 for (std::size_t d = 0; d < Mesh::dim; ++d)
                 {
                     if (direction[d] == 0)
@@ -206,23 +207,17 @@ namespace samurai
                     {
                         for (std::size_t k = 0; k < n; ++k)
                         {
-                            offset    = offsets[k];
-                            offset[d] = layer * direction[d];
+                            auto offset = offsets[k];
+                            offset[d]   = layer * direction[d];
                             offsets.push_back(offset);
                         }
                     }
                 }
-                for (const auto& o : offsets)
+
+                auto corner_cells = intersection(self(mesh.corner(direction)).on(level), mesh1.subdomain(level));
+                for (const auto& offset : offsets)
                 {
-                    auto owned_ghosts = intersection(mesh1[mesh_id_t::reference][level],
-                                                     translate(corner, o),
-                                                     translate(self(mesh1.subdomain(level)), o),
-                                                     mesh2[mesh_id_t::reference][level]);
-                    owned_ghosts(
-                        [&](const auto& i, const auto& index)
-                        {
-                            interval_list.push_back(i, index);
-                        });
+                    add_ghosts(corner_cells, offset);
                 }
             });
 
