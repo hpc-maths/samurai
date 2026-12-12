@@ -941,4 +941,69 @@ namespace samurai
         balancer.load_balance(lb::weight::uniform(), f.u);
         EXPECT_EQ(f.mesh.neighbour_meshes_extent(), NeighbourMeshExtent::full);
     }
+
+    // A domain with a slit one cell wide, between the subdomains of two ranks: the layers of ghosts
+    // outside the domain beyond the slit are not the cells on its other side. The exchange of the
+    // outer corners must leave the cells of every rank as they are.
+    TEST_F(neighbourhood_exchanges, a_slit_in_the_domain_keeps_the_cells_across_it)
+    {
+        mpi::communicator world;
+        if (world.size() != 2)
+        {
+            GTEST_SKIP() << "two subdomains, one on each side of the slit";
+        }
+
+        // level 4: rank 0 holds x < 8, rank 1 holds x > 8, and the column x = 8 is out of the
+        // domain for y >= 2 (rank 0 holds its two first cells, which join the two sides)
+        constexpr std::size_t level = 4;
+        mesh_t::cl_type cl;
+        for (int y = 0; y < 16; ++y)
+        {
+            if (world.rank() == 0)
+            {
+                cl[level][{y}].add_interval({0, y < 2 ? 9 : 8});
+            }
+            else
+            {
+                cl[level][{y}].add_interval({9, 16});
+            }
+        }
+        auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).disable_args_parse();
+        auto mesh   = mra::make_mesh(cl, config);
+        ASSERT_GE(mesh.ghost_width(), 2);
+
+        // the outer corners hold no cell of the domain
+        bool no_cell_of_the_domain = true;
+        for (const auto& neighbour : mesh.mpi_neighbourhood())
+        {
+            no_cell_of_the_domain = no_cell_of_the_domain
+                                 && intersection(outer_subdomain_corner<true>(level, mesh, neighbour), mesh.domain(level)).empty()
+                                 && intersection(outer_subdomain_corner<false>(level, mesh, neighbour), mesh.domain(level)).empty();
+        }
+        EXPECT_TRUE_ALL_RANKS(no_cell_of_the_domain);
+
+        // the ghost update leaves the cells as they are
+        auto u = make_scalar_field<double>("u", mesh);
+        u.fill(0);
+        for_each_cell(mesh[mesh_id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          u[cell] = 100. + cell_value(cell);
+                      });
+        make_bc<Dirichlet<1>>(u, 0.);
+        update_ghost_mr(u);
+
+        bool cells_kept = true;
+        for_each_cell(mesh[mesh_id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          if (u[cell] != 100. + cell_value(cell))
+                          {
+                              std::cerr << "[rank " << world.rank() << "] cell (" << cell.indices[0] << ", " << cell.indices[1]
+                                        << ") holds " << u[cell] << " instead of " << 100. + cell_value(cell) << std::endl;
+                              cells_kept = false;
+                          }
+                      });
+        EXPECT_TRUE_ALL_RANKS(cells_kept);
+    }
 }

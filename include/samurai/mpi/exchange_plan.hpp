@@ -154,27 +154,17 @@ namespace samurai
                     auto& mesh1 = to_send ? mesh : neighbour.mesh;
                     auto& mesh2 = to_send ? neighbour.mesh : mesh;
 
-                    // The owner of an out-of-domain ghost is determined LAYER BY
-                    // LAYER: the ghost at distance `layer` from the boundary
-                    // belongs to the rank owning the inner cell facing it, i.e.
-                    // whose subdomain translated by layer*direction covers it.
-                    // A single translation of ghost_width for all layers would
-                    // designate the rank owning the cell at distance ghost_width
-                    // instead: wrong as soon as the partition splits the columns
-                    // adjacent to the boundary (e.g. SFC partitions), and the
-                    // wrong owner would then spread an unfilled value over the
-                    // correctly filled one.
+                    // A ghost outside the domain at distance `layer` from the boundary belongs to
+                    // the rank whose subdomain holds the boundary cell facing it: the boundary cells
+                    // of mesh1 pushed out by `layer`, as the boundary conditions find these ghosts
+                    // (see domain_boundary_outer_layer). Removing the whole domain keeps the cells
+                    // across a slit or a thin part of the domain out of the exchange.
+                    auto boundary_cells = intersection(mesh.domain_face(level, bdry_direction), mesh1.subdomain(level));
                     for (int layer = 1; layer <= ghost_width; ++layer)
                     {
-                        // exact ghost layer `layer` in this direction
-                        auto layer_band = difference(translate(domain, layer * bdry_direction),
-                                                     translate(domain, (layer - 1) * bdry_direction));
-
-                        auto owned_ghosts = intersection(mesh1[mesh_id_t::reference][level],
-                                                         layer_band,
-                                                         translate(self(mesh1.subdomain(level)), layer * bdry_direction));
-
-                        auto neighbour_outer_corner = intersection(owned_ghosts, mesh2[mesh_id_t::reference][level]);
+                        auto neighbour_outer_corner = intersection(difference(translate(boundary_cells, layer * bdry_direction), domain),
+                                                                   mesh1[mesh_id_t::reference][level],
+                                                                   mesh2[mesh_id_t::reference][level]);
                         neighbour_outer_corner(
                             [&](const auto& i, const auto& index)
                             {
