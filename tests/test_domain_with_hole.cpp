@@ -1,5 +1,7 @@
 #include <cmath>
 #include <limits>
+#include <sstream>
+#include <string>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -249,5 +251,121 @@ namespace samurai
         auto mra_config = samurai::mra_config().epsilon(1e-3);
         adapt(mra_config);
         check("adapted");
+    }
+
+    // The ghosts outside a domain that is thinner than the ghost width somewhere: a slit one cell
+    // wide. The layers of ghosts filled by the polynomial extrapolation and by the projection of the
+    // B.C. reach the other side of the slit, where the cells of the domain are: the ghost update must
+    // leave them as they are.
+    namespace
+    {
+        using thin_mesh_t = MRMesh<mesh_config<2>>;
+        using thin_cl_t   = thin_mesh_t::cl_type;
+
+        double value_of(std::size_t level, int i, int j)
+        {
+            return 100. + i + 100. * j + 10000. * static_cast<double>(level);
+        }
+
+        // The cells of a mesh built from `cl` whose value the ghost update with the B.C. that
+        // `set_bc` puts on the field changes, one per line, empty if none.
+        template <class SetBc>
+        std::string
+        cells_changed_by_the_ghost_update(const thin_cl_t& cl, std::size_t min_level, std::size_t max_level, int stencil_radius, SetBc&& set_bc)
+        {
+            using mesh_id_t = thin_mesh_t::mesh_id_t;
+
+            auto config = mesh_config<2>().min_level(min_level).max_level(max_level).max_stencil_radius(stencil_radius).disable_args_parse();
+            auto mesh = mra::make_mesh(cl, config);
+
+            auto u = make_scalar_field<double>("u", mesh, 0.);
+            for_each_cell(mesh[mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              u[cell] = value_of(cell.level, cell.indices[0], cell.indices[1]);
+                          });
+            set_bc(u);
+            update_ghost_mr(u);
+
+            std::ostringstream changed;
+            for_each_cell(mesh[mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              const double expected = value_of(cell.level, cell.indices[0], cell.indices[1]);
+                              if (u[cell] != expected)
+                              {
+                                  changed << "level " << cell.level << " (" << cell.indices[0] << ", " << cell.indices[1]
+                                          << "): " << u[cell] << " instead of " << expected << "\n";
+                              }
+                          });
+            return changed.str();
+        }
+
+        // Level 4: the domain [0, 16)^2 without the column x = 8.
+        thin_cl_t slit_one_cell_wide()
+        {
+            thin_cl_t cl;
+            for (int y = 0; y < 16; ++y)
+            {
+                cl[4][{y}].add_interval({0, 8});
+                cl[4][{y}].add_interval({9, 16});
+            }
+            return cl;
+        }
+
+        // The slit of slit_one_cell_wide, with the left part refined to level 5: at level 4, the
+        // cells on the left of the slit are ghosts of the union, those on its right are cells.
+        thin_cl_t slit_with_a_refined_side()
+        {
+            thin_cl_t cl;
+            for (int y = 0; y < 32; ++y)
+            {
+                cl[5][{y}].add_interval({0, 16});
+            }
+            for (int y = 0; y < 16; ++y)
+            {
+                cl[4][{y}].add_interval({9, 16});
+            }
+            return cl;
+        }
+    }
+
+    TEST(thin_domain, a_slit_keeps_the_cells_across_it)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "a mesh built from a cell list is split between the ranks";
+#endif
+        // the ghosts of the second layer, filled by the polynomial extrapolation, are the cells
+        // across the slit
+        auto dirichlet = [](auto& u)
+        {
+            make_bc<Dirichlet<1>>(u, 0.);
+        };
+        auto neumann = [](auto& u)
+        {
+            make_bc<Neumann<1>>(u, 0.);
+        };
+        EXPECT_EQ(cells_changed_by_the_ghost_update(slit_one_cell_wide(), 4, 4, 2, dirichlet), "") << "Dirichlet<1>";
+        EXPECT_EQ(cells_changed_by_the_ghost_update(slit_one_cell_wide(), 4, 4, 2, neumann), "") << "Neumann<1>";
+    }
+
+    TEST(thin_domain, a_slit_with_a_refined_side_keeps_the_cells_across_it)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "a mesh built from a cell list is split between the ranks";
+#endif
+        // at level 4, the ghosts beyond the cells of the union on the left of the slit: from the
+        // second layer on, filled by the polynomial extrapolation of the inner ghosts...
+        auto dirichlet_1 = [](auto& u)
+        {
+            make_bc<Dirichlet<1>>(u, 0.);
+        };
+        // ... and, in the second layer, by the projection of the three layers of B.C. ghosts of level 5
+        auto dirichlet_3 = [](auto& u)
+        {
+            make_bc<Dirichlet<3>>(u, 0.);
+        };
+        EXPECT_EQ(cells_changed_by_the_ghost_update(slit_with_a_refined_side(), 4, 5, 2, dirichlet_1), "") << "Dirichlet<1>";
+        EXPECT_EQ(cells_changed_by_the_ghost_update(slit_with_a_refined_side(), 4, 5, 3, dirichlet_3), "") << "Dirichlet<3>";
     }
 }
