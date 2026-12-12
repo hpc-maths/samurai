@@ -254,9 +254,10 @@ namespace samurai
     }
 
     // The ghosts outside a domain that is thinner than the ghost width somewhere: a slit one cell
-    // wide. The layers of ghosts filled by the polynomial extrapolation and by the projection of the
-    // B.C. reach the other side of the slit, where the cells of the domain are: the ghost update must
-    // leave them as they are.
+    // wide, two squares one cell apart along the diagonal. The layers of ghosts filled by the B.C.,
+    // by the polynomial extrapolation, by the projection of the B.C. and at the corners reach the
+    // other side of the gap, where the cells of the domain are: the ghost update must leave them as
+    // they are.
     namespace
     {
         using thin_mesh_t = MRMesh<mesh_config<2>>;
@@ -313,6 +314,38 @@ namespace samurai
             return cl;
         }
 
+        // Level 4: the squares [0, 8)^2 and [x, 16) x [y, 16). The corner (7, 7) of the first one
+        // faces the second one along the diagonal.
+        thin_cl_t two_squares(int x, int y)
+        {
+            thin_cl_t cl;
+            for (int j = 0; j < 8; ++j)
+            {
+                cl[4][{j}].add_interval({0, 8});
+            }
+            for (int j = y; j < 16; ++j)
+            {
+                cl[4][{j}].add_interval({x, 16});
+            }
+            return cl;
+        }
+
+        // two_squares(8, 8) with the second square at level 3: its cell (4, 4) is the coarse cell
+        // below the diagonal neighbour (8, 8) of the corner (7, 7) at level 4.
+        thin_cl_t squares_touching_at_a_vertex_at_two_levels()
+        {
+            thin_cl_t cl;
+            for (int j = 0; j < 8; ++j)
+            {
+                cl[4][{j}].add_interval({0, 8});
+            }
+            for (int j = 4; j < 8; ++j)
+            {
+                cl[3][{j}].add_interval({4, 8});
+            }
+            return cl;
+        }
+
         // The slit of slit_one_cell_wide, with the left part refined to level 5: at level 4, the
         // cells on the left of the slit are ghosts of the union, those on its right are cells.
         thin_cl_t slit_with_a_refined_side()
@@ -347,6 +380,28 @@ namespace samurai
         };
         EXPECT_EQ(cells_changed_by_the_ghost_update(slit_one_cell_wide(), 4, 4, 2, dirichlet), "") << "Dirichlet<1>";
         EXPECT_EQ(cells_changed_by_the_ghost_update(slit_one_cell_wide(), 4, 4, 2, neumann), "") << "Neumann<1>";
+    }
+
+    TEST(thin_domain, a_diagonal_gap_keeps_the_cells_across_it)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "a mesh built from a cell list is split between the ranks";
+#endif
+        auto dirichlet = [](auto& u)
+        {
+            make_bc<Dirichlet<1>>(u, 0.);
+        };
+        // the diagonal ghost (9, 9) of the second layer
+        EXPECT_EQ(cells_changed_by_the_ghost_update(two_squares(9, 9), 4, 4, 2, dirichlet), "") << "one cell apart";
+        // the diagonal ghost (8, 8) of the first layer
+        EXPECT_EQ(cells_changed_by_the_ghost_update(two_squares(8, 8), 4, 4, 2, dirichlet), "") << "touching at a vertex";
+        // the coarse cell (4, 4) below the diagonal ghost (8, 8) of the first layer
+        EXPECT_EQ(cells_changed_by_the_ghost_update(squares_touching_at_a_vertex_at_two_levels(), 3, 4, 2, dirichlet), "")
+            << "touching at a vertex, at two levels";
+        // the off-diagonal ghost (8, 9) of the first layer
+        EXPECT_EQ(cells_changed_by_the_ghost_update(two_squares(8, 9), 4, 4, 2, dirichlet), "") << "one cell apart along y";
+        // the diagonal ghost (11, 11) of the fourth layer, a mirror of the cell (4, 4)
+        EXPECT_EQ(cells_changed_by_the_ghost_update(two_squares(11, 11), 4, 4, 4, dirichlet), "") << "three cells apart";
     }
 
     TEST(thin_domain, a_slit_with_a_refined_side_keeps_the_cells_across_it)

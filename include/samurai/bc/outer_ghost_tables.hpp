@@ -407,7 +407,7 @@ namespace samurai
         }
 
         // Past the largest implemented stencil size, the diagonal ghost of the layer `ghost_layer` is a copy of
-        // the inner cell mirrored across the corner: the cell, then the ghost.
+        // the inner cell mirrored across the corner, when it is outside the domain: the cell, then the ghost.
         template <std::size_t dim>
         auto corner_mirror_table()
         {
@@ -420,7 +420,7 @@ namespace samurai
                     auto corner         = self(mesh.corner(dir)).on(level);
                     return intersection(translate(corner, DirectionVector<dim>(to_inner)),
                                         mesh[mesh_id_t::cells][level],
-                                        translate(mesh[mesh_id_t::reference][level], DirectionVector<dim>(-to_ghost)))
+                                        cells_facing_an_outer_ghost(mesh, level, DirectionVector<dim>(to_ghost)))
                         .on(level);
                 },
                 [](std::size_t, const DirectionVector<dim>& dir, std::size_t ghost_layer)
@@ -499,6 +499,11 @@ namespace samurai
         // A family of tables written for the corners: for each corner cell of the
         // set, one CornerCopy per ghost layer. The number of copies depends on the
         // ghost width and on the direction, hence a pool instead of a stencil.
+        //
+        // Only the ghosts outside the domain are listed: across a gap between two
+        // parts of the domain thinner than the ghost width, the diagonal ghost or
+        // an off-diagonal one of a layer is a cell of the other part. A layer
+        // whose diagonal ghost is in the domain has no source, and is left out.
         template <std::size_t dim>
         struct CornerCopiesFamily
         {
@@ -510,7 +515,9 @@ namespace samurai
             template <class Mesh, class Set, class Emit>
             void record(const Mesh& mesh, Set& set, Emit& emit, std::size_t level, const DirectionVector<dim>& dir) const
             {
-                using value_t = typename Mesh::interval_t::value_t;
+                using value_t      = typename Mesh::interval_t::value_t;
+                using coord_t      = typename Mesh::interval_t::coord_index_t;
+                const auto& domain = mesh.domain(level);
                 for_each_table_interval(mesh,
                                         set,
                                         [&](const auto& mesh_interval)
@@ -528,9 +535,24 @@ namespace samurai
                                                     }
                                                     return memory_offset(mesh, {level, static_cast<value_t>(x + offset[0]), above});
                                                 };
+                                                // is the cell at `offset` from the corner cell x outside the domain?
+                                                auto outside = [&](const DirectionVector<dim>& offset)
+                                                {
+                                                    xt::xtensor_fixed<coord_t, xt::xshape<dim>> coords;
+                                                    coords[0] = static_cast<coord_t>(x + offset[0]);
+                                                    for (std::size_t d = 1; d < dim; ++d)
+                                                    {
+                                                        coords[d] = static_cast<coord_t>(index[d - 1] + offset[d]);
+                                                    }
+                                                    return find(domain, coords) < 0;
+                                                };
                                                 for (std::size_t layer = 1; layer <= ghost_width; ++layer)
                                                 {
                                                     const DirectionVector<dim> diagonal_ghost(static_cast<int>(layer) * dir);
+                                                    if (!outside(diagonal_ghost))
+                                                    {
+                                                        continue;
+                                                    }
                                                     CornerCopy copy{at(diagonal_ghost), emit.new_range()};
                                                     for_each_off_diagonal_offset<dim>(
                                                         dir,
@@ -538,7 +560,11 @@ namespace samurai
                                                         layer,
                                                         [&](const DirectionVector<dim>& delta)
                                                         {
-                                                            emit.add(copy.targets, at(DirectionVector<dim>(diagonal_ghost + delta)));
+                                                            const DirectionVector<dim> ghost(diagonal_ghost + delta);
+                                                            if (outside(ghost))
+                                                            {
+                                                                emit.add(copy.targets, at(ghost));
+                                                            }
                                                         });
                                                     emit(copy);
                                                 }
@@ -584,8 +610,13 @@ namespace samurai
                     using mesh_id_t        = typename std::decay_t<decltype(mesh)>::mesh_id_t;
                     const auto level       = proj_level + delta;
                     auto fine_inner_corner = self(mesh.corner(dir)).on(level);
-                    auto fine_outer_corner = intersection(translate(fine_inner_corner, dir), mesh[mesh_id_t::reference][level]);
-                    return intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]).on(proj_level);
+                    // the corner pushed out by `dir`, minus the domain, at both levels: across a gap between two
+                    // parts of the domain along the diagonal, it reaches the cells of the other part
+                    auto fine_outer_corner = difference(intersection(translate(fine_inner_corner, dir), mesh[mesh_id_t::reference][level]),
+                                                        mesh.domain(level));
+                    return difference(intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]),
+                                      mesh.domain(proj_level))
+                        .on(proj_level);
                 },
                 [](std::size_t, const DirectionVector<dim>& dir, std::size_t delta)
                 {
