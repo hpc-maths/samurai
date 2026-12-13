@@ -285,11 +285,11 @@ A mesh is built by the constructors, by each iteration of the adaptation that ch
 
 `update_ghost_mr(fields...)` fills the ghosts of every field, level by level, with one message per neighbour of the plan at that level, which carries the values of all the fields:
 
-1. from the max level down to level 0: exchange of the ghosts of the interface and of the outer corners, periodic ghosts, ghosts outside the domain (`update_outer_ghosts`), a second exchange that brings to every rank the outer ghosts computed by their owner, the outer corners copied again to the two levels below, periodic ghosts again, then the field projection onto the level below;
+1. from the max level down to level 0: exchange of the ghosts of the interface and of the outer ghosts, periodic ghosts, ghosts outside the domain (`update_outer_ghosts`), a second exchange that brings to every rank the outer ghosts computed by their owner, the outer corners copied again to the two levels below, periodic ghosts again, then the field projection onto the level below;
 2. from level 1 up to the max level: prediction, exchange, periodic ghosts.
 
 The exchanges between subdomains follow the plan of the mesh (`detail::exchange_subdomains_merged`); the periodic exchanges (`update_ghost_periodic`) send to every neighbour, whatever the scope.
-An outer ghost (outside the domain) belongs to the rank that holds the inner cell facing it, layer by layer (`outer_subdomain_corner`); its owner computes it and sends it to the others.
+An outer ghost (outside the domain) belongs to the rank that holds the inner cell facing it, layer by layer (`outer_ghosts_sent_to`, `outer_ghosts_received_from`); its owner computes it and sends it to the others.
 
 The ghost update of an AMR mesh (`update_ghost`) sends nothing: it has no exchange between subdomains.
 
@@ -337,15 +337,15 @@ For each level and each neighbour that has cells to send or to receive at that l
 | Range | Cells |
 | --- | --- |
 | `received_interface` | the cells of the reference of this rank that lie in the subdomain of the neighbour and in its reference |
-| `received_corners` | the outer ghosts of this rank that the neighbour owns (`outer_subdomain_corner<false>`) |
+| `received_outer_ghosts` | the outer ghosts of this rank that the neighbour owns (`outer_ghosts_received_from`) |
 | `sent_interface` | the cells of the reference of the neighbour that lie in the subdomain of this rank and in its reference |
-| `sent_corners` | the outer ghosts of the neighbour that this rank owns (`outer_subdomain_corner<true>`) |
+| `sent_outer_ghosts` | the outer ghosts of the neighbour that this rank owns (`outer_ghosts_sent_to`) |
 
 The sent cells are in the order the neighbour receives them, because both ranks traverse the same set expressions from their two sides.
-A ghost update exchanges `interface_and_corners`, a tag exchange `interface` only.
+A ghost update exchanges `interface_and_outer_ghosts`, a tag exchange `interface` only.
 `make_exchange_plan` skips the pairs that do not exchange at the level (`exchanges_with`): it reads the copies of the neighbours within the margin only, so a full copy and a halo give the same plan.
 
-On the running example, the plan of rank 1 is, in cells (interface + corners):
+On the running example, the plan of rank 1 is, in cells (interface + outer ghosts):
 
 | Level | With rank 0, received | sent | With rank 2, received | sent |
 | --- | --- | --- | --- | --- |
@@ -361,8 +361,8 @@ Rank 1 also sends 2 cells of level 1 to rank 3, and has no other entry with rank
 ### Recording and checking
 
 `finalize_mesh` records the plan with `record_exchange_plan`, at a point every rank reaches, from the copies of the neighbours, which are final.
-Each rank then sends each neighbour it exchanges with at one level at least the number of cells it will send it at every level, in the interface and in the outer corners, and compares with what it expects to receive (`detail::check_exchange_plan`).
-On a disagreement, the rank prints `samurai: rank <r> expects <n> cells in the interface at level <l> from rank <k>, which sends <m>: the ranks do not hold the same cells of each other` (or `in the outer corners`) and calls `abort`.
+Each rank then sends each neighbour it exchanges with at one level at least the number of cells it will send it at every level, in the interface and in the outer ghosts, and compares with what it expects to receive (`detail::check_exchange_plan`).
+On a disagreement, the rank prints `samurai: rank <r> expects <n> cells in the interface at level <l> from rank <k>, which sends <m>: the ranks do not hold the same cells of each other` (or `in the outer ghosts`) and calls `abort`.
 With the restricted scope, the message adds that the margin does not cover the mesh.
 
 The plan is copied and swapped with the mesh, and kept by the neighbour updates that receive copies of the same geometry.
@@ -418,7 +418,7 @@ The limits:
 | `mpi/subdomain_bbox.hpp` | the box of a subdomain in physical coordinates, for the screening of `find_neighbourhood` | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
 | `mpi/level_bounding_boxes.hpp` | the boxes of a subdomain at each level, in cells | `LevelBoundingBox`, `LevelBoundingBoxes`, `level_bounding_boxes`, `are_near`, `clip` |
 | `mpi/neighbourhood_scope.hpp` | which neighbours exchange at a level and what they are sent | `NeighbourhoodScope` |
-| `mpi/exchange_plan.hpp` | the plan of the ghost and tag exchanges, the outer corners, the messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `outer_subdomain_corner`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
+| `mpi/exchange_plan.hpp` | the plan of the ghost and tag exchanges, the outer ghosts, the messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `outer_ghosts_sent_to`, `outer_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
 | `mpi/serialization_traits.hpp` | the cell containers sent as plain values by Boost.Serialization | traits of `Interval`, `LevelCellArray`, `CellArray` |
 | `mr/mesh.hpp` | the ghosts of a multiresolution mesh, from its cells and those of its neighbours | `MRMesh::update_sub_mesh_impl` |
 | `algorithm/update_ghost_mr.hpp` | the ghost update | `update_ghost_mr`, `detail::update_ghost_mr_aggregated`, `detail::exchange_subdomains_merged` |

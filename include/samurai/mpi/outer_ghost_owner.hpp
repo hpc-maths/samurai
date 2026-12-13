@@ -33,8 +33,9 @@ namespace samurai
      * called on each. Periodic directions have no ghost outside the domain.
      *
      * Every rule that depends on who owns a ghost outside the domain reads this function: the ghosts a
-     * rank sends and receives (outer_subdomain_corner), and the ghosts a rank adds to its reference
-     * because a neighbour reads them (Mesh_base::complete_reference_from_neighbours).
+     * rank sends and receives (outer_ghosts_sent_to, outer_ghosts_received_from), and the ghosts a
+     * rank adds to its reference because a neighbour reads them
+     * (Mesh_base::complete_reference_from_neighbours).
      *
      * @param mesh the mesh, for its domain, corners, periodicity and ghost width
      * @param level the level of the ghosts

@@ -6,7 +6,7 @@
 // The adaptation computes the details from level min_level - 1 on: the
 // prediction of a cell reads its neighbours, among them the ghosts outside the
 // domain, also below the min level. A ghost outside the domain belongs to the
-// rank whose subdomain holds the inner cell facing it (outer_subdomain_corner).
+// rank whose subdomain holds the inner cell facing it (for_each_owned_outer_ghosts).
 // When another rank reads such a ghost and the owner reads none of it, the
 // owner must still hold it, or nobody fills it and the detail reads whatever
 // the memory holds.

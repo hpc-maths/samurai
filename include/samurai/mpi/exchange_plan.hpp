@@ -27,18 +27,18 @@
 #endif
 
 // The plan of the ghost exchanges between subdomains: for each level and each neighbour, the cells
-// of the interface and of the outer corners that a rank receives and sends, as runs of storage
+// of the interface and of the outer ghosts that a rank receives and sends, as runs of storage
 // indices. A mesh records it once, when it is built (see Mesh_base::finalize_mesh), and every
 // exchange of ghost values or of tags between subdomains reads it.
 namespace samurai
 {
     /// The cells an exchange between subdomains carries: those of the interface, or those of the
-    /// interface and of the outer corners (the ghosts outside the domain that a neighbour fills, see
-    /// outer_subdomain_corner).
+    /// interface and the outer ghosts (the ghosts outside the domain that a neighbour fills, see
+    /// outer_ghosts_sent_to and outer_ghosts_received_from).
     enum class ExchangedCells
     {
         interface,
-        interface_and_corners
+        interface_and_outer_ghosts
     };
 
     /// Consecutive cells in the storage of a field: [at, at + len).
@@ -66,25 +66,25 @@ namespace samurai
       public:
 
         /// What a rank exchanges with one neighbour at one level. The runs of the four ranges follow
-        /// each other in this order, so that the cells received, with or without the outer corners,
+        /// each other in this order, so that the cells received, with or without the outer ghosts,
         /// are one range, and so are the cells sent.
         struct Exchange
         {
             std::size_t neighbour = 0; ///< index in the neighbourhood
             int rank              = 0;
             RunRange received_interface;
-            RunRange received_corners;
+            RunRange received_outer_ghosts;
             RunRange sent_interface;
-            RunRange sent_corners;
+            RunRange sent_outer_ghosts;
 
             RunRange received(ExchangedCells cells) const
             {
-                return cells == ExchangedCells::interface ? received_interface : join(received_interface, received_corners);
+                return cells == ExchangedCells::interface ? received_interface : join(received_interface, received_outer_ghosts);
             }
 
             RunRange sent(ExchangedCells cells) const
             {
-                return cells == ExchangedCells::interface ? sent_interface : join(sent_interface, sent_corners);
+                return cells == ExchangedCells::interface ? sent_interface : join(sent_interface, sent_outer_ghosts);
             }
 
             bool operator==(const Exchange&) const = default;
@@ -130,51 +130,69 @@ namespace samurai
         std::vector<std::vector<Exchange>> m_levels;
     };
 
-    /// The ghosts outside the domain that this rank fills for `neighbour` (to_send) or that `neighbour`
-    /// fills for this rank (!to_send) at `level`: those both hold, owned by the sender (see
-    /// for_each_owned_outer_ghosts).
-    template <bool to_send, class Mesh>
-    auto outer_subdomain_corner(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+    namespace detail
     {
-        using mesh_id_t  = typename Mesh::mesh_id_t;
-        using lca_t      = typename Mesh::lca_type;
-        using interval_t = typename Mesh::interval_t;
-        using coord_t    = typename lca_t::coord_type;
-
-        ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
-
-        const auto& sender = to_send ? mesh : neighbour.mesh;
-        auto held          = intersection(mesh[mesh_id_t::reference][level], neighbour.mesh[mesh_id_t::reference][level]);
-        for_each_owned_outer_ghosts(mesh,
-                                    level,
-                                    sender.subdomain(level),
-                                    held,
-                                    [&](auto&& owned_ghosts)
-                                    {
-                                        owned_ghosts(
-                                            [&](const auto& i, const auto& index)
-                                            {
-                                                interval_list.push_back(i, index);
-                                            });
-                                    });
-
-        interval_list.sort_intervals();
-
-        lca_t lca(level);
-        for (std::size_t k = 0; k < interval_list.size(); ++k)
+        /// The outer ghosts of `level` that this rank fills for `neighbour` (to_send) or that
+        /// `neighbour` fills for this rank (!to_send): those both ranks hold and the sender owns (see
+        /// for_each_owned_outer_ghosts).
+        template <bool to_send, class Mesh>
+        auto exchanged_outer_ghosts(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
         {
-            const auto& [i, index] = interval_list[k];
-            lca.add_interval_back(i, index);
-        }
+            using mesh_id_t  = typename Mesh::mesh_id_t;
+            using lca_t      = typename Mesh::lca_type;
+            using interval_t = typename Mesh::interval_t;
+            using coord_t    = typename lca_t::coord_type;
 
-        return lca;
+            const auto& sender = to_send ? mesh : neighbour.mesh;
+            auto held          = intersection(mesh[mesh_id_t::reference][level], neighbour.mesh[mesh_id_t::reference][level]);
+
+            ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
+            for_each_owned_outer_ghosts(mesh,
+                                        level,
+                                        sender.subdomain(level),
+                                        held,
+                                        [&](auto&& owned_ghosts)
+                                        {
+                                            owned_ghosts(
+                                                [&](const auto& i, const auto& index)
+                                                {
+                                                    interval_list.push_back(i, index);
+                                                });
+                                        });
+            interval_list.sort_intervals();
+
+            lca_t lca(level);
+            for (std::size_t k = 0; k < interval_list.size(); ++k)
+            {
+                const auto& [i, index] = interval_list[k];
+                lca.add_interval_back(i, index);
+            }
+
+            return lca;
+        }
+    }
+
+    /// The outer ghosts of `level` that this rank fills for `neighbour`: the ghosts outside the
+    /// domain, of the faces and of the edges and corners, that both ranks hold and whose boundary
+    /// cell, the one the boundary conditions fill them from, is in the subdomain of this rank.
+    template <class Mesh>
+    auto outer_ghosts_sent_to(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+    {
+        return detail::exchanged_outer_ghosts<true>(level, mesh, neighbour);
+    }
+
+    /// The outer ghosts of `level` that `neighbour` fills for this rank (see outer_ghosts_sent_to).
+    template <class Mesh>
+    auto outer_ghosts_received_from(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+    {
+        return detail::exchanged_outer_ghosts<false>(level, mesh, neighbour);
     }
 
     /// The plan of the exchanges of `mesh` with the neighbours of `scope`, from the copies of the meshes
     /// of the neighbours that `mesh` holds. It depends on the cells of these copies within the margin
     /// of the scope only: a full copy and a copy cut to the margin give the same plan.
     ///
-    /// The cells sent to a neighbour, in the interface then in the outer corners, are in the order of
+    /// The cells sent to a neighbour, in the interface then in the outer ghosts, are in the order of
     /// the cells that the neighbour receives from this rank in its own plan: both visit the same set
     /// expressions, from the two sides.
     template <class Mesh, std::size_t dim>
@@ -226,14 +244,14 @@ namespace samurai
                 }
                 const std::size_t first = runs.size();
                 NeighbourExchangePlan::Exchange exchange;
-                exchange.neighbour          = k;
-                exchange.rank               = neighbour.rank;
-                exchange.received_interface = record(intersection(theirs, mine, neighbour.mesh.subdomain(level)), level);
-                exchange.received_corners   = record_cells(outer_subdomain_corner<false>(level, mesh, neighbour));
-                exchange.sent_interface     = record(intersection(mine, theirs, mesh.subdomain(level)), level);
-                exchange.sent_corners       = record_cells(outer_subdomain_corner<true>(level, mesh, neighbour));
-                if (exchange.received(ExchangedCells::interface_and_corners).cells == 0
-                    && exchange.sent(ExchangedCells::interface_and_corners).cells == 0)
+                exchange.neighbour             = k;
+                exchange.rank                  = neighbour.rank;
+                exchange.received_interface    = record(intersection(theirs, mine, neighbour.mesh.subdomain(level)), level);
+                exchange.received_outer_ghosts = record_cells(outer_ghosts_received_from(level, mesh, neighbour));
+                exchange.sent_interface        = record(intersection(mine, theirs, mesh.subdomain(level)), level);
+                exchange.sent_outer_ghosts     = record_cells(outer_ghosts_sent_to(level, mesh, neighbour));
+                if (exchange.received(ExchangedCells::interface_and_outer_ghosts).cells == 0
+                    && exchange.sent(ExchangedCells::interface_and_outer_ghosts).cells == 0)
                 {
                     runs.resize(first);
                     continue;
@@ -390,7 +408,7 @@ namespace samurai
 
         /// Whether the plans of the ranks agree: each rank tells each neighbour it exchanges with at one
         /// level at least how many cells it will send it at each level, in the interface and in the outer
-        /// corners, and compares with what it expects to receive. Collective over the neighbourhoods:
+        /// ghosts, and compares with what it expects to receive. Collective over the neighbourhoods:
         /// every rank calls it after recording its plan. The ranks that talk are chosen by the scope, the
         /// same on both sides, never by the plan, which is what is checked.
         ///
@@ -404,7 +422,7 @@ namespace samurai
             const auto& neighbourhood  = mesh.mpi_neighbourhood();
             const std::size_t n        = neighbourhood.size();
             const std::size_t n_levels = Mesh::ca_type::max_size + 1;
-            const std::size_t m        = 2 * n_levels; // interface, outer corners
+            const std::size_t m        = 2 * n_levels; // interface, outer ghosts
             if (n == 0)
             {
                 return {};
@@ -417,9 +435,9 @@ namespace samurai
                 for (const auto& exchange : plan.at(level))
                 {
                     sent[exchange.neighbour][2 * level]         = exchange.sent_interface.cells;
-                    sent[exchange.neighbour][2 * level + 1]     = exchange.sent_corners.cells;
+                    sent[exchange.neighbour][2 * level + 1]     = exchange.sent_outer_ghosts.cells;
                     expected[exchange.neighbour][2 * level]     = exchange.received_interface.cells;
-                    expected[exchange.neighbour][2 * level + 1] = exchange.received_corners.cells;
+                    expected[exchange.neighbour][2 * level + 1] = exchange.received_outer_ghosts.cells;
                 }
             }
 
@@ -469,7 +487,7 @@ namespace samurai
                     if (received[k][c] != expected[k][c] || (!talks[k] && sent[k][c] != 0))
                     {
                         std::ostringstream message;
-                        message << "expects " << expected[k][c] << " cells in the " << (c % 2 == 0 ? "interface" : "outer corners")
+                        message << "expects " << expected[k][c] << " cells in the " << (c % 2 == 0 ? "interface" : "outer ghosts")
                                 << " at level " << c / 2 << " from rank " << neighbourhood[k].rank << ", which sends " << received[k][c]
                                 << ": the ranks do not hold the same cells of each other";
                         if (scope.is_restricted())
