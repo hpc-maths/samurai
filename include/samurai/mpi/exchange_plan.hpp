@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <iostream>
@@ -12,10 +13,12 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "../algorithm.hpp"
 #include "../array_of_interval_and_point.hpp"
+#include "../periodic_bands.hpp"
 #include "../subset/node.hpp"
 #include "../utils.hpp"
 #include "neighbourhood_scope.hpp"
@@ -27,9 +30,10 @@
 #endif
 
 // The plan of the ghost exchanges between subdomains: for each level and each neighbour, the cells
-// of the interface and of the out-of-domain ghosts that a rank receives and sends, as runs of storage
-// indices. A mesh records it once, when it is built (see Mesh_base::finalize_mesh), and every
-// exchange of ghost values or of tags between subdomains reads it.
+// of the interface, of the out-of-domain ghosts and of the periodic ghosts that a rank receives and
+// sends, as runs of storage indices. A mesh records it once, when it is built (see
+// Mesh_base::finalize_mesh), and every exchange of ghost values or of tags between subdomains reads
+// it.
 namespace samurai
 {
     /// The cells an exchange between subdomains carries: those of the interface, or those of the
@@ -70,9 +74,15 @@ namespace samurai
     {
       public:
 
-        /// What a rank exchanges with one neighbour at one level. The runs of the four ranges follow
-        /// each other in this order, so that the cells received, with or without the out-of-domain ghosts,
-        /// are one range, and so are the cells sent.
+        /// What a rank exchanges with one neighbour at one level. The runs of the first four ranges
+        /// follow each other in this order, so that the cells received, with or without the
+        /// out-of-domain ghosts, are one range, and so are the cells sent.
+        ///
+        /// The periodic ranges, direction by direction (empty in a direction that is not periodic),
+        /// are exchanged on their own, one direction after the other (see update_ghost_periodic): the
+        /// periodic ghosts of this rank whose image is a cell of the neighbour, and the cells of this
+        /// rank that are the image of a periodic ghost of the neighbour. A periodic ghost lies outside
+        /// the domain along one direction, and its image is its translate by one period, inside.
         struct Exchange
         {
             std::size_t neighbour = 0; ///< index in the neighbourhood
@@ -81,6 +91,8 @@ namespace samurai
             RunRange received_out_of_domain_ghosts;
             RunRange sent_interface;
             RunRange sent_out_of_domain_ghosts;
+            std::array<RunRange, 3> received_periodic_ghosts{};
+            std::array<RunRange, 3> sent_periodic_images{};
 
             RunRange received(ExchangedCells cells) const
             {
@@ -90,6 +102,19 @@ namespace samurai
             RunRange sent(ExchangedCells cells) const
             {
                 return cells == ExchangedCells::interface ? sent_interface : join(sent_interface, sent_out_of_domain_ghosts);
+            }
+
+            /// Whether a periodic ghost is received or sent in some direction.
+            bool has_periodic_cells() const
+            {
+                for (std::size_t d = 0; d < 3; ++d)
+                {
+                    if (received_periodic_ghosts[d].cells != 0 || sent_periodic_images[d].cells != 0)
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             bool operator==(const Exchange&) const = default;
@@ -199,9 +224,9 @@ namespace samurai
     /// of the neighbours that `mesh` holds. It depends on the cells of these copies within the margin
     /// of the scope only: a full copy and a copy cut to the margin give the same plan.
     ///
-    /// The cells sent to a neighbour, in the interface then in the out-of-domain ghosts, are in the order of
-    /// the cells that the neighbour receives from this rank in its own plan: both visit the same set
-    /// expressions, from the two sides.
+    /// The cells sent to a neighbour, in the interface, in the out-of-domain ghosts and in the periodic
+    /// images, are in the order of the cells that the neighbour receives from this rank in its own plan:
+    /// both visit the same set expressions, from the two sides.
     template <class Mesh, std::size_t dim>
     NeighbourExchangePlan make_exchange_plan(const Mesh& mesh, const NeighbourhoodScope<dim>& scope)
     {
@@ -257,8 +282,41 @@ namespace samurai
                 exchange.received_out_of_domain_ghosts = record_cells(out_of_domain_ghosts_received_from(level, mesh, neighbour));
                 exchange.sent_interface                = record(intersection(mine, theirs, mesh.subdomain(level)), level);
                 exchange.sent_out_of_domain_ghosts     = record_cells(out_of_domain_ghosts_sent_to(level, mesh, neighbour));
+                for (std::size_t d = 0; d < Mesh::dim; ++d)
+                {
+                    if (!mesh.is_periodic(d))
+                    {
+                        continue;
+                    }
+                    const detail::PeriodicBands<Mesh> bands(mesh, level, d);
+                    // the periodic ghosts of this rank whose image the neighbour holds, then the cells
+                    // of this rank that are the image of a ghost of the neighbour: the neighbour visits
+                    // the same pairs, in the same order, from the other side
+                    exchange.received_periodic_ghosts[d] = record(
+                        [&](auto&& emit)
+                        {
+                            bands.for_each_pair(mesh[mesh_id_t::reference],
+                                                neighbour.mesh[mesh_id_t::reference],
+                                                [&](const auto& i, const auto& index, const auto&, const auto&)
+                                                {
+                                                    emit(i, index);
+                                                });
+                        },
+                        level);
+                    exchange.sent_periodic_images[d] = record(
+                        [&](auto&& emit)
+                        {
+                            bands.for_each_pair(neighbour.mesh[mesh_id_t::reference],
+                                                mesh[mesh_id_t::reference],
+                                                [&](const auto&, const auto&, const auto& i_image, const auto& index_image)
+                                                {
+                                                    emit(i_image, index_image);
+                                                });
+                        },
+                        level);
+                }
                 if (exchange.received(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0
-                    && exchange.sent(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0)
+                    && exchange.sent(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0 && !exchange.has_periodic_cells())
                 {
                     runs.resize(first);
                     continue;
@@ -342,19 +400,22 @@ namespace samurai
         };
 
         /// One exchange of `level` from `plan`: one message to each neighbour with cells to send, one
-        /// from each neighbour with cells to receive, sizes known on both sides. `values` is the number
-        /// of values of a cell (of all the fields together). pack(runs, out) writes the values of the
-        /// cells of `runs` from `out` on and returns the end; unpack(runs, in) reads them and returns
-        /// the end.
-        template <class T, class Pack, class Unpack>
-        void exchange_on_plan(const NeighbourExchangePlan& plan,
-                              std::size_t level,
-                              ExchangedCells cells,
-                              PlanMessage message,
-                              std::size_t values,
-                              PlanBuffers<T>& buffers,
-                              Pack&& pack,
-                              Unpack&& unpack)
+        /// from each neighbour with cells to receive, sizes known on both sides. received(exchange) and
+        /// sent(exchange) give the ranges of an exchange of the plan that are received and sent; the
+        /// range a rank sends is the one its neighbour receives. `values` is the number of values of a
+        /// cell (of all the fields together). pack(runs, out) writes the values of the cells of `runs`
+        /// from `out` on and returns the end; unpack(runs, in) reads them and returns the end, one
+        /// neighbour after the other in the order of the neighbourhood.
+        template <class T, class Received, class Sent, class Pack, class Unpack>
+        void exchange_ranges_on_plan(const NeighbourExchangePlan& plan,
+                                     std::size_t level,
+                                     Received&& received_of,
+                                     Sent&& sent_of,
+                                     PlanMessage message,
+                                     std::size_t values,
+                                     PlanBuffers<T>& buffers,
+                                     Pack&& pack,
+                                     Unpack&& unpack)
         {
             const auto exchanges = plan.at(level);
             if (exchanges.empty())
@@ -365,8 +426,8 @@ namespace samurai
             std::size_t sent     = 0;
             for (const auto& exchange : exchanges)
             {
-                received += exchange.received(cells).cells;
-                sent += exchange.sent(cells).cells;
+                received += received_of(exchange).cells;
+                sent += sent_of(exchange).cells;
             }
             buffers.received.resize(received * values);
             buffers.sent.resize(sent * values);
@@ -379,7 +440,7 @@ namespace samurai
             T* receive_at = buffers.received.data();
             for (const auto& exchange : exchanges)
             {
-                const std::size_t n = exchange.received(cells).cells * values;
+                const std::size_t n = received_of(exchange).cells * values;
                 if (n != 0)
                 {
                     buffers.requests.emplace_back();
@@ -390,11 +451,11 @@ namespace samurai
             T* send_at = buffers.sent.data();
             for (const auto& exchange : exchanges)
             {
-                const std::size_t n = exchange.sent(cells).cells * values;
+                const std::size_t n = sent_of(exchange).cells * values;
                 if (n != 0)
                 {
                     T* first = send_at;
-                    send_at  = pack(plan.runs(exchange.sent(cells)), send_at);
+                    send_at  = pack(plan.runs(sent_of(exchange)), send_at);
                     assert(send_at == first + n && "exchange_on_plan: pack wrote a wrong number of values");
                     buffers.requests.emplace_back();
                     MPI_Isend(first, mpi_values::count(n), type, exchange.rank, tag, MPI_COMM_WORLD, &buffers.requests.back());
@@ -405,17 +466,47 @@ namespace samurai
             const T* read_at = buffers.received.data();
             for (const auto& exchange : exchanges)
             {
-                if (exchange.received(cells).cells != 0)
+                if (received_of(exchange).cells != 0)
                 {
-                    read_at = unpack(plan.runs(exchange.received(cells)), read_at);
+                    read_at = unpack(plan.runs(received_of(exchange)), read_at);
                 }
             }
             assert(read_at == buffers.received.data() + buffers.received.size() && "exchange_on_plan: unpack read a wrong number of values");
         }
 
+        /// The exchange of the cells `cells` of `level` from `plan` (see exchange_ranges_on_plan).
+        template <class T, class Pack, class Unpack>
+        void exchange_on_plan(const NeighbourExchangePlan& plan,
+                              std::size_t level,
+                              ExchangedCells cells,
+                              PlanMessage message,
+                              std::size_t values,
+                              PlanBuffers<T>& buffers,
+                              Pack&& pack,
+                              Unpack&& unpack)
+        {
+            exchange_ranges_on_plan<T>(
+                plan,
+                level,
+                [cells](const NeighbourExchangePlan::Exchange& exchange)
+                {
+                    return exchange.received(cells);
+                },
+                [cells](const NeighbourExchangePlan::Exchange& exchange)
+                {
+                    return exchange.sent(cells);
+                },
+                message,
+                values,
+                buffers,
+                std::forward<Pack>(pack),
+                std::forward<Unpack>(unpack));
+        }
+
         /// Whether the plans of the ranks agree: each rank tells each neighbour it exchanges with at one
-        /// level at least how many cells it will send it at each level, in the interface and in the outer
-        /// ghosts, and compares with what it expects to receive. Collective over the neighbourhoods:
+        /// level at least how many cells it will send it at each level, in the interface, in the
+        /// out-of-domain ghosts and in the periodic images of each direction, and compares with what it
+        /// expects to receive. Collective over the neighbourhoods:
         /// every rank calls it after recording its plan. The ranks that talk are chosen by the scope, the
         /// same on both sides, never by the plan, which is what is checked.
         ///
@@ -429,7 +520,9 @@ namespace samurai
             const auto& neighbourhood  = mesh.mpi_neighbourhood();
             const std::size_t n        = neighbourhood.size();
             const std::size_t n_levels = Mesh::ca_type::max_size + 1;
-            const std::size_t m        = 2 * n_levels; // interface, out-of-domain ghosts
+            // per level: interface, out-of-domain ghosts, periodic cells of each direction
+            constexpr std::size_t categories = 5;
+            const std::size_t m              = categories * n_levels;
             if (n == 0)
             {
                 return {};
@@ -441,10 +534,17 @@ namespace samurai
             {
                 for (const auto& exchange : plan.at(level))
                 {
-                    sent[exchange.neighbour][2 * level]         = exchange.sent_interface.cells;
-                    sent[exchange.neighbour][2 * level + 1]     = exchange.sent_out_of_domain_ghosts.cells;
-                    expected[exchange.neighbour][2 * level]     = exchange.received_interface.cells;
-                    expected[exchange.neighbour][2 * level + 1] = exchange.received_out_of_domain_ghosts.cells;
+                    auto* to   = sent[exchange.neighbour].data() + categories * level;
+                    auto* from = expected[exchange.neighbour].data() + categories * level;
+                    to[0]      = exchange.sent_interface.cells;
+                    to[1]      = exchange.sent_out_of_domain_ghosts.cells;
+                    from[0]    = exchange.received_interface.cells;
+                    from[1]    = exchange.received_out_of_domain_ghosts.cells;
+                    for (std::size_t d = 0; d < 3; ++d)
+                    {
+                        to[2 + d]   = exchange.sent_periodic_images[d].cells;
+                        from[2 + d] = exchange.received_periodic_ghosts[d].cells;
+                    }
                 }
             }
 
@@ -494,8 +594,13 @@ namespace samurai
                     if (received[k][c] != expected[k][c] || (!talks[k] && sent[k][c] != 0))
                     {
                         std::ostringstream message;
-                        message << "expects " << expected[k][c] << " cells in the " << (c % 2 == 0 ? "interface" : "out-of-domain ghosts")
-                                << " at level " << c / 2 << " from rank " << neighbourhood[k].rank << ", which sends " << received[k][c]
+                        static constexpr std::array<const char*, categories> names{"interface",
+                                                                                   "out-of-domain ghosts",
+                                                                                   "periodic ghosts along x",
+                                                                                   "periodic ghosts along y",
+                                                                                   "periodic ghosts along z"};
+                        message << "expects " << expected[k][c] << " cells in the " << names[c % categories] << " at level "
+                                << c / categories << " from rank " << neighbourhood[k].rank << ", which sends " << received[k][c]
                                 << ": the ranks do not hold the same cells of each other";
                         if (scope.is_restricted())
                         {
