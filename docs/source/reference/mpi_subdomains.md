@@ -1,103 +1,120 @@
 # MPI subdomains and exchanges
 
-With MPI, each process (rank) holds part of the mesh, its subdomain, and computes on it alone.
-To give the result one process would give, a rank must know enough of the meshes of the other ranks to build its ghosts, and receive their values before each evaluation.
-This page follows one small mesh on four ranks through the partition, what each rank holds, and the messages of one time step, then lists the headers that implement them.
-It is written for contributors who change the MPI layer and for users who want to know what an MPI run does; to build and run a program with MPI, see the {doc}`MPI how-to guide <../howto/mpi>`, and for the redistribution of the cells, the {doc}`load balancing reference <load_balancing>`.
+With MPI, each process, or **rank**, owns a subset of the mesh cells. This subset defines its **subdomain**.
+A rank computes on its own cells and stores the neighbouring cells required by its stencils as ghosts.
+The MPI layer discovers these neighbours, exchanges the required geometry, and updates ghost values and adaptation tags.
 
-The first sections explain the mechanism: {ref}`reference-mpi-rules`, {ref}`reference-mpi-example`, {ref}`reference-mpi-partition`, {ref}`reference-mpi-holdings`, {ref}`reference-mpi-neighbourhood`, {ref}`reference-mpi-scope`, {ref}`reference-mpi-time-step`, {ref}`reference-mpi-plan`, {ref}`reference-mpi-determinism` and {ref}`reference-mpi-costs`.
-The appendices, from {ref}`reference-mpi-headers` on, list the headers, the settings, the tests and the known limits.
+This reference describes the invariants, data layout, communication sequence, and costs of that layer.
+It targets contributors modifying the MPI implementation and users diagnosing parallel runs.
+For build and execution instructions, see the {doc}`MPI how-to guide <../howto/mpi>`.
+For cell migration, see the {doc}`load balancing reference <load_balancing>`.
 
-All the names below are in the namespace `samurai`, or `samurai::detail` where the text says `detail::`.
-The MPI layer is compiled only with `SAMURAI_WITH_MPI` (see the {doc}`MPI how-to guide <../howto/mpi>`); it supports the multiresolution meshes (`MRMesh`), and a mesh built from a `Box`.
+The MPI layer is enabled by `SAMURAI_WITH_MPI`.
+It supports multiresolution meshes (`MRMesh`) and meshes constructed from a `Box`.
+Unless stated otherwise, names are in `samurai`; names explicitly prefixed by `detail::` are in `samurai::detail`.
 
 (reference-mpi-rules)=
 
-## Two rules
+## Communication invariants
 
-Every exchange between two ranks follows two rules.
+Two invariants govern every exchange between a pair of ranks.
 
-1. **Both ranks of a pair take the same decision.**
-   A rank that posts a receive for a message its neighbour never sends waits indefinitely.
-   So every decision to exchange something at a level is taken from data both ranks hold identically: the bounding boxes of the two subdomains at that level (`LevelBoundingBoxes`), never from the cells one rank happens to hold of the other.
-2. **What a rank holds of a neighbour covers what it reads.**
-   The ghosts of a rank, the graduation and the prediction read cells of the neighbours within a known distance of the subdomain.
-   A rank holds every cell of a neighbour within a margin of its own subdomain (`Mesh_base::neighbourhood_margin()`), at each level, and the margin is larger than that distance.
+1. **Send and receive decisions are symmetric.**
+   Both ranks must independently reach the same decision.
+   A receive without a matching send would block indefinitely.
+   Once the neighbourhood is established, level-dependent exchange decisions therefore depend only on `LevelBoundingBoxes`, which both ranks hold identically, never on the possibly incomplete copy of a neighbour's cells.
+2. **The available geometry covers every read.**
+   At each level, a rank stores every neighbour cell within `Mesh_base::neighbourhood_margin()` of its subdomain.
+   This margin bounds the cells required by ghost construction, prediction, and graduation.
 
-When the second rule fails, the ranks disagree on the cells they exchange.
-The mesh detects it when it is built and aborts with a message, in place of exchanging wrong values or waiting for a message that does not come ({ref}`reference-mpi-plan`).
+`NeighbourhoodScope` enforces the first invariant; `neighbourhood_margin()` enforces the second.
+When a mesh is constructed, `detail::check_exchange_plan` verifies that matching sends and receives have identical sizes.
+A mismatch aborts the run with a diagnostic instead of causing silent data corruption or a deadlock ({ref}`reference-mpi-plan`).
 
 (reference-mpi-example)=
 
 ## Running example
 
-A multiresolution mesh of the unit square with levels 2 to 6, adapted three times to the indicator of a disk of radius 0.2 centred at (0.35, 0.4), on four ranks:
+The examples below use a two-dimensional multiresolution mesh on four ranks.
+The domain is the unit square, levels range from 2 to 6, and the mesh is adapted three times to the indicator of a disk of radius 0.2 centred at $(0.35, 0.4)$:
 
 ```c++
 auto config = samurai::mesh_config<2>().min_level(2).max_level(6);
 auto mesh   = samurai::mra::make_mesh(samurai::Box<double, 2>({0., 0.}, {1., 1.}), config);
 auto u      = samurai::make_scalar_field<double>("u", mesh);
-// u = 1 inside the disk, 0 outside, then adapted:
+
 samurai::make_bc<samurai::Dirichlet<1>>(u, 0.);
 auto adapt = samurai::make_MRAdapt(u);
 auto mra   = samurai::mra_config().epsilon(1e-2);
-adapt(mra); // three times, u set again on the new mesh after each call
+
+// Repeat three times: set u to the disk indicator on the current mesh,
+// then call adapt(mra).
 ```
 
 ```bash
 mpiexec -n 4 ./example
 ```
 
-The numbers on this page are those this program printed for its mesh; they come from the functions named in each section.
+The constructor initially assigns 16 rows at level 6 to each rank.
+Adaptation refines or coarsens cells locally but does not change their owner.
 
 ```{diagram}
 :svg: figures/mpi_subdomains_partition.svg
 
-The running example. Left: the cells of each rank; the constructor gives each rank 16 rows of level 6, and the adaptation keeps every cell on its rank. Right: for each pair of ranks, the levels at which they exchange cells, tags and ghost values (`NeighbourhoodScope::exchanges_with`), and the box of each rank at level 6 (`Mesh_base::subdomain_boxes()`).
+Initial partition and adapted mesh. Left: owned cells by rank. Right: for each pair of ranks, the levels involved in cell, tag, and ghost exchanges (`NeighbourhoodScope::exchanges_with`), and each rank's level-6 box (`Mesh_base::subdomain_boxes()`).
 ```
 
-| Rank | Cells | At levels 3, 4, 5, 6 | Coarsest level | Ghost reach (`ghost_physical_reach()`) |
+| Rank | Owned cells | Cells at levels 3, 4, 5, 6 | Coarsest owned level | Ghost reach |
 | --- | --- | --- | --- | --- |
 | 0 | 265 | 0, 34, 83, 148 | 4 | 0.75 |
 | 1 | 514 | 0, 16, 90, 408 | 4 | 0.75 |
 | 2 | 361 | 0, 26, 91, 244 | 4 | 0.75 |
 | 3 | 49 | 5, 44, 0, 0 | 3 | 1.5 |
 
-The mesh has `max_stencil_radius() = 2` (a multiresolution mesh raises the radius to 2 unless the configuration disables the minimal ghost width), `prediction_stencil_radius = 1` and `graduation_width() = 1`.
+Here, `max_stencil_radius() = 2`, `prediction_stencil_radius = 1`, and `graduation_width() = 1`.
+The multiresolution configuration sets the stencil radius to at least 2 unless minimal ghost width is explicitly disabled.
+The ghost reach is given by `ghost_physical_reach()`.
 
 (reference-mpi-partition)=
 
-## The partition
+## Partition and geometric representation
 
-### The first split
+### Initial partition
 
-The constructor from a `Box` builds the domain at the start level (`mesh_config::start_level()`, the max level when it is not set), and `Mesh_base::partition_mesh` gives each rank a contiguous block of it:
+For a mesh constructed from a `Box`, the domain is created at `mesh_config::start_level()`, which defaults to the maximum level.
+`Mesh_base::partition_mesh` assigns a contiguous block to each rank:
 
-- in 1D, `n / size` cells, `n` being the number of cells of the domain at the start level;
-- in 2D and 3D, `n / size` intervals of the domain at the start level, in the order of the traversal; for a box, an interval is a whole row along x, so a rank gets a block of rows (2D) or of rows of planes (3D).
+- in 1D, each rank receives approximately `n / size` cells, where `n` is the number of cells at the start level;
+- in 2D and 3D, it receives approximately `n / size` intervals in traversal order.
+  For a box, an interval spans a full row along x, so the partition consists of rows in 2D and rows of planes in 3D.
 
-The last rank also takes the remainder of the division.
-In the running example, the domain has 64 rows at level 6 and each rank gets 16 of them: rank `r` holds the rows `16 r` to `16 r + 15`.
+The last rank receives the remainder.
+In the running example, the 64 rows at level 6 are divided into four blocks of 16 rows: rank `r` owns rows $16r$ through $16r + 15$.
 
-The constructors from a cell array or a cell list (`Mesh_base(ca, config)`) take the cells each rank gives as its own: the partition is that of the caller.
-The domain is then the union of the subdomains of all the ranks, gathered with one `all_gather`.
-A mesh built from a `DomainBuilder` throws `std::runtime_error` in an MPI build.
+Constructors from a cell array or cell list, `Mesh_base(ca, config)`, preserve the caller's distribution: the supplied cells are owned by the rank that supplies them.
+The global domain is the union of all subdomains, assembled with one `all_gather`.
+Constructing a mesh from a `DomainBuilder` throws `std::runtime_error` in an MPI build.
 
-### Afterwards
+### Partition changes
 
-The adaptation never moves a cell from one rank to another: a cell is refined or coarsened on the rank that holds it.
-The partition changes only through load balancing, which computes a destination rank for each cell and migrates the cells and the fields (see the {doc}`load balancing reference <load_balancing>`).
-With `--load-balancing-at N`, the adaptation built by `make_MRAdapt` rebalances every `N` calls with the Hilbert curve (`load_balancing::SFC<load_balancing::Hilbert>`).
+Adaptation never transfers ownership: refinement and coarsening occur on the rank that owns the cell.
+Only load balancing changes the partition.
+It assigns a destination rank to each cell, migrates cells and field values, and constructs a new mesh ({doc}`load balancing reference <load_balancing>`).
+With `--load-balancing-at N`, `make_MRAdapt` rebalances every `N` adaptation calls using `load_balancing::SFC<load_balancing::Hilbert>`.
 
-### Subdomain and boxes
+### Subdomain and level boxes
 
-The **subdomain** of a rank is the region its cells cover, held as a cell array at every level from 0 to the max level (`Mesh_base::subdomain(level)`).
-`construct_subdomain` projects every cell of the rank onto the max level, then builds the other levels by set projection (`.on(level)`), which rounds outwards.
-So the subdomains of two ranks do not overlap at the max level, but can overlap at a coarser level: in the running example, the four subdomains share the single cell of level 0.
+The **subdomain** is the region covered by the cells owned by a rank.
+`construct_subdomain` projects all owned cells onto the maximum level, then builds a level pyramid by outward set projection (`.on(level)`).
+The result is available through `Mesh_base::subdomain(level)` for every level from 0 to `max_level()`.
 
-The **box** of a subdomain at a level is the smallest box of cells of that level that contains it, `[lo, hi)` in each direction (`LevelBoundingBox`, computed by `level_bounding_boxes`).
-A rank holds the boxes of its subdomain (`Mesh_base::subdomain_boxes()`, filled when there are several ranks) and the boxes of each neighbour (`MPI_Subdomain::boxes`), recomputed each time it receives the subdomain of that neighbour.
-In the running example:
+At the maximum level, subdomains are disjoint.
+At coarser levels, outward projection can make them overlap.
+In the running example, all four subdomains contain the same single level-0 cell.
+
+At each level, the tight cell-aligned bounding box of a subdomain is represented by `LevelBoundingBox` and computed by `level_bounding_boxes`.
+Bounds are half-open, $[lo, hi)$, in every direction.
+`Mesh_base::subdomain_boxes()` stores the local boxes when several ranks are used; `MPI_Subdomain::boxes` stores those of each neighbour.
 
 | Rank | Level 4 | Level 5 | Level 6 |
 | --- | --- | --- | --- |
@@ -106,332 +123,371 @@ In the running example:
 | 2 | `[0, 16) x [8, 12)` | `[0, 32) x [16, 24)` | `[0, 64) x [32, 48)` |
 | 3 | `[0, 16) x [12, 16)` | `[0, 32) x [24, 32)` | `[0, 64) x [48, 64)` |
 
-The boxes ignore periodicity: a periodic direction turns the restricted exchanges off ({ref}`reference-mpi-scope`).
-
-After a rebalance with the Hilbert curve, the subdomains are pieces of the curve, not stripes, and their boxes overlap.
-On the running example rebalanced on four ranks, every pair of ranks is near at every level, and the cut to the margin still removes part of the cells: rank 0 holds 249 of the 297 cells of rank 2.
+These boxes do not represent periodic images.
+Consequently, periodicity disables restricted exchanges ({ref}`reference-mpi-scope`).
+After Hilbert-curve rebalancing, subdomains follow curve segments rather than stripes, and their boxes can overlap substantially.
 
 (reference-mpi-holdings)=
 
-## What a rank holds
+## Data stored by each rank
 
-### Its own mesh
+### Local mesh and global domain
 
-A rank holds a whole mesh object built on its own cells:
+Each rank owns a complete mesh object for its local cells.
+It contains:
 
-- the cell collections of each mesh id (`cells`, `cells_and_ghosts`, `proj_cells`, `union_cells`, `reference` for a multiresolution mesh), where the ghosts include the cells of the neighbours its stencils and its prediction read;
-- the union (`Mesh_base::get_union()`), built from its own cells only;
-- its subdomain and its boxes;
-- the domain, the same on every rank;
+- the cell arrays for the mesh ids `cells`, `cells_and_ghosts`, `proj_cells`, `union_cells`, and, for an `MRMesh`, `reference`;
+- the union of its owned cells, `Mesh_base::get_union()`;
+- its subdomain pyramid and level boxes;
+- the global domain, identical on all ranks;
 - its neighbourhood, `Mesh_base::mpi_neighbourhood()`;
-- the plan of the exchanges of ghost values and tags, `Mesh_base::exchange_plan()` ({ref}`reference-mpi-plan`).
+- its ghost and tag exchange plan, `Mesh_base::exchange_plan()`.
 
-The ghosts of a rank are built by `update_sub_mesh` from its own cells and from the cells of its neighbours: the cells of a neighbour within `max_stencil_radius()` of the subdomain become scheme ghosts, and their projections become prediction ghosts.
-`complete_reference_from_neighbours` then adds to the reference mesh the cells that only a neighbour holds and that the ghosts outside the domain read (`outer_ghost_sources`), so that the boundary ghosts are computed from the same children as on one process.
-It first adds the out-of-domain ghosts that a neighbour holds and whose computing rank is this one (`for_each_owned_outer_ghosts`): the adaptation reads them from level `min_level() - 1` on, and a rank whose cells near the boundary are much finer would otherwise hold none of them, so nobody would fill them.
+`update_sub_mesh` constructs scheme ghosts from neighbour cells within `max_stencil_radius()` of the local subdomain and derives prediction ghosts by projection.
+`complete_reference_from_neighbours` adds remotely owned children needed by out-of-domain ghosts.
+This ensures that boundary operators read the same children as in a sequential run.
+Before these children, it adds the out-of-domain ghosts held by a neighbour whose computing rank is the local rank (`for_each_owned_outer_ghosts`).
+Adaptation reads these ghosts from level `min_level() - 1` upward; without this step, a rank whose cells near the boundary are much finer would hold none of them, and no rank would fill them.
 
-### The domain
+The global domain at every level, including its corners and faces, is stored in an immutable `Domain` (`include/samurai/domain.hpp`) through a `std::shared_ptr<const Domain>`.
+Adapted meshes, rebalanced meshes, and neighbour copies share this object.
+The domain is not serialized: a received neighbour mesh reuses the receiver's pointer.
+Operations such as `set_origin_point`, `set_scaling_factor`, and `box_like` use copy-on-write and modify only the calling mesh's copy.
 
-The domain at every level, its corners and its faces form one immutable `Domain` (`include/samurai/domain.hpp`), held by `Mesh_base` through a `std::shared_ptr<const Domain>`.
-It is built once, when the domain is final (after the `all_gather` of the constructor from a cell array), and every mesh built from that mesh shares it: the adapted meshes, the mesh built by load balancing, and the copies of the neighbour meshes.
-It is never sent: a received neighbour mesh gets the pointer of the receiving mesh.
-To change the domain (`set_origin_point`, `set_scaling_factor`, `box_like`), a mesh copies it, changes the copy, and holds the copy alone.
+### Neighbour copies
 
-### Its neighbours
+Each neighbour is represented by `MPI_Subdomain<Mesh>`, containing its rank, a mesh copy, and its subdomain boxes.
+The subdomain is always complete; the cell arrays can be complete or restricted to a halo.
+`Mesh_base::neighbour_meshes_extent()` distinguishes these states:
 
-Each neighbour is an `MPI_Subdomain<Mesh>`: its rank, a copy of its mesh (`mesh`), and the boxes of its subdomain (`boxes`).
-The copy holds the subdomain of the neighbour whole, and its cells whole or near this rank only, as `Mesh_base::neighbour_meshes_extent()` tells:
-
-| `NeighbourMeshExtent` | What the copy holds | When |
+| State | Contents of each neighbour copy | When it occurs |
 | --- | --- | --- |
-| `halo` | for each mesh id and each level, the cells of the neighbour within the margin of this rank's box at that level, at the levels where the pair shares cells; no union | after the construction of a mesh whose scope is restricted |
-| `full` | every cell of every mesh id, the union and the configuration | after `update_mesh_neighbour()`, and always when the scope is full |
+| `NeighbourMeshExtent::halo` | Cells clipped to the local halo at shared levels; no union cells | After construction with a restricted scope, or after `release_full_neighbour_meshes()` |
+| `NeighbourMeshExtent::full` | Every cell of every mesh id, union cells, and configuration | With a full scope, or after `update_mesh_neighbour()` |
 
 ```{diagram}
 :svg: figures/mpi_subdomains_rank_view.svg
 
-What rank 3 holds in the running example, after the construction of the mesh. The margin is 16 cells of each level: at level 6 it reaches the rows of rank 2 only, at level 5 those of rank 1 too, and at level 4 it covers the whole square. So rank 3 holds every cell of rank 2, the cells of levels 4 and 5 of rank 1 near it, and the cells of level 4 of rank 0.
+Neighbour data stored by rank 3 after construction. The margin is 16 cells at each level. At level 6 it reaches rank 2 only; at level 5 it also reaches rank 1; at level 4 it covers the whole domain. Rank 3 therefore stores all cells of rank 2, the nearby level-4 and level-5 cells of rank 1, and the level-4 cells of rank 0.
 ```
 
-In the running example, the halo is the whole mesh for adjacent stripes and a part of it for the others:
+For the running example, the numbers of stored `cells` are:
 
-| Holder | Of rank 0 | Of rank 1 | Of rank 2 | Of rank 3 |
+| Holder | Copy of rank 0 | Copy of rank 1 | Copy of rank 2 | Copy of rank 3 |
 | --- | --- | --- | --- | --- |
-| rank 0 | | 514 of 514 | 117 of 361 | 49 of 49 |
-| rank 1 | 265 of 265 | | 361 of 361 | 49 of 49 |
-| rank 2 | 117 of 265 | 514 of 514 | | 49 of 49 |
-| rank 3 | 34 of 265 | 106 of 514 | 361 of 361 | |
+| rank 0 | local | 514 / 514 | 117 / 361 | 49 / 49 |
+| rank 1 | 265 / 265 | local | 361 / 361 | 49 / 49 |
+| rank 2 | 117 / 265 | 514 / 514 | local | 49 / 49 |
+| rank 3 | 34 / 265 | 106 / 514 | 361 / 361 | local |
 
-The numbers count the cells of the mesh id `cells`.
-A reader that needs every cell of the neighbours calls `ensure_full_neighbour_meshes()`, which runs `update_mesh_neighbour()` when the copies are halos; it is collective over the neighbourhoods.
-`release_full_neighbour_meshes()` cuts full copies back to the halo the construction leaves, union included, without communication; it does nothing when the scope is full or the copies are already halos.
-The load balancer calls both around the strategies that do not declare `supports_neighbour_halos` (see the {doc}`load balancing reference <load_balancing>`).
+Each entry gives `stored cells / total cells`.
+A halo can therefore be complete even under a restricted scope.
 
-`update_mesh_neighbour()`, `update_neighbour_subdomain()` and `update_meshid_neighbour(id)` receive copies of the same geometry again: the cells and the subdomains of every rank are those the mesh was built with.
-They keep the exchange plan and the entry tables of the mesh that read the copies; a Debug build asserts that the plan the received copies give is the recorded one.
-A mesh with other cells is a new mesh: its constructor finds the neighbourhood, receives the copies and records the plan.
+`ensure_full_neighbour_meshes()` collectively obtains complete copies when an algorithm needs them.
+`release_full_neighbour_meshes()` restores the construction-time halo without communication, provided the scope is restricted.
+Both operations preserve the exchange plan, which only reads halo cells.
+The load balancer uses them around strategies that do not declare `supports_neighbour_halos`.
+
+`update_mesh_neighbour()`, `update_neighbour_subdomain()`, and `update_meshid_neighbour(id)` refresh copies of the **same geometry**.
+They preserve the recorded plan and invalidate the received entry tables; a Debug build also checks that the plan remains valid.
+Changing the owned cells requires constructing a new mesh, which rediscovers or reuses a neighbourhood as appropriate and records a new plan.
 
 (reference-mpi-neighbourhood)=
 
-## Finding the neighbours
+## Neighbour discovery
 
-Two ranks are neighbours when the ghosts of one can read the cells of the other, even through a third subdomain thinner than the ghost layer.
-The reach of the ghosts of a rank is `Mesh_base::ghost_physical_reach()`:
+Two ranks are neighbours if ghost construction on either rank can read cells owned by the other, including through a third, thinner subdomain.
+The physical ghost reach of a rank is
 
 $$
-\text{reach} = (2R + 4P + 4)\, h_{l_\text{min}},
+\operatorname{reach} = (2R + 4P + 4)\,h_{l_{\min}},
 $$
 
-$R$ being `max_stencil_radius()`, $P$ the `prediction_stencil_radius` of the configuration (0 when `min_level() == max_level()`), and $h_{l_\text{min}}$ the cell length of the coarsest level of the rank's own cells.
-In the running example, $R = 2$ and $P = 1$, so the reach is 12 cells of the coarsest level: 0.75 for ranks 0 to 2, whose coarsest cells are at level 4, and 1.5 for rank 3.
-Each reach is larger than the distance between any two stripes, so every rank is a neighbour of every other one.
+where $R$ is `max_stencil_radius()`, $P$ is `prediction_stencil_radius` when `min_level() != max_level()` and zero otherwise, and $h_{l_{\min}}$ is the cell length at the coarsest level locally occupied by owned cells.
+An empty rank has zero reach.
+The terms $2R$ and $4P + 4$ bound, respectively, scheme-ghost construction and prediction-ghost construction, including outward projection.
 
-`find_neighbourhood` runs in three phases:
+In the running example, $R = 2$ and $P = 1$, giving 12 coarse-cell widths: 0.75 for ranks 0 to 2 and 1.5 for rank 3.
+Every pair of ranks is therefore a neighbour, although restricted exchanges later remove unnecessary messages and cells at individual levels.
 
-1. one `all_gather` of a `mpi_neighbor::SubdomainBoundingBox` per rank: the box of its subdomain at the max level, in physical coordinates, its cell length and its reach;
-2. a screening on the boxes: rank `j` is a candidate when the boxes, expanded by the larger of the two reaches (one cell at least), overlap; the test counts in cells of the max level, so that both ranks of a pair compute the same integers (`SubdomainBoundingBox::could_be_neighbor`); with a periodic direction, the boxes shifted by the size of the domain are tested too;
-3. a check on the cells: each rank sends its subdomain at the max level to its candidates, and keeps the candidates whose subdomain intersects its own, expanded by the same width (or its periodic images).
+`find_neighbourhood` proceeds in three stages:
 
-`update_neighbour_subdomain()` then sends the whole subdomain pyramid to each neighbour, which computes its boxes from it.
+1. **Global compact exchange.** One `all_gather` collects a `mpi_neighbor::SubdomainBoundingBox` per rank: the maximum-level subdomain box in physical coordinates, its cell length, and its ghost reach.
+2. **Bounding-box screening.** Two ranks are candidates if their boxes overlap after expansion by the larger ghost reach, with a minimum of one maximum-level cell.
+   `SubdomainBoundingBox::could_be_neighbor` evaluates integer cell gaps so that both ranks obtain exactly the same result.
+   Periodic shifts by the domain extent are also tested.
+3. **Cell-based confirmation.** Each rank sends its maximum-level subdomain to its candidates.
+   A candidate remains a neighbour only if this subdomain intersects the locally expanded subdomain, or one of its periodic images.
 
-### Keeping the neighbourhood
+Finally, `update_neighbour_subdomain()` exchanges complete subdomain pyramids, from which each rank computes its neighbours' level boxes.
 
-A mesh built from another one, as the adaptation does (`Mesh_base(ca, ref_mesh)`), keeps the neighbourhood of the reference mesh when no rank changed its subdomain at the max level nor its ghost reach: one `all_reduce` of a boolean decides it for every rank.
-The neighbours, their boxes and their subdomains are then copied from the reference mesh; their cells are received again while the mesh is finalized.
-Otherwise, the neighbourhood is found again.
-The reach is part of the test because coarsening can expose a coarser level and enlarge it without moving the subdomain.
+### Reusing a neighbourhood
 
-In a run of the running example with ten adaptations and a disk moving by 1/128 at each one after the third, 9 meshes were built, and 5 of them kept the neighbourhood (the timer `exchange neighbour meshes` counts the others).
+When `Mesh_base(ca, ref_mesh)` constructs an adapted mesh, it can reuse `ref_mesh`'s neighbourhood.
+One global `all_reduce` checks that every rank has the same maximum-level subdomain and ghost reach as before.
+If so, neighbour ranks, boxes, and subdomains are copied; their cell arrays are received during finalization.
+Otherwise, discovery runs again.
+
+The reach must be checked because coarsening can expose a coarser local level and increase the physical reach even when the maximum-level subdomain is unchanged.
+In a ten-adaptation run of the example, with the disk moving by $1/128$ per adaptation after the third, 9 meshes were constructed and 5 reused their neighbourhood.
 
 (reference-mpi-scope)=
 
-## The scope of the exchanges
+## Exchange scope
 
-`NeighbourhoodScope<dim>` (`mpi/neighbourhood_scope.hpp`) is the one place that decides which neighbours take part in an exchange at a level and what they are sent.
-It has two forms:
+Neighbour discovery determines the ranks that may interact.
+`NeighbourhoodScope<dim>` (`mpi/neighbourhood_scope.hpp`) then determines, independently at each level, whether a pair exchanges data and which cells are sent.
+This separation avoids treating a geographically distant level as active merely because two ranks are neighbours at another level.
 
-| | `NeighbourhoodScope::full()` | `NeighbourhoodScope::restricted(own_boxes, margin)` |
+| Operation | `NeighbourhoodScope::full()` | `NeighbourhoodScope::restricted(own_boxes, margin)` |
 | --- | --- | --- |
-| `exchanges_with(boxes, level)`: the pair takes part at `level` | always | `are_near(own_boxes, boxes, level, margin)` |
-| `shares_cells_with(boxes, level)`: the pair sends cells of `level` when a mesh is sent | always | `are_near(..., 2 * margin)` |
-| `cut_for(lca, boxes, level)`: what a neighbour is sent of the cells `lca` | all of them | `clip(lca, boxes[level], margin)` |
+| `exchanges_with(boxes, level)` | Always true | `are_near(own_boxes, boxes, level, margin)` |
+| `shares_cells_with(boxes, level)` | Always true | `are_near(own_boxes, boxes, level, 2 * margin)` |
+| `cut_for(lca, boxes, level)` | Returns `lca` unchanged | Returns `clip(lca, boxes[level], margin)` |
 
-`are_near(a, b, level, margin)` is true when, in every direction, the boxes of the two subdomains at `level` are less than `margin` cells of that level apart; it is false when either subdomain has no cell at the level, and symmetric in `a` and `b`.
-`clip(lca, box, margin)` keeps the rows within `margin` of the box and cuts each interval to `[lo - margin, hi + margin)`; it keeps the storage index of each interval it cuts.
-The test of `shares_cells_with` is wider than the cut: what is kept is what the receiver needs, the wider test only keeps the decision independent of the cells.
+`are_near(a, b, level, margin)` is symmetric and returns false if either subdomain is empty at that level.
+Otherwise, it requires the box separation to be strictly less than `margin` cells in every direction.
+`clip` retains rows and intervals within `margin` cells of the target box and preserves the original storage index of each clipped interval.
 
-### Which scope a mesh uses
+`shares_cells_with` deliberately uses a wider, cell-independent test than `cut_for`.
+The former keeps send decisions symmetric; the latter transmits only the geometry required by the receiver.
+
+### Scope selection and margin
 
 `Mesh_base::neighbourhood_scope()` returns:
 
-- the full scope without MPI, or with PETSc (`SAMURAI_WITH_PETSC`);
-- the full scope when a direction is periodic, because the boxes do not see the periodic images;
-- the restricted scope otherwise, with the margin `neighbourhood_margin()`.
+- `full()` without MPI or when `SAMURAI_WITH_PETSC` is enabled;
+- `full()` if any direction is periodic, because level boxes do not include periodic images;
+- `restricted(subdomain_boxes(), neighbourhood_margin())` otherwise.
 
-Every rank computes the same answer, since it depends on the build and on the configuration of the mesh only.
-
-### The margin
+The selection depends only on the build and mesh configuration, so all ranks choose the same scope.
+In the restricted case, the margin is
 
 $$
-\text{margin} = \max\big(2R + 4P + 8,\; 2(w + 1)\big)
+\operatorname{margin} = \max\bigl(2R + 4P + 8,\;2(w + 1)\bigr),
 $$
 
-cells of the level considered, $w$ being `graduation_width()`.
-The first term covers the ghost reach ($2R + 4P + 4$) with four cells of room, the second the reach of the graduation of a cell.
-In the running example, the margin is $\max(16, 4) = 16$ cells.
-`make_graduation` throws `std::invalid_argument` when it receives a restricted scope with a margin below $2(w + 1)$.
-
-### On the running example
+expressed in cells of the level being processed.
+Here $w$ is `graduation_width()`, while $P$ is the configured prediction radius.
+The first term bounds ghost construction with four cells of slack; the second bounds graduation.
+`make_graduation` rejects a restricted scope whose margin is smaller than $2(w + 1)$ by throwing `std::invalid_argument`.
+The running example uses $\max(16, 4) = 16$ cells.
 
 ```{diagram}
 :svg: figures/mpi_subdomains_scope.svg
 
-The six pairs of the running example and the cells of the mesh id `cells` each rank sends the other when a mesh is built. Above, the full scope; below, the restricted scope. The pairs 0 and 2, 1 and 3 do not exchange at level 6, and the pair 0 and 3 neither at level 5 nor at level 6.
+Cells in mesh id `cells` exchanged by the six rank pairs during mesh construction. The full scope sends whole meshes; the restricted scope clips them. Ranks 0 and 2 do not exchange at level 6, ranks 1 and 3 do not exchange at level 6, and ranks 0 and 3 exchange at neither level 5 nor level 6.
 ```
 
-At level 6, the boxes of ranks 0 and 2 are 16 rows apart (`[0, 16)` and `[32, 48)`), which is not less than the margin: they exchange nothing at level 6.
-At level 5, the same boxes are 8 rows apart, and they exchange.
-Rank 0 sends rank 2 117 of its 265 cells and rank 3 the 34 cells of level 4 only.
+At level 6, the boxes of ranks 0 and 2 are 16 rows apart.
+Because the proximity test is strict, this equals the margin and no exchange occurs at that level.
+At level 5, their separation is 8 rows, so they exchange.
+Rank 0 sends 117 of its 265 cells to rank 2 and only its 34 level-4 cells to rank 3.
 
 (reference-mpi-time-step)=
 
-## One time step
+## Communication during a time step
 
 ```{diagram}
 :svg: figures/mpi_subdomains_time_step.svg
 
-The exchanges along one time step of a program that adapts the mesh, rebalances it every `N` adaptations and evaluates a scheme. Each box is tagged with the ranks it talks to: all of them (collective), every neighbour, or the neighbours near it at the level being exchanged (restricted scope).
+Communication during mesh adaptation, periodic load balancing, and scheme evaluation. Labels distinguish global collectives, exchanges with every neighbour, and level-dependent exchanges under a restricted scope.
 ```
 
-Every function below is collective, over the world or over the neighbourhoods: every rank must call it, in the same order.
+The routines below are collective either globally or over neighbourhoods.
+All ranks must invoke them in the same order.
 
 ### Mesh construction
 
-A mesh is built by the constructors, by each iteration of the adaptation that changes the cells, and by load balancing when a cell moves.
-`Mesh_base` does, in this order:
+Constructors, cell-changing adaptation iterations, and load balancing create meshes.
+`Mesh_base` performs the following sequence:
 
-1. `construct_subdomain`: the subdomain pyramid and its boxes, without message.
-2. `exchange_neighbour_meshes`: with a reference mesh, one `all_reduce` to keep its neighbourhood; otherwise `find_neighbourhood` and `update_neighbour_subdomain` ({ref}`reference-mpi-neighbourhood`).
-3. `finalize_mesh`, which drops the entry tables and the plan of the cells it replaces, then sends each neighbour:
-   1. the cells of the mesh id `cells`, before the ghosts are built;
-   2. the cells of `cells_and_ghosts`, while the prediction ghosts are built (when `min_level() != max_level()`);
-   3. the cells of `reference`, to complete the reference with the cells that the out-of-domain ghosts read;
-   4. the mesh ids not sent yet and the reference again, now complete, with the configuration (`exchange_missing_neighbour_cells`).
+1. `construct_subdomain` builds the local subdomain pyramid and boxes without communication.
+2. `exchange_neighbour_meshes` either reuses a reference neighbourhood after one `all_reduce`, or runs `find_neighbourhood` and `update_neighbour_subdomain`.
+3. `finalize_mesh` invalidates obsolete entry tables and exchange plans, then exchanges:
+   1. `cells`, before ghost construction;
+   2. `cells_and_ghosts`, while prediction ghosts are built when `min_level() != max_level()`;
+   3. `reference`, so `complete_reference_from_neighbours` can add sources required by out-of-domain ghosts;
+   4. the remaining mesh ids, the completed `reference`, and the configuration.
 
-   With the restricted scope, each message holds a bit mask of the mesh ids, then for each one the levels sent with their cells, cut by `cut_for` (`exchange_neighbour_cells`); the domain, the subdomain and the union are not sent.
-   With the full scope, the last message is `update_mesh_neighbour()`, which sends the whole mesh.
-4. `record_exchange_plan`: the plan of the ghost and tag exchanges, then the check that the ranks agree on it ({ref}`reference-mpi-plan`).
+   Under a restricted scope, `exchange_neighbour_cells` sends a mesh-id bitmask followed by the nonempty levels selected by `shares_cells_with` and clipped by `cut_for`.
+   The domain, subdomain, and union are not included.
+   Under a full scope, the final step is `update_mesh_neighbour()`, which serializes the complete mesh.
+4. `record_exchange_plan` builds and verifies the plan used by subsequent ghost and tag updates.
 
 ### Ghost update
 
-`update_ghost_mr(fields...)` fills the ghosts of every field, level by level, with one message per neighbour of the plan at that level, which carries the values of all the fields:
+`update_ghost_mr(fields...)` updates all supplied fields together.
+Each subdomain message contains values for every field and is sent only to ranks present in the plan at the current level.
 
-1. from the max level down to level 0: exchange of the ghosts of the interface and of the out-of-domain ghosts, periodic ghosts, ghosts outside the domain (`update_outer_ghosts`), a second exchange that brings to every rank the out-of-domain ghosts computed by their computing rank, the outer corners copied again to the two levels below, periodic ghosts again, then the field projection onto the level below;
-2. from level 1 up to the max level: prediction, exchange, periodic ghosts.
+1. **Descending pass, from `max_level()` to 0:** exchange interface and out-of-domain ghost values, update periodic ghosts, compute out-of-domain ghosts with `update_outer_ghosts`, exchange again to redistribute the out-of-domain ghosts from their computing rank, copy outer corners to the two lower levels, update periodic ghosts again, and project fields to the next lower level.
+2. **Ascending pass, from level 1 to `max_level()`:** predict field values, exchange subdomains, and update periodic ghosts.
 
-The exchanges between subdomains follow the plan of the mesh (`detail::exchange_subdomains_merged`); the periodic exchanges (`update_ghost_periodic`) send to every neighbour, whatever the scope.
+Subdomain exchanges use `detail::exchange_subdomains_merged` and the recorded plan.
+Periodic exchanges use `update_ghost_periodic` and involve every neighbour, independently of the scope.
 Interface cells lie inside the global domain and belong to a neighbouring rank. Out-of-domain ghosts lie outside the global domain and are filled by boundary conditions. All these cells may lie outside the local subdomain; out of domain always refers to the global domain, never to the subdomain. A real cell has a cell owner, the rank that holds it; an out-of-domain ghost has none, but it has a computing rank, the one that evaluates its boundary condition: the rank whose subdomain holds the boundary cell the condition fills it from, layer by layer (`out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`).
-The computing rank computes it and sends it to the others.
+The computing rank computes the value and sends it to the ranks that store the ghost.
 
-The ghost update of an AMR mesh (`update_ghost`) sends nothing: it has no exchange between subdomains.
+For an AMR mesh, `update_ghost` performs no subdomain exchange.
 
 ### Adaptation
 
-Each iteration of the multiresolution adaptation (`Adapt::harten`):
+One multiresolution adaptation iteration, `Adapt::harten`, performs these steps:
 
-1. updates the ghosts of the adapted fields (`update_ghost_mr`);
-2. computes the details and the tags of its own cells, and exchanges the tags of the interface at each level twice (`update_tag_subdomains`): once overwriting (`erase = true`), once merging with a bitwise or, from the plan, one message per neighbour of the plan at the level;
-3. builds the new cells from the tags and grades them with `make_graduation(..., mesh.neighbourhood_scope())`:
-   one `all_reduce` of the level range, then, from the max level down, the region required at each level (`F[l]`) is sent to each neighbour of the scope at that level, cut by `cut_for` (`exchange_level_mpi`, tag `l`); with a stencil radius of 2 or more, the boundary contiguity repeats exchanges and one `all_reduce` per turn until no rank changes `F[l]`;
-4. checks whether the cells changed on any rank (one `all_reduce`); if none did, the adaptation stops;
-5. builds the new mesh ({ref}`reference-mpi-time-step`, mesh construction), updates the ghosts of the other fields, and transfers the fields onto the new mesh; the transfer reads the ghosts already filled and sends nothing.
+1. Update ghosts of the adapted fields with `update_ghost_mr`.
+2. Compute details and tags locally.
+   During detail tagging and final tag propagation, `update_tag_subdomains` exchanges interface tags from the plan: first with overwrite semantics (`erase = true`), then with a bitwise OR to merge contributions.
+3. Build the new local cells and grade them with `make_graduation(..., mesh.neighbourhood_scope())`.
+   Graduation performs one `all_reduce` for the level range.
+   From the maximum level downward, `exchange_level_mpi` sends each required region `F[l]` to active neighbours at level `l`, clipped by `cut_for`.
+   For stencil radii of at least 2, boundary-contiguity exchanges and an `all_reduce` repeat until no rank changes `F[l]`.
+4. Use one `all_reduce` to detect a fixed point.
+   If no cells changed anywhere, stop without constructing a mesh.
+5. Otherwise, construct the new mesh, update ghosts of the other fields, and transfer field values.
+   The transfer reads already updated ghosts and requires no additional communication.
 
-The graduation decides from the boxes of the mesh being adapted, and sends cells of the new one: the adaptation does not move a cell between ranks, so the boxes of the old mesh bound the new cells.
+Graduation bases its exchange decisions on the old mesh boxes and sends cells of the new mesh.
+This is valid because adaptation does not migrate cells: the old subdomain boxes bound the newly created local cells.
 
 ### Load balancing
 
-Every `N` adaptations with `--load-balancing-at N`, or when the program calls a `LoadBalancer`, the strategy computes the destination of each cell, one `all_to_all` sends the counts, and the cells and the field values travel point to point to any rank.
-When a cell moved, a new mesh is built from the kept and received cells; its subdomain changed, so it finds its neighbourhood again.
-When no cell moved anywhere, the mesh and the fields are left as they are.
-The {doc}`load balancing reference <load_balancing>` describes the steps.
+Explicit `LoadBalancer` calls, or every `N` adaptations with `--load-balancing-at N`, can migrate cells.
+The strategy computes destinations, one `all_to_all` distributes migration counts, and point-to-point messages transfer cells and field values to arbitrary ranks.
+If any cell moved, a new mesh is built and discovers its new neighbourhood.
+If no cell moved globally, the mesh and fields remain unchanged.
+See the {doc}`load balancing reference <load_balancing>` for the full algorithm.
 
-### Schemes
+### Scheme evaluation
 
-A scheme updates the ghosts it reads (`update_ghost_if_needed`), then evaluates its own cells without any message.
-The interfaces between a cell of the rank and a ghost that holds the value of a neighbour cell are evaluated by both ranks, each for its own cell.
+A scheme calls `update_ghost_if_needed` before evaluating local cells.
+Evaluation itself requires no communication.
+Both ranks evaluate an interface between an owned cell and a ghost, each for its own cell.
 
-With MPI, a level jump can face a neighbour subdomain whose cells are finer than any cell of the rank: `flux_levels` and the legacy traversal look for jumps up to `max_level + 1` of the rank's own cells, bounded by the max level of the mesh.
-A run of fine interfaces cut by the boundary of a subdomain can start on the second child of its coarse cell: it is the only place where the flux tables use the receiving mode `coarse_odd` (see the {ref}`level jumps of the flux-based schemes <reference-flux-based-level-jumps>`).
-The running example has none on four stripes; rebalanced with the Hilbert curve on three ranks, it has two such rows.
+With MPI, a level jump can border a neighbour whose cells are finer than every local cell.
+`flux_levels` and the legacy traversal therefore inspect jumps up to `max_level + 1` of the local cells, bounded by the mesh's maximum level.
+A fine interface clipped by a subdomain boundary can begin at the second child of its coarse cell.
+This is the only case that uses the flux-table receiving mode `coarse_odd` ({ref}`level jumps of flux-based schemes <reference-flux-based-level-jumps>`).
+The four-stripe example has no such row; after Hilbert-curve rebalancing on three ranks, it has two.
 
-### Output and global values
+### Output and global quantities
 
-`samurai::save` is collective and writes all the ranks into one file.
-Global values, such as a sum over the cells, need a reduction written by the user (see the {doc}`MPI how-to guide <../howto/mpi>`).
+`samurai::save` is collective and writes all ranks to one file.
+Global quantities such as cell sums require an explicit user-defined reduction ({doc}`MPI how-to guide <../howto/mpi>`).
 
 (reference-mpi-plan)=
 
-## The exchange plan
+## Exchange plan
 
-The ghost and tag exchanges between subdomains read a plan recorded once per mesh, `NeighbourExchangePlan` (`mpi/exchange_plan.hpp`).
-For each level and each neighbour that has cells to send or to receive at that level, an `Exchange` holds four ranges of runs of storage indices (`StorageRun`: first index and length):
+`NeighbourExchangePlan` (`mpi/exchange_plan.hpp`) records ghost and tag exchanges once per mesh.
+For each level and each neighbour with data to send or receive, an `Exchange` stores four ranges of `StorageRun` objects.
+A run is a half-open range of consecutive field-storage indices.
 
-| Range | Cells |
+| Range | Selected cells |
 | --- | --- |
-| `received_interface` | the cells of the reference of this rank that lie in the subdomain of the neighbour and in its reference |
-| `received_out_of_domain_ghosts` | the out-of-domain ghosts of this rank whose computing rank is the neighbour (`out_of_domain_ghosts_received_from`) |
-| `sent_interface` | the cells of the reference of the neighbour that lie in the subdomain of this rank and in its reference |
-| `sent_out_of_domain_ghosts` | the out-of-domain ghosts of the neighbour whose computing rank is this rank (`out_of_domain_ghosts_sent_to`) |
+| `received_interface` | Local reference cells that also belong to the neighbour's subdomain and reference |
+| `received_out_of_domain_ghosts` | Local out-of-domain ghosts computed by the neighbour (`out_of_domain_ghosts_received_from`) |
+| `sent_interface` | Neighbour reference cells that also belong to the local subdomain and reference |
+| `sent_out_of_domain_ghosts` | Neighbour out-of-domain ghosts computed locally (`out_of_domain_ghosts_sent_to`) |
 
-The sent cells are in the order the neighbour receives them, because both ranks traverse the same set expressions from their two sides.
-A ghost update exchanges `interface_and_out_of_domain_ghosts`, a tag exchange `interface` only.
-`make_exchange_plan` skips the pairs that do not exchange at the level (`exchanges_with`): it reads the copies of the neighbours within the margin only, so a full copy and a halo give the same plan.
+Both ranks traverse equivalent set expressions, so sent cells are ordered exactly as the receiver expects.
+Ghost updates use `ExchangedCells::interface_and_out_of_domain_ghosts`; tag updates use `ExchangedCells::interface`.
+`make_exchange_plan` omits pairs rejected by `exchanges_with` at a level.
+Because it reads only cells inside the halo, full and restricted neighbour copies produce the same plan.
 
-On the running example, the plan of rank 1 is, in cells (interface + out-of-domain ghosts):
+For rank 1 in the running example, interface and out-of-domain ghost counts are:
 
-| Level | With rank 0, received | sent | With rank 2, received | sent |
+| Level | From rank 0 | To rank 0 | From rank 2 | To rank 2 |
 | --- | --- | --- | --- | --- |
-| 1 | 2 | 2 | | |
+| 1 | 2 | 2 | 0 | 0 |
 | 2 | 4 + 1 | 4 + 1 | 2 + 1 | 4 + 1 |
 | 3 | 8 + 2 | 8 + 2 | 15 + 7 | 8 + 2 |
 | 4 | 31 + 8 | 24 + 5 | 28 + 8 | 22 + 5 |
 | 5 | 49 + 4 | 52 + 4 | 52 + 4 | 52 + 4 |
 | 6 | 64 | 72 | 80 | 80 |
 
-Rank 1 also sends 2 cells of level 1 to rank 3, and has no other entry with rank 3: the pair is near at levels 0 to 5, but their references share no other cell.
+Entries of the form `a + b` denote `a` interface cells and `b` out-of-domain ghost cells; a single value denotes interface cells only.
+Rank 1 also sends two level-1 cells to rank 3.
+The pair is near at levels 0 to 5, but their references share no other cells.
 
-### Recording and checking
+### Verification
 
-`finalize_mesh` records the plan with `record_exchange_plan`, at a point every rank reaches, from the copies of the neighbours, which are final.
-Each rank then sends each neighbour it exchanges with at one level at least the number of cells it will send it at every level, in the interface and in the out-of-domain ghosts, and compares with what it expects to receive (`detail::check_exchange_plan`).
-On a disagreement, the rank prints `samurai: rank <r> expects <n> cells in the interface at level <l> from rank <k>, which sends <m>: the ranks do not hold the same cells of each other` (or `in the out-of-domain ghosts`) and calls `abort`.
-With the restricted scope, the message adds that the margin does not cover the mesh.
+At the end of `finalize_mesh`, `record_exchange_plan` builds the plan from finalized neighbour copies.
+`detail::check_exchange_plan` then exchanges expected cell counts and compares every send with the matching receive for interfaces and out-of-domain ghosts.
+On mismatch, the rank reports the two ranks, level, category, and expected counts, then calls `abort`.
+Under a restricted scope, the diagnostic also states that the margin does not cover the mesh.
 
-The plan is copied and swapped with the mesh, and kept by the neighbour updates that receive copies of the same geometry.
-It does not depend on the entry tables: `SAMURAI_ENTRY_TABLES=0` does not change it.
+The plan is copied and swapped with the mesh and survives refreshes of identical neighbour geometry.
+It does not depend on entry tables: setting `SAMURAI_ENTRY_TABLES=0` leaves it unchanged.
 
-### Messages
+### Message execution
 
-One exchange of a level posts one `MPI_Irecv` per neighbour with cells to receive, then one `MPI_Isend` per neighbour with cells to send, then waits for all of them (`detail::exchange_on_plan`).
-Both sizes are known on both sides from the plan, so no size is sent.
-A value type that Boost.MPI maps to an MPI datatype goes as that type (`MPI_DOUBLE` for `double`); any other trivially copyable value type goes as bytes.
-The buffers are kept from one level to the next during a ghost update.
-The messages use a range of tags above every other convention of samurai (`detail::plan_tag`): base + 4 × level + kind of message.
+At each level, `detail::exchange_on_plan` posts one `MPI_Irecv` per neighbour with cells to receive, one `MPI_Isend` per neighbour with cells to send, and waits for all requests.
+Message sizes come from the plan and are not transmitted.
+Boost.MPI-native datatypes, such as `double` mapped to `MPI_DOUBLE`, are sent directly; other trivially copyable types are sent as bytes.
+Buffers are reused across levels during a ghost update.
+Tags are reserved above other samurai conventions and computed by `detail::plan_tag` as `base + 4 * level + message kind`.
 
 (reference-mpi-determinism)=
 
-## Determinism and partition independence
+## Partition independence and reproducibility
 
-On any number of ranks, the mesh has the same cells as on one process, and the fields the same values up to round-off.
-What makes this hold:
+The intended invariant is that every partition produces the same global mesh and the same field values as a sequential run, up to floating-point reduction order.
+The implementation enforces this through five mechanisms:
 
-- **The graduation sees the union of the ranks.** At each level, it adds to the finer region of the rank that of its neighbours, and the boundary contiguity is computed from the cells of the rank and of its neighbours together, so its result does not depend on how the partition splits them.
-- **Out-of-domain ghosts have one computing rank.** Each out-of-domain ghost is computed by the rank that holds the boundary cell facing it, layer by layer, then sent to the ranks that hold it as a ghost.
-- **The reference holds the children a single process would read.** `complete_reference_from_neighbours` adds the children that only a neighbour holds.
-- **The adaptation does not move cells.** The partition changes only through load balancing, and the cells it moves keep their values.
-- **The order of the messages is fixed.** Each exchange receives from the neighbours in the order of the neighbourhood, which is sorted by rank.
+- **Global graduation semantics.** Each level combines the local required region with those of its neighbours; boundary contiguity likewise uses local and remote cells.
+- **One computing rank per out-of-domain ghost.** The owner of the facing boundary cell computes each ghost layer, then distributes its value.
+- **Complete boundary references.** `complete_reference_from_neighbours` supplies the same children that a sequential boundary operator would read.
+- **Local adaptation.** Adaptation never migrates cells; load balancing transfers both cells and values explicitly.
+- **Deterministic message ordering.** Exchanges follow the neighbourhood order, sorted by rank.
 
-`python/compare.py` checks a run against a run on one process; the CI runs it on the demos on 1, 2, 3, 4 and 9 ranks, and `tests/test_load_balancing.py` on every load balancing strategy.
+`python/compare.py` compares parallel runs with sequential runs.
+CI exercises the demos on 1, 2, 3, 4, and 9 ranks; `tests/test_load_balancing.py` applies the same comparison to every load-balancing strategy.
 
-The limits:
+Two qualifications remain:
 
-- **Reductions.** A global sum written by the user adds in another order on each partition, and can differ in the last digits.
-- **The partition depends on the run.** The cells a rank holds depend on the number of ranks and on load balancing.
+- user-defined global reductions can differ in their last digits because addition order depends on the partition;
+- local mesh contents and performance depend on rank count and load balancing even when global results are equivalent.
 
 (reference-mpi-costs)=
 
 ## Costs and trade-offs
 
-- **The neighbourhood is global once per new subdomain.** `find_neighbourhood` gathers one box per rank on every rank (`all_gather`), so its cost and memory grow with the number of ranks. A mesh that keeps the neighbourhood pays one `all_reduce` instead.
-- **A coarse rank sees far.** The reach of the ghosts is counted in cells of the coarsest level of the rank: one coarse cell is enough to make every rank a neighbour, as in the running example. The restricted scope keeps the cost of such neighbours to their halo and to the levels where they are near.
-- **What the restricted scope saves.** At 8 ranks, [#841](https://github.com/hpc-maths/samurai/pull/841) measured the total time of the double Mach reflection of samurai-euler (levels 3 to 8) at 15.5 s with the restricted scope, against 30.0 s with whole meshes sent to every neighbour; `finite-volume-advection-2d` (max level 10) at 0.94 s against 1.94 s.
-- **The plan is recorded with each mesh.** `record_exchange_plan` traverses the interfaces with each near neighbour at each level and sends one small message per near neighbour; it is paid once per mesh built, also when no ghost update follows.
-- **Load balancing reaches every rank.** The `all_to_all` of the migration counts and the destinations of the strategies are not restricted to the neighbourhood.
-- **Full copies cost memory.** A strategy that reads the whole meshes of the neighbours (`Metis`, `Scotch`, `Diffusion`) receives them before partitioning; they are cut back to the halo when no cell moved.
+- **Neighbour discovery is global.** `find_neighbourhood` gathers one bounding box per rank on every rank, so this stage has global memory and communication costs.
+  Reusing a neighbourhood replaces discovery with one `all_reduce`.
+- **Coarse cells enlarge the neighbourhood.** Ghost reach is measured at the coarsest locally occupied level.
+  A single coarse region can make many ranks neighbours.
+  The restricted scope limits the resulting geometry and exchanges to nearby levels and cells.
+- **Restricted scope reduces mesh-exchange time.** For eight ranks, [#841](https://github.com/hpc-maths/samurai/pull/841) reports 15.5 s instead of 30.0 s for the samurai-euler double Mach reflection at levels 3 to 8, and 0.94 s instead of 1.94 s for `finite-volume-advection-2d` at maximum level 10.
+  These are specific measurements, not general performance bounds.
+- **Plan construction has a fixed per-mesh cost.** `record_exchange_plan` traverses interfaces with each active neighbour at every level and exchanges verification counts, even if no ghost update follows.
+- **Load balancing is not neighbourhood-local.** Migration counts use `all_to_all`, and strategies can assign cells to any rank.
+- **Full neighbour copies consume memory.** Strategies such as `Metis`, `Scotch`, and `Diffusion` request complete neighbour meshes.
+  The load balancer releases them back to halos when no cell moves.
 
 (reference-mpi-headers)=
 
-## Appendix: headers
+## Appendix: implementation map
 
 | Header | Role | Main entities |
 | --- | --- | --- |
-| `mesh.hpp` | the mesh: partition, subdomain, boxes, neighbourhood, the exchanges of the cells, the plan | `Mesh_base::partition_mesh`, `construct_subdomain`, `subdomain_boxes`, `neighbourhood_margin`, `neighbourhood_scope`, `find_neighbourhood`, `exchange_neighbour_meshes`, `finalize_mesh`, `exchange_neighbour_cells`, `update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`, `ensure_full_neighbour_meshes`, `release_full_neighbour_meshes`, `exchange_plan`, `MPI_Subdomain`, `NeighbourMeshExtent` |
-| `domain.hpp` | the domain shared by the meshes | `Domain` |
-| `mpi/subdomain_bbox.hpp` | the box of a subdomain in physical coordinates, for the screening of `find_neighbourhood` | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
-| `mpi/level_bounding_boxes.hpp` | the boxes of a subdomain at each level, in cells | `LevelBoundingBox`, `LevelBoundingBoxes`, `level_bounding_boxes`, `are_near`, `clip` |
-| `mpi/neighbourhood_scope.hpp` | which neighbours exchange at a level and what they are sent | `NeighbourhoodScope` |
-| `mpi/outer_ghost_owner.hpp` | the computing rank of the out-of-domain ghosts, read by the plan and by the completion of the reference | `for_each_owned_outer_ghosts` |
-| `mpi/exchange_plan.hpp` | the plan of the ghost and tag exchanges, the out-of-domain ghosts, the messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
-| `mpi/serialization_traits.hpp` | the cell containers sent as plain values by Boost.Serialization | traits of `Interval`, `LevelCellArray`, `CellArray` |
-| `mr/mesh.hpp` | the ghosts of a multiresolution mesh, from its cells and those of its neighbours | `MRMesh::update_sub_mesh_impl` |
-| `algorithm/update_ghost_mr.hpp` | the ghost update | `update_ghost_mr`, `detail::update_ghost_mr_aggregated`, `detail::exchange_subdomains_merged` |
-| `algorithm/update_subdomain.hpp` | the tag exchange | `update_tag_subdomains` |
-| `algorithm/update_periodic.hpp` | the periodic ghosts and tags, with every neighbour | `update_ghost_periodic`, `update_tag_periodic` |
-| `algorithm/graduation.hpp` | the graduation | `make_graduation`, `exchange_level_mpi` |
-| `mr/adapt.hpp` | the adaptation and its load balancing | `Adapt`, `make_MRAdapt` |
-| `load_balancing/` | the strategies and the migration | see the {doc}`load balancing reference <load_balancing>` |
+| `mesh.hpp` | Partition, subdomain, neighbour geometry, mesh exchanges, and plan recording | `Mesh_base::partition_mesh`, `construct_subdomain`, `subdomain_boxes`, `neighbourhood_margin`, `neighbourhood_scope`, `find_neighbourhood`, `exchange_neighbour_meshes`, `finalize_mesh`, `exchange_neighbour_cells`, `update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`, `ensure_full_neighbour_meshes`, `release_full_neighbour_meshes`, `exchange_plan`, `MPI_Subdomain`, `NeighbourMeshExtent` |
+| `domain.hpp` | Immutable domain shared by related meshes | `Domain` |
+| `mpi/subdomain_bbox.hpp` | Physical bounding boxes used for neighbour screening | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
+| `mpi/level_bounding_boxes.hpp` | Per-level cell boxes, proximity tests, and clipping | `LevelBoundingBox`, `LevelBoundingBoxes`, `level_bounding_boxes`, `are_near`, `clip` |
+| `mpi/neighbourhood_scope.hpp` | Level-dependent exchange selection and clipping policy | `NeighbourhoodScope` |
+| `mpi/outer_ghost_owner.hpp` | Computing rank of out-of-domain ghosts, used by the exchange plan and by reference completion | `for_each_owned_outer_ghosts` |
+| `mpi/exchange_plan.hpp` | Ghost and tag plans, out-of-domain ghosts, and message execution | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
+| `mpi/serialization_traits.hpp` | Plain-value serialization of cell containers | Serialization traits for `Interval`, `LevelCellArray`, and `CellArray` |
+| `mr/mesh.hpp` | Multiresolution ghost geometry | `MRMesh::update_sub_mesh_impl` |
+| `algorithm/update_ghost_mr.hpp` | Multiresolution ghost update | `update_ghost_mr`, `detail::update_ghost_mr_aggregated`, `detail::exchange_subdomains_merged` |
+| `algorithm/update_subdomain.hpp` | Interface tag exchange | `update_tag_subdomains` |
+| `algorithm/update_periodic.hpp` | Periodic ghost and tag exchange | `update_ghost_periodic`, `update_tag_periodic` |
+| `algorithm/graduation.hpp` | Graduation and level-region exchange | `make_graduation`, `exchange_level_mpi` |
+| `mr/adapt.hpp` | Adaptation and optional load balancing | `Adapt`, `make_MRAdapt` |
+| `load_balancing/` | Partitioning strategies and migration | See the {doc}`load balancing reference <load_balancing>` |
 
-`mpi/serialization_traits.hpp` changes the format of the messages: every rank of a program must be built from the same headers.
+`mpi/serialization_traits.hpp` affects the wire format.
+All ranks of an executable must therefore be built from compatible headers.
 
 (reference-mpi-settings)=
 
@@ -439,39 +495,39 @@ The limits:
 
 | Setting | Effect |
 | --- | --- |
-| `SAMURAI_WITH_MPI` (CMake `WITH_MPI`, `SAMURAI_WITH_MPI`) | compiles the MPI layer |
-| `SAMURAI_WITH_PETSC` | full scope: the neighbours exchange whole meshes and take part at every level |
-| `mesh_config::periodic(...)` | a periodic direction gives the full scope |
-| `mesh_config::max_stencil_radius(r)`, `--max-stencil-radius` | enters the ghost reach and the margin |
-| `mesh_config::graduation_width(w)`, `--graduation-width` | enters the margin |
-| `mesh_config::start_level(l)`, `--start-level` | the level of the first split |
-| `--load-balancing-at N` | rebalance every `N` adaptations of `make_MRAdapt` with the Hilbert curve |
-| `--dont-redirect-output` | keeps the standard output of the ranks other than 0 |
-| `--timers` | reports `exchange neighbour meshes`, `update_mesh_neighbour`, `update_meshid_neighbour`, `complete_reference_from_neighbours`, `record_exchange_plan`, `make_graduation`, `ghost update` |
+| `SAMURAI_WITH_MPI` (CMake `WITH_MPI`, `SAMURAI_WITH_MPI`) | Enables the MPI layer |
+| `SAMURAI_WITH_PETSC` | Forces full scope and complete neighbour meshes |
+| `mesh_config::periodic(...)` | Forces full scope for a periodic direction |
+| `mesh_config::max_stencil_radius(r)`, `--max-stencil-radius` | Contributes to ghost reach and margin |
+| `mesh_config::graduation_width(w)`, `--graduation-width` | Contributes to the margin |
+| `mesh_config::start_level(l)`, `--start-level` | Sets the level of the initial partition |
+| `--load-balancing-at N` | Rebalances every `N` `make_MRAdapt` calls with the Hilbert curve |
+| `--dont-redirect-output` | Preserves standard output from nonzero ranks |
+| `--timers` | Reports `exchange neighbour meshes`, `update_mesh_neighbour`, `update_meshid_neighbour`, `complete_reference_from_neighbours`, `record_exchange_plan`, `make_graduation`, and `ghost update` |
 
 (reference-mpi-tests)=
 
 ## Appendix: tests
 
-| File | What it checks |
+| File | Coverage |
 | --- | --- |
-| `tests/test_level_bounding_boxes.cpp` | the boxes, `are_near` and `clip` |
-| `tests/mpi/test_neighbourhood_exchanges.cpp` | the boxes of the neighbours; the scope and its margin; the neighbourhood kept or found again; the halo; the graduation restricted and not restricted; the plan, independent of the extent of the copies, and its check; ghost and tag exchanges for several value types, with and without entry tables; adaptation with `--load-balancing-at 2` against a run without it; full meshes for the strategies that need them |
-| `tests/mpi/test_ghost_update_parallel.cpp` | the ghost values in 2D and 3D, stencil radius 1 to 3, periodic or not, on decompositions where the ghosts of a rank reach through a neighbour |
-| `tests/mpi/test_outer_ghosts.cpp` | the out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain hold no cell of the domain |
-| `tests/mpi/test_mr_outer_ghosts.cpp` | the details of the adaptation read no unfilled out-of-domain ghost, from level `min_level() - 1` on |
-| `tests/mpi/test_lb_ghosts.cpp` | the ghost values of an affine field after load balancing, on subdomains that touch by a corner |
-| `tests/mpi/test_entry_tables_neighbours.cpp` | the tables of the copies of the neighbours, dropped when they are received again |
-| `tests/test_load_balancing.py` | every strategy against a run on one process, with `python/compare.py` |
+| `tests/test_level_bounding_boxes.cpp` | Level boxes, `are_near`, and `clip` |
+| `tests/mpi/test_neighbourhood_exchanges.cpp` | Neighbour boxes; scope and margin; neighbourhood reuse; halos; restricted and full graduation; plan invariance and validation; ghost and tag exchanges for several value types with and without entry tables; load-balanced adaptation; full copies for strategies that require them |
+| `tests/mpi/test_ghost_update_parallel.cpp` | Ghost values in 2D and 3D for stencil radii 1 to 3, periodic and nonperiodic cases, and neighbourhoods crossing intermediate subdomains |
+| `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell |
+| `tests/mpi/test_mr_outer_ghosts.cpp` | Adaptation details read no unfilled out-of-domain ghost from level `min_level() - 1` upward |
+| `tests/mpi/test_lb_ghosts.cpp` | Affine-field ghosts after load balancing on subdomains touching at corners |
+| `tests/mpi/test_entry_tables_neighbours.cpp` | Entry-table invalidation when neighbour copies are refreshed |
+| `tests/test_load_balancing.py` | Every strategy against sequential execution using `python/compare.py` |
 
 (reference-mpi-limits)=
 
-## Appendix: known limits
+## Appendix: known limitations
 
-- **Multiresolution meshes only.** The ghost update of an AMR mesh (`update_ghost`) has no exchange between subdomains ({ref}`reference-mpi-time-step`).
-- **No `DomainBuilder`.** A mesh built from a `DomainBuilder` throws in an MPI build ({ref}`reference-mpi-partition`).
-- **Full scope with periodicity or PETSc.** The boxes ignore periodic images, and the PETSc assembly reads whole neighbour meshes ({ref}`reference-mpi-scope`).
-- **Uneven first split.** The last rank takes the remainder of the division of the rows ({ref}`reference-mpi-partition`).
-- **Global neighbour search.** `find_neighbourhood` gathers a box per rank on every rank ({ref}`reference-mpi-costs`).
-- **Same build on every rank.** The format of the messages depends on the headers ({ref}`reference-mpi-headers`).
-- **Same geometry for the neighbour updates.** `update_mesh_neighbour()` and its siblings must receive the cells the mesh was built with; other cells need a new mesh ({ref}`reference-mpi-holdings`).
+- **Multiresolution ghost updates only.** `update_ghost` for AMR meshes performs no subdomain exchange.
+- **No `DomainBuilder` in MPI builds.** Constructing a mesh from one throws `std::runtime_error`.
+- **Periodicity and PETSc require full scope.** Level boxes omit periodic images, and PETSc assembly reads complete neighbour meshes.
+- **The initial partition can be uneven.** The last rank receives the interval remainder.
+- **Neighbour discovery is global.** Every rank gathers one bounding box per rank.
+- **Builds must be compatible.** Serialization traits and message formats depend on the headers.
+- **Neighbour updates require unchanged geometry.** Refresh routines cannot incorporate different owned cells; construct a new mesh instead.
