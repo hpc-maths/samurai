@@ -208,10 +208,14 @@ namespace samurai
         long long neighbourhood_margin() const;
 
         // The neighbours this mesh exchanges with, and what it sends them (see NeighbourhoodScope):
-        // restricted to what lies near them, within neighbourhood_margin(), except with a periodic
-        // direction (the boxes ignore periodicity) or with PETSc (it reads the storage indices of the
-        // cells of the neighbours), where it is full. The same on every rank.
+        // restricted to what lies near them or near their periodic images, within
+        // neighbourhood_margin(), except with PETSc (it reads the storage indices of the cells of the
+        // neighbours), where it is full. The same on every rank.
         NeighbourhoodScope<dim> neighbourhood_scope() const;
+
+        // The period of each periodic direction of the domain at each level, in cells of the level (see
+        // LevelPeriods): empty when no direction is periodic.
+        LevelPeriods level_periods() const;
 
         // What this rank holds of the meshes of its neighbours: halo after the construction of a mesh
         // whose scope is restricted, full after update_mesh_neighbour().
@@ -283,9 +287,8 @@ namespace samurai
         // scope is restricted (update_meshid_neighbour). Collective over the neighbourhoods.
         //
         // They refresh copies of the same geometry: the cells and the subdomains of every rank are those
-        // the mesh was built with. The plan of the exchanges and the entry tables that read the copies
-        // of the neighbours (the periodic exchanges) are therefore kept; a debug build checks that the
-        // plan read from the copies received is unchanged. Other cells make another mesh: build it, and
+        // the mesh was built with. The plan of the exchanges and the entry tables are therefore kept; a
+        // debug build checks that the plan read from the copies received is unchanged. Other cells make another mesh: build it, and
         // its constructor finds the neighbourhood, receives the copies and records the plan again.
         void update_mesh_neighbour();
         void update_neighbour_subdomain();
@@ -1049,16 +1052,43 @@ namespace samurai
     SAMURAI_INLINE bool Mesh_base<D, Config>::restricts_exchanges() const
     {
 #if defined(SAMURAI_WITH_MPI) && !defined(SAMURAI_WITH_PETSC)
-        return !is_periodic();
+        return true;
 #else
         return false;
 #endif
     }
 
+    // The period of each periodic direction at each level: the extent of the domain, a box, at the
+    // level, by which the periodic ghosts translate their images (see detail::PeriodicBands).
+    template <class D, class Config>
+    SAMURAI_INLINE LevelPeriods Mesh_base<D, Config>::level_periods() const
+    {
+        LevelPeriods periods;
+        if (!is_periodic())
+        {
+            return periods;
+        }
+        const auto& finest      = domain();
+        const auto& min_indices = finest.min_indices();
+        const auto& max_indices = finest.max_indices();
+        periods.resize(ca_type::max_size + 1, {0, 0, 0});
+        for (std::size_t level = 0; level <= std::min<std::size_t>(finest.level(), ca_type::max_size); ++level)
+        {
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                if (is_periodic(d))
+                {
+                    periods[level][d] = static_cast<long long>((max_indices[d] - min_indices[d]) >> (finest.level() - level));
+                }
+            }
+        }
+        return periods;
+    }
+
     template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::neighbourhood_scope() const -> NeighbourhoodScope<dim>
     {
-        return restricts_exchanges() ? NeighbourhoodScope<dim>::restricted(m_subdomain_boxes, neighbourhood_margin())
+        return restricts_exchanges() ? NeighbourhoodScope<dim>::restricted(m_subdomain_boxes, neighbourhood_margin(), level_periods())
                                      : NeighbourhoodScope<dim>::full();
     }
 
@@ -1085,10 +1115,11 @@ namespace samurai
             return;
         }
         // What each neighbour sends of its cells when the mesh is built (see exchange_neighbour_cells),
-        // decided from its own scope, which this rank holds: its boxes and the same margin.
+        // decided from its own scope, which this rank holds: its boxes, the same margin and periods.
+        const auto scope = neighbourhood_scope();
         for (auto& neighbour : m_mpi_neighbourhood)
         {
-            const auto theirs = NeighbourhoodScope<dim>::restricted(neighbour.boxes, neighbourhood_margin());
+            const auto theirs = scope.of_neighbour(neighbour.boxes);
             for (std::size_t id = 0; id < mesh_t::size; ++id)
             {
                 auto& copy_of_id = neighbour.mesh.m_cells[id];
