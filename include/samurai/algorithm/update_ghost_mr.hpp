@@ -59,7 +59,7 @@ namespace samurai::detail
 {
     // Field-merged subdomain ghost exchange of `level`, from the plan of the
     // mesh: one message per neighbour carries the ghosts of the interface and
-    // the outer ghosts of every field, in the order [field, other_fields...].
+    // the out-of-domain ghosts of every field, in the order [field, other_fields...].
     // The result is identical to exchanging each field on its own. The fields
     // hold the cells of field.mesh(), so the storage indices of its plan.
     template <class Field, class... Fields>
@@ -77,7 +77,7 @@ namespace samurai::detail
         exchange_on_plan<value_t>(
             field.mesh().exchange_plan(),
             level,
-            ExchangedCells::interface_and_outer_ghosts,
+            ExchangedCells::interface_and_out_of_domain_ghosts,
             PlanMessage::field_values,
             values,
             buffers,
@@ -165,7 +165,7 @@ namespace samurai::detail
             // Second subdomain sync, required for decomposition independence:
             // update_outer_ghosts recomputes the outer/B.C. ghosts locally, but
             // for non-stripe partitions the owner-computed outer values (see
-            // outer_ghosts_sent_to) must still be redistributed to every rank
+            // out_of_domain_ghosts_sent_to) must still be redistributed to every rank
             // that references them.
             exchange_subdomains_merged(plan_buffers, level, field, other_fields...);
 #ifdef SAMURAI_WITH_MPI

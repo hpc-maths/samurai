@@ -27,18 +27,23 @@
 #endif
 
 // The plan of the ghost exchanges between subdomains: for each level and each neighbour, the cells
-// of the interface and of the outer ghosts that a rank receives and sends, as runs of storage
+// of the interface and of the out-of-domain ghosts that a rank receives and sends, as runs of storage
 // indices. A mesh records it once, when it is built (see Mesh_base::finalize_mesh), and every
 // exchange of ghost values or of tags between subdomains reads it.
 namespace samurai
 {
     /// The cells an exchange between subdomains carries: those of the interface, or those of the
-    /// interface and the outer ghosts (the ghosts outside the domain that a neighbour fills, see
-    /// outer_ghosts_sent_to and outer_ghosts_received_from).
+    /// interface and the out-of-domain ghosts.
+    ///
+    /// Interface cells lie inside the global domain and belong to a neighbouring rank, their cell
+    /// owner. Out-of-domain ghosts lie outside the global domain and are filled by the boundary
+    /// conditions, which one rank evaluates for all: their computing rank (see
+    /// out_of_domain_ghosts_sent_to). Both may lie outside the local subdomain: "out of domain" always
+    /// refers to the global domain, never to the subdomain.
     enum class ExchangedCells
     {
         interface,
-        interface_and_outer_ghosts
+        interface_and_out_of_domain_ghosts
     };
 
     /// Consecutive cells in the storage of a field: [at, at + len).
@@ -66,25 +71,25 @@ namespace samurai
       public:
 
         /// What a rank exchanges with one neighbour at one level. The runs of the four ranges follow
-        /// each other in this order, so that the cells received, with or without the outer ghosts,
+        /// each other in this order, so that the cells received, with or without the out-of-domain ghosts,
         /// are one range, and so are the cells sent.
         struct Exchange
         {
             std::size_t neighbour = 0; ///< index in the neighbourhood
             int rank              = 0;
             RunRange received_interface;
-            RunRange received_outer_ghosts;
+            RunRange received_out_of_domain_ghosts;
             RunRange sent_interface;
-            RunRange sent_outer_ghosts;
+            RunRange sent_out_of_domain_ghosts;
 
             RunRange received(ExchangedCells cells) const
             {
-                return cells == ExchangedCells::interface ? received_interface : join(received_interface, received_outer_ghosts);
+                return cells == ExchangedCells::interface ? received_interface : join(received_interface, received_out_of_domain_ghosts);
             }
 
             RunRange sent(ExchangedCells cells) const
             {
-                return cells == ExchangedCells::interface ? sent_interface : join(sent_interface, sent_outer_ghosts);
+                return cells == ExchangedCells::interface ? sent_interface : join(sent_interface, sent_out_of_domain_ghosts);
             }
 
             bool operator==(const Exchange&) const = default;
@@ -132,11 +137,11 @@ namespace samurai
 
     namespace detail
     {
-        /// The outer ghosts of `level` that this rank fills for `neighbour` (to_send) or that
-        /// `neighbour` fills for this rank (!to_send): those both ranks hold and the sender owns (see
-        /// for_each_owned_outer_ghosts).
+        /// The out-of-domain ghosts of `level` that this rank fills for `neighbour` (to_send) or that
+        /// `neighbour` fills for this rank (!to_send): those both ranks hold and whose computing rank is
+        /// the sender (see for_each_owned_outer_ghosts).
         template <bool to_send, class Mesh>
-        auto exchanged_outer_ghosts(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+        auto exchanged_out_of_domain_ghosts(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
         {
             using mesh_id_t  = typename Mesh::mesh_id_t;
             using lca_t      = typename Mesh::lca_type;
@@ -172,27 +177,29 @@ namespace samurai
         }
     }
 
-    /// The outer ghosts of `level` that this rank fills for `neighbour`: the ghosts outside the
-    /// domain, of the faces and of the edges and corners, that both ranks hold and whose boundary
-    /// cell, the one the boundary conditions fill them from, is in the subdomain of this rank.
+    /// The out-of-domain ghosts of `level` that this rank fills for `neighbour`: the ghosts outside the
+    /// domain, of the faces and of the edges and corners, that both ranks hold and whose computing
+    /// rank is this one, the rank whose subdomain holds the boundary cell that the boundary
+    /// conditions fill them from.
     template <class Mesh>
-    auto outer_ghosts_sent_to(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+    auto out_of_domain_ghosts_sent_to(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return detail::exchanged_outer_ghosts<true>(level, mesh, neighbour);
+        return detail::exchanged_out_of_domain_ghosts<true>(level, mesh, neighbour);
     }
 
-    /// The outer ghosts of `level` that `neighbour` fills for this rank (see outer_ghosts_sent_to).
+    /// The out-of-domain ghosts of `level` that `neighbour` fills for this rank: those whose computing
+    /// rank is `neighbour` (see out_of_domain_ghosts_sent_to).
     template <class Mesh>
-    auto outer_ghosts_received_from(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+    auto out_of_domain_ghosts_received_from(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return detail::exchanged_outer_ghosts<false>(level, mesh, neighbour);
+        return detail::exchanged_out_of_domain_ghosts<false>(level, mesh, neighbour);
     }
 
     /// The plan of the exchanges of `mesh` with the neighbours of `scope`, from the copies of the meshes
     /// of the neighbours that `mesh` holds. It depends on the cells of these copies within the margin
     /// of the scope only: a full copy and a copy cut to the margin give the same plan.
     ///
-    /// The cells sent to a neighbour, in the interface then in the outer ghosts, are in the order of
+    /// The cells sent to a neighbour, in the interface then in the out-of-domain ghosts, are in the order of
     /// the cells that the neighbour receives from this rank in its own plan: both visit the same set
     /// expressions, from the two sides.
     template <class Mesh, std::size_t dim>
@@ -244,14 +251,14 @@ namespace samurai
                 }
                 const std::size_t first = runs.size();
                 NeighbourExchangePlan::Exchange exchange;
-                exchange.neighbour             = k;
-                exchange.rank                  = neighbour.rank;
-                exchange.received_interface    = record(intersection(theirs, mine, neighbour.mesh.subdomain(level)), level);
-                exchange.received_outer_ghosts = record_cells(outer_ghosts_received_from(level, mesh, neighbour));
-                exchange.sent_interface        = record(intersection(mine, theirs, mesh.subdomain(level)), level);
-                exchange.sent_outer_ghosts     = record_cells(outer_ghosts_sent_to(level, mesh, neighbour));
-                if (exchange.received(ExchangedCells::interface_and_outer_ghosts).cells == 0
-                    && exchange.sent(ExchangedCells::interface_and_outer_ghosts).cells == 0)
+                exchange.neighbour                     = k;
+                exchange.rank                          = neighbour.rank;
+                exchange.received_interface            = record(intersection(theirs, mine, neighbour.mesh.subdomain(level)), level);
+                exchange.received_out_of_domain_ghosts = record_cells(out_of_domain_ghosts_received_from(level, mesh, neighbour));
+                exchange.sent_interface                = record(intersection(mine, theirs, mesh.subdomain(level)), level);
+                exchange.sent_out_of_domain_ghosts     = record_cells(out_of_domain_ghosts_sent_to(level, mesh, neighbour));
+                if (exchange.received(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0
+                    && exchange.sent(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0)
                 {
                     runs.resize(first);
                     continue;
@@ -422,7 +429,7 @@ namespace samurai
             const auto& neighbourhood  = mesh.mpi_neighbourhood();
             const std::size_t n        = neighbourhood.size();
             const std::size_t n_levels = Mesh::ca_type::max_size + 1;
-            const std::size_t m        = 2 * n_levels; // interface, outer ghosts
+            const std::size_t m        = 2 * n_levels; // interface, out-of-domain ghosts
             if (n == 0)
             {
                 return {};
@@ -435,9 +442,9 @@ namespace samurai
                 for (const auto& exchange : plan.at(level))
                 {
                     sent[exchange.neighbour][2 * level]         = exchange.sent_interface.cells;
-                    sent[exchange.neighbour][2 * level + 1]     = exchange.sent_outer_ghosts.cells;
+                    sent[exchange.neighbour][2 * level + 1]     = exchange.sent_out_of_domain_ghosts.cells;
                     expected[exchange.neighbour][2 * level]     = exchange.received_interface.cells;
-                    expected[exchange.neighbour][2 * level + 1] = exchange.received_outer_ghosts.cells;
+                    expected[exchange.neighbour][2 * level + 1] = exchange.received_out_of_domain_ghosts.cells;
                 }
             }
 
@@ -487,7 +494,7 @@ namespace samurai
                     if (received[k][c] != expected[k][c] || (!talks[k] && sent[k][c] != 0))
                     {
                         std::ostringstream message;
-                        message << "expects " << expected[k][c] << " cells in the " << (c % 2 == 0 ? "interface" : "outer ghosts")
+                        message << "expects " << expected[k][c] << " cells in the " << (c % 2 == 0 ? "interface" : "out-of-domain ghosts")
                                 << " at level " << c / 2 << " from rank " << neighbourhood[k].rank << ", which sends " << received[k][c]
                                 << ": the ranks do not hold the same cells of each other";
                         if (scope.is_restricted())

@@ -274,7 +274,7 @@ A mesh is built by the constructors, by each iteration of the adaptation that ch
 3. `finalize_mesh`, which drops the entry tables and the plan of the cells it replaces, then sends each neighbour:
    1. the cells of the mesh id `cells`, before the ghosts are built;
    2. the cells of `cells_and_ghosts`, while the prediction ghosts are built (when `min_level() != max_level()`);
-   3. the cells of `reference`, to complete the reference with the cells that the outer ghosts read;
+   3. the cells of `reference`, to complete the reference with the cells that the out-of-domain ghosts read;
    4. the mesh ids not sent yet and the reference again, now complete, with the configuration (`exchange_missing_neighbour_cells`).
 
    With the restricted scope, each message holds a bit mask of the mesh ids, then for each one the levels sent with their cells, cut by `cut_for` (`exchange_neighbour_cells`); the domain, the subdomain and the union are not sent.
@@ -285,11 +285,12 @@ A mesh is built by the constructors, by each iteration of the adaptation that ch
 
 `update_ghost_mr(fields...)` fills the ghosts of every field, level by level, with one message per neighbour of the plan at that level, which carries the values of all the fields:
 
-1. from the max level down to level 0: exchange of the ghosts of the interface and of the outer ghosts, periodic ghosts, ghosts outside the domain (`update_outer_ghosts`), a second exchange that brings to every rank the outer ghosts computed by their owner, the outer corners copied again to the two levels below, periodic ghosts again, then the field projection onto the level below;
+1. from the max level down to level 0: exchange of the ghosts of the interface and of the out-of-domain ghosts, periodic ghosts, ghosts outside the domain (`update_outer_ghosts`), a second exchange that brings to every rank the out-of-domain ghosts computed by their computing rank, the outer corners copied again to the two levels below, periodic ghosts again, then the field projection onto the level below;
 2. from level 1 up to the max level: prediction, exchange, periodic ghosts.
 
 The exchanges between subdomains follow the plan of the mesh (`detail::exchange_subdomains_merged`); the periodic exchanges (`update_ghost_periodic`) send to every neighbour, whatever the scope.
-An outer ghost (outside the domain) belongs to the rank that holds the inner cell facing it, layer by layer (`outer_ghosts_sent_to`, `outer_ghosts_received_from`); its owner computes it and sends it to the others.
+Interface cells lie inside the global domain and belong to a neighbouring rank. Out-of-domain ghosts lie outside the global domain and are filled by boundary conditions. All these cells may lie outside the local subdomain; out of domain always refers to the global domain, never to the subdomain. A real cell has a cell owner, the rank that holds it; an out-of-domain ghost has none, but it has a computing rank, the one that evaluates its boundary condition: the rank whose subdomain holds the boundary cell the condition fills it from, layer by layer (`out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`).
+The computing rank computes it and sends it to the others.
 
 The ghost update of an AMR mesh (`update_ghost`) sends nothing: it has no exchange between subdomains.
 
@@ -337,15 +338,15 @@ For each level and each neighbour that has cells to send or to receive at that l
 | Range | Cells |
 | --- | --- |
 | `received_interface` | the cells of the reference of this rank that lie in the subdomain of the neighbour and in its reference |
-| `received_outer_ghosts` | the outer ghosts of this rank that the neighbour owns (`outer_ghosts_received_from`) |
+| `received_out_of_domain_ghosts` | the out-of-domain ghosts of this rank whose computing rank is the neighbour (`out_of_domain_ghosts_received_from`) |
 | `sent_interface` | the cells of the reference of the neighbour that lie in the subdomain of this rank and in its reference |
-| `sent_outer_ghosts` | the outer ghosts of the neighbour that this rank owns (`outer_ghosts_sent_to`) |
+| `sent_out_of_domain_ghosts` | the out-of-domain ghosts of the neighbour whose computing rank is this rank (`out_of_domain_ghosts_sent_to`) |
 
 The sent cells are in the order the neighbour receives them, because both ranks traverse the same set expressions from their two sides.
-A ghost update exchanges `interface_and_outer_ghosts`, a tag exchange `interface` only.
+A ghost update exchanges `interface_and_out_of_domain_ghosts`, a tag exchange `interface` only.
 `make_exchange_plan` skips the pairs that do not exchange at the level (`exchanges_with`): it reads the copies of the neighbours within the margin only, so a full copy and a halo give the same plan.
 
-On the running example, the plan of rank 1 is, in cells (interface + outer ghosts):
+On the running example, the plan of rank 1 is, in cells (interface + out-of-domain ghosts):
 
 | Level | With rank 0, received | sent | With rank 2, received | sent |
 | --- | --- | --- | --- | --- |
@@ -361,8 +362,8 @@ Rank 1 also sends 2 cells of level 1 to rank 3, and has no other entry with rank
 ### Recording and checking
 
 `finalize_mesh` records the plan with `record_exchange_plan`, at a point every rank reaches, from the copies of the neighbours, which are final.
-Each rank then sends each neighbour it exchanges with at one level at least the number of cells it will send it at every level, in the interface and in the outer ghosts, and compares with what it expects to receive (`detail::check_exchange_plan`).
-On a disagreement, the rank prints `samurai: rank <r> expects <n> cells in the interface at level <l> from rank <k>, which sends <m>: the ranks do not hold the same cells of each other` (or `in the outer ghosts`) and calls `abort`.
+Each rank then sends each neighbour it exchanges with at one level at least the number of cells it will send it at every level, in the interface and in the out-of-domain ghosts, and compares with what it expects to receive (`detail::check_exchange_plan`).
+On a disagreement, the rank prints `samurai: rank <r> expects <n> cells in the interface at level <l> from rank <k>, which sends <m>: the ranks do not hold the same cells of each other` (or `in the out-of-domain ghosts`) and calls `abort`.
 With the restricted scope, the message adds that the margin does not cover the mesh.
 
 The plan is copied and swapped with the mesh, and kept by the neighbour updates that receive copies of the same geometry.
@@ -384,7 +385,7 @@ On any number of ranks, the mesh has the same cells as on one process, and the f
 What makes this hold:
 
 - **The graduation sees the union of the ranks.** At each level, it adds to the finer region of the rank that of its neighbours, and the boundary contiguity is computed from the cells of the rank and of its neighbours together, so its result does not depend on how the partition splits them.
-- **Outer ghosts have one owner.** Each outer ghost is computed by the rank that holds the inner cell facing it, layer by layer, then sent to the ranks that hold it as a ghost.
+- **Out-of-domain ghosts have one computing rank.** Each out-of-domain ghost is computed by the rank that holds the boundary cell facing it, layer by layer, then sent to the ranks that hold it as a ghost.
 - **The reference holds the children a single process would read.** `complete_reference_from_neighbours` adds the children that only a neighbour holds.
 - **The adaptation does not move cells.** The partition changes only through load balancing, and the cells it moves keep their values.
 - **The order of the messages is fixed.** Each exchange receives from the neighbours in the order of the neighbourhood, which is sorted by rank.
@@ -418,7 +419,7 @@ The limits:
 | `mpi/subdomain_bbox.hpp` | the box of a subdomain in physical coordinates, for the screening of `find_neighbourhood` | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
 | `mpi/level_bounding_boxes.hpp` | the boxes of a subdomain at each level, in cells | `LevelBoundingBox`, `LevelBoundingBoxes`, `level_bounding_boxes`, `are_near`, `clip` |
 | `mpi/neighbourhood_scope.hpp` | which neighbours exchange at a level and what they are sent | `NeighbourhoodScope` |
-| `mpi/exchange_plan.hpp` | the plan of the ghost and tag exchanges, the outer ghosts, the messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `outer_ghosts_sent_to`, `outer_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
+| `mpi/exchange_plan.hpp` | the plan of the ghost and tag exchanges, the out-of-domain ghosts, the messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
 | `mpi/serialization_traits.hpp` | the cell containers sent as plain values by Boost.Serialization | traits of `Interval`, `LevelCellArray`, `CellArray` |
 | `mr/mesh.hpp` | the ghosts of a multiresolution mesh, from its cells and those of its neighbours | `MRMesh::update_sub_mesh_impl` |
 | `algorithm/update_ghost_mr.hpp` | the ghost update | `update_ghost_mr`, `detail::update_ghost_mr_aggregated`, `detail::exchange_subdomains_merged` |

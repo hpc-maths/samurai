@@ -56,8 +56,8 @@ namespace samurai
             for (const auto& neighbour : mesh.mpi_neighbourhood())
             {
                 no_cell_of_the_domain = no_cell_of_the_domain
-                                     && intersection(outer_ghosts_sent_to(level, mesh, neighbour), mesh.domain(level)).empty()
-                                     && intersection(outer_ghosts_received_from(level, mesh, neighbour), mesh.domain(level)).empty();
+                                     && intersection(out_of_domain_ghosts_sent_to(level, mesh, neighbour), mesh.domain(level)).empty()
+                                     && intersection(out_of_domain_ghosts_received_from(level, mesh, neighbour), mesh.domain(level)).empty();
             }
             EXPECT_TRUE_ALL_RANKS(no_cell_of_the_domain);
 
