@@ -186,6 +186,8 @@ int main(int argc, char* argv[])
     xt::xtensor_fixed<double, xt::xshape<dim>> velocity = {1.};
     static constexpr std::size_t order                  = 2;
     auto conv                                           = samurai::make_convection_os<decltype(u), order>(dt);
+    // The flux reads the stencil values and the cell length only: it can be evaluated from the flux tables
+    conv.use_flux_tables();
 
     //--------------------//
     //   Time iteration   //
