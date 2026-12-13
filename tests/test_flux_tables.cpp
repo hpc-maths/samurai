@@ -47,6 +47,10 @@ namespace samurai
             tables.include_boundary_fluxes(include_boundary);
             tables.use_flux_tables();
             expect_same_as_legacy(evaluate(tables, input), expected);
+            for (std::size_t d = 0; d < Field::dim; ++d)
+            {
+                EXPECT_TRUE(tables.flux_tables_report(d).used) << "direction " << d;
+            }
 
             // without the entry tables of the mesh, the rows are recorded for the call
             {
@@ -116,6 +120,56 @@ namespace samurai
             });
     }
 
+    // Periodic directions: the interfaces through a periodic boundary, at the same level and at level jumps in both
+    // orientations, receive their fluxes as in the legacy traversal, on uniform and adapted meshes
+    template <std::size_t dim, std::size_t S>
+    void expect_periodic_same_as_legacy(const std::array<bool, dim>& periodic, std::size_t min_level, std::size_t max_level)
+    {
+        with_periodic_ball_mesh<dim>(periodic,
+                                     min_level,
+                                     max_level,
+                                     S / 2,
+                                     [&](auto& mesh)
+                                     {
+                                         if (min_level < max_level)
+                                         {
+                                             ASSERT_GT(mesh.max_level(), mesh.min_level());
+                                             for (std::size_t d = 0; d < dim; ++d)
+                                             {
+                                                 if (periodic[d])
+                                                 {
+                                                     ASSERT_TRUE(has_level_jump_across_boundary(mesh, d)) << "direction " << d;
+                                                 }
+                                             }
+                                         }
+                                         expect_tables_same_as_legacy<S>(mesh, true);
+                                         expect_tables_same_as_legacy<S>(mesh, false);
+                                     });
+    }
+
+    TEST(flux_tables, same_as_legacy_periodic_1d)
+    {
+        expect_periodic_same_as_legacy<1, 2>({true}, 5, 5);
+        expect_periodic_same_as_legacy<1, 2>({true}, 2, 8);
+        expect_periodic_same_as_legacy<1, 4>({true}, 2, 8);
+    }
+
+    TEST(flux_tables, same_as_legacy_periodic_2d)
+    {
+        expect_periodic_same_as_legacy<2, 2>({true, true}, 4, 4);
+        expect_periodic_same_as_legacy<2, 2>({true, true}, 2, 6);
+        expect_periodic_same_as_legacy<2, 2>({true, false}, 2, 6);
+        expect_periodic_same_as_legacy<2, 2>({false, true}, 2, 6);
+        expect_periodic_same_as_legacy<2, 4>({true, true}, 2, 6);
+    }
+
+    TEST(flux_tables, same_as_legacy_periodic_3d)
+    {
+        expect_periodic_same_as_legacy<3, 2>({true, true, true}, 3, 3);
+        expect_periodic_same_as_legacy<3, 2>({true, true, true}, 2, 4);
+        expect_periodic_same_as_legacy<3, 2>({true, false, true}, 2, 4);
+    }
+
     // the conditions of use: a scheme that is outside them gives the result of the iterators
     TEST(flux_tables, conditions_of_use)
     {
@@ -160,12 +214,15 @@ namespace samurai
                           EXPECT_EQ(detail::flux_tables_fallback<wide_cfg>(mesh, 0, 0), FluxTablesFallback::stencil_too_large);
                       });
 
-        // a periodic direction
+        // a periodic direction is no reason
         auto config = mesh_config<2>().min_level(2).max_level(4).periodic(true).disable_args_parse();
         auto mesh   = mra::make_mesh(Box<double, 2>({0., 0.}, {1., 1.}), config);
         using Field = VectorField<decltype(mesh), double, 2>;
         using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-        EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 0), FluxTablesFallback::periodic_direction);
+        for (std::size_t d = 0; d < 2; ++d)
+        {
+            EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, d), FluxTablesFallback::none);
+        }
     }
 
     // the flux tables are not recorded while a mesh without the flag evaluates the scheme
@@ -188,8 +245,8 @@ namespace samurai
                       });
     }
 
-    // the tables are decided per direction: the periodicity or the flux of one direction does not take the tables away from
-    // the others, and the report says what each direction did
+    // the tables are decided per direction: the flux of one direction does not take the tables away from the others, and the
+    // report says what each direction did
     TEST(flux_tables, decided_per_direction)
     {
         with_periodic_mesh({true, false},
@@ -197,15 +254,16 @@ namespace samurai
                            {
                                using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                                using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
-                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 0), FluxTablesFallback::periodic_direction);
-                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 1), FluxTablesFallback::none);
-                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, 1), FluxTablesFallback::none);
+                               for (std::size_t d = 0; d < 2; ++d)
+                               {
+                                   EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, d), FluxTablesFallback::none);
+                               }
 
                                auto input  = make_input<Field>(mesh, 0.5);
                                auto legacy = make_test_scheme<Field, 2>();
                                auto tables = make_test_scheme<Field, 2>();
 
-                               // not requested: applicable in the second direction, but not used
+                               // not requested: applicable, but not used
                                expect_same_as_legacy(evaluate(tables, input), evaluate(legacy, input));
                                EXPECT_FALSE(tables.flux_tables_report(1).requested);
                                EXPECT_TRUE(tables.flux_tables_report(1).applicable);
@@ -214,11 +272,12 @@ namespace samurai
 
                                tables.use_flux_tables();
                                expect_same_as_legacy(evaluate(tables, input), evaluate(legacy, input));
-                               EXPECT_FALSE(tables.flux_tables_report(0).used);
-                               EXPECT_EQ(tables.flux_tables_report(0).reason, FluxTablesFallback::periodic_direction);
-                               EXPECT_TRUE(tables.flux_tables_report(1).requested);
-                               EXPECT_TRUE(tables.flux_tables_report(1).used);
-                               EXPECT_EQ(tables.flux_tables_report(1).reason, FluxTablesFallback::none);
+                               for (std::size_t d = 0; d < 2; ++d)
+                               {
+                                   EXPECT_TRUE(tables.flux_tables_report(d).requested);
+                                   EXPECT_TRUE(tables.flux_tables_report(d).used);
+                                   EXPECT_EQ(tables.flux_tables_report(d).reason, FluxTablesFallback::none);
+                               }
                            });
 
         with_box_mesh(1,

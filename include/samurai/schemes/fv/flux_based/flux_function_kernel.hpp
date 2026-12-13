@@ -247,11 +247,11 @@ namespace samurai
     {
         /**
          * Why the flux tables cannot evaluate the direction d of a scheme of configuration cfg on this mesh, none if they
-         * can: no periodicity in this direction, no parameter field, a stencil radius within the max stencil radius of the mesh (the check
-         * of the explicit application, which the tables bypass) and, with fluxes at finer levels, a scheme whose fluxes at
-         * finer levels are implemented (see finer_level_flux_tables_supported()) and, when they predict the fine stencil values,
-         * coarse boxes within the ghost width.
-         * The other directions are not concerned by the periodicity of this one.
+         * can: no parameter field, a stencil radius within the max stencil radius of the mesh (the check of the explicit
+         * application, which the tables bypass) and, with fluxes at finer levels, a scheme whose fluxes at finer levels are
+         * implemented (see finer_level_flux_tables_supported()) and, when they predict the fine stencil values, coarse boxes
+         * within the ghost width. A periodic direction is no reason: its table records the interfaces through the periodic
+         * boundary as the legacy traversal visits them. The flux of a direction may still prevent the tables there.
          * `finer_level_flux` is the setting of the scheme.
          */
         template <class cfg, class Mesh>
@@ -273,10 +273,6 @@ namespace samurai
                     {
                         return FluxTablesFallback::finer_level_flux;
                     }
-                }
-                if (mesh.periodicity()[d])
-                {
-                    return FluxTablesFallback::periodic_direction;
                 }
                 if (static_cast<int>(cfg::stencil_size) > static_cast<int>(mesh.cfg().max_stencil_size()))
                 {

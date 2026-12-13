@@ -46,7 +46,6 @@ namespace samurai
         parameter_field,          // the scheme has a parameter field
         finer_level_flux,         // the scheme asks for fluxes at finer levels with an odd stencil whose fine values are
                                   // predicted: no path computes them (copied values are computed by the tables)
-        periodic_direction,       // the mesh is periodic in this direction
         stencil_too_large,        // the stencil radius of the scheme exceeds the max stencil radius of the mesh
         prediction_beyond_ghosts, // the coarse cells read by the fluxes at finer levels reach beyond the ghost width
         non_conservative_flux,    // the flux of this direction is given by a non-conservative function
@@ -67,8 +66,6 @@ namespace samurai
                 return "the scheme has a parameter field";
             case FluxTablesFallback::finer_level_flux:
                 return "fluxes at finer levels require an even stencil size when the fine values are predicted";
-            case FluxTablesFallback::periodic_direction:
-                return "the mesh is periodic in this direction";
             case FluxTablesFallback::stencil_too_large:
                 return "the stencil is larger than the ghost width of the mesh";
             case FluxTablesFallback::prediction_beyond_ghosts:
