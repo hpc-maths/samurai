@@ -249,8 +249,12 @@ namespace samurai
             // mesh.corner(direction) holds the inner corner cells of that diagonal, precomputed on
             // the mesh (the corner extrapolation uses it too). Restricted to the cells that exist at
             // this level: on an adapted mesh the corner is not covered at every level, and iterating
-            // ghosts that do not exist is an out-of-bounds access.
-            auto corner_cells = intersection(self(mesh.corner(direction)).on(level), mesh[mesh_id_t::cells][level]).on(level);
+            // ghosts that do not exist is an out-of-bounds access. The ghost must also be outside the domain:
+            // across a gap between two parts of the domain along the diagonal, it is a cell of the other part.
+            auto corner_cells = intersection(self(mesh.corner(direction)).on(level),
+                                             mesh[mesh_id_t::cells][level],
+                                             detail::cells_facing_an_outer_ghost(mesh, level, direction))
+                                    .on(level);
 
             apply_bc_on_subset(bc, field, corner_cells, stencil_analyzer, direction);
         }

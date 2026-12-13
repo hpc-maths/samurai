@@ -204,6 +204,22 @@ namespace samurai
             };
         }
 
+        /**
+         * The cells of @a level whose cell at @a offset is a ghost outside the domain, in the reference mesh: the
+         * ghosts outside the domain, pulled back by @a offset.
+         *
+         * The ghosts of a boundary cell are its outer ghosts only when the domain is at least as thick as the ghost
+         * width around them. Across a slit, or a gap between two parts of the domain along a diagonal, the cell at
+         * @a offset can be a cell of the domain on the other side, which this leaves out. This is the convention of
+         * domain_boundary_outer_layer: boundary cells pushed out by the offset, minus the whole domain.
+         */
+        template <class Mesh>
+        auto cells_facing_an_outer_ghost(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& offset)
+        {
+            using mesh_id_t = typename Mesh::mesh_id_t;
+            return translate(difference(mesh[mesh_id_t::reference][level], mesh.domain(level)), DirectionVector<Mesh::dim>(-offset));
+        }
+
         //////////////////////////////////////////////////////////////////////
         // Projection and prediction of the B.C. ghosts
         //////////////////////////////////////////////////////////////////////
@@ -234,11 +250,11 @@ namespace samurai
             return children_table(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer, std::size_t n_excluded_layers)
                 {
-                    using mesh_id_t         = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                    const auto signed_layer = static_cast<int>(layer);
-                    // only the layer `layer`: the closer ones are removed with the domain translated by (layer - 1) * direction
-                    auto outside_layer = difference(translate(mesh.get_union()[level], signed_layer * direction),
-                                                    translate(mesh.domain(level), (signed_layer - 1) * direction));
+                    using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    // the boundary cells of the union pushed out by `layer`, minus the domain: across a part of the
+                    // domain thinner than `layer`, they reach cells of the domain
+                    auto boundary_cells = intersection(mesh.get_union()[level], mesh.domain_face(level, direction));
+                    auto outside_layer  = difference(translate(boundary_cells, static_cast<int>(layer) * direction), mesh.domain(level));
                     return without_cross_direction_bc_ghosts(mesh,
                                                              level,
                                                              n_excluded_layers,
@@ -325,18 +341,18 @@ namespace samurai
                                  });
         }
 
-        // The cells of `region` at `level` whose ghost of the layer `ghost_layer` in `dir` is in the reference
-        // mesh: past the first layer, that ghost does not always exist.
+        // The cells of `region` at `level` whose ghost of the layer `ghost_layer` in `dir` is a ghost outside the
+        // domain in the reference mesh: past the first layer, that ghost does not always exist, and across a part of
+        // the domain thinner than the ghost width it is a cell of the domain.
         template <class Mesh, std::size_t dim, class Region>
-        auto cells_with_ghost_in_reference(const Mesh& mesh,
-                                           std::size_t level,
-                                           const DirectionVector<dim>& dir,
-                                           std::size_t ghost_layer,
-                                           const Region& region)
+        auto
+        cells_with_outer_ghost(const Mesh& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer, const Region& region)
         {
-            using mesh_id_t               = typename Mesh::mesh_id_t;
-            auto cells_whose_ghost_exists = translate(mesh[mesh_id_t::reference][level], -static_cast<int>(ghost_layer) * dir);
-            return intersection(cells_whose_ghost_exists, mesh[mesh_id_t::cells][level], region).on(level);
+            using mesh_id_t = typename Mesh::mesh_id_t;
+            return intersection(cells_facing_an_outer_ghost(mesh, level, static_cast<int>(ghost_layer) * dir),
+                                mesh[mesh_id_t::cells][level],
+                                region)
+                .on(level);
         }
 
         // The boundary cells of `level` in `direction` on which the extrapolation stencil of the ghost layer
@@ -347,13 +363,13 @@ namespace samurai
             return extrapolation_table<dim, stencil_size>(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    return cells_with_ghost_in_reference(mesh, level, dir, ghost_layer, domain_boundary(mesh, level, dir));
+                    return cells_with_outer_ghost(mesh, level, dir, ghost_layer, domain_boundary(mesh, level, dir));
                 });
         }
 
         // The inner ghosts of the boundary of `level` in `direction` on which the extrapolation stencil of the
         // ghost layer `ghost_layer` is laid: the ghosts of the union in the last layer of the domain, with
-        // their whole stencil in the reference mesh.
+        // their whole stencil in the reference mesh and the ghost it ends on outside the domain.
         template <std::size_t dim, std::size_t stencil_size>
         auto inner_ghost_extrapolation_table()
         {
@@ -365,7 +381,10 @@ namespace samurai
                     const auto& domain     = mesh.domain(level);
                     auto last_domain_layer = difference(domain, translate(domain, -dir));
                     // the translations keep their offsets by value: nothing refers to the local stencil
-                    auto origins = intersection(stencil_origins_in_reference(mesh, level, stencil), last_domain_layer, mesh.get_union()[level])
+                    auto origins = intersection(stencil_origins_in_reference(mesh, level, stencil),
+                                                cells_facing_an_outer_ghost(mesh, level, static_cast<int>(ghost_layer) * dir),
+                                                last_domain_layer,
+                                                mesh.get_union()[level])
                                        .on(level);
                     return difference(origins, mesh[mesh_id_t::cells][level]).on(level);
                 });
@@ -383,12 +402,12 @@ namespace samurai
             return extrapolation_table<dim, stencil_size>(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    return cells_with_ghost_in_reference(mesh, level, dir, ghost_layer, self(mesh.corner(dir)).on(level));
+                    return cells_with_outer_ghost(mesh, level, dir, ghost_layer, self(mesh.corner(dir)).on(level));
                 });
         }
 
         // Past the largest implemented stencil size, the diagonal ghost of the layer `ghost_layer` is a copy of
-        // the inner cell mirrored across the corner: the cell, then the ghost.
+        // the inner cell mirrored across the corner, when it is outside the domain: the cell, then the ghost.
         template <std::size_t dim>
         auto corner_mirror_table()
         {
@@ -401,7 +420,7 @@ namespace samurai
                     auto corner         = self(mesh.corner(dir)).on(level);
                     return intersection(translate(corner, DirectionVector<dim>(to_inner)),
                                         mesh[mesh_id_t::cells][level],
-                                        translate(mesh[mesh_id_t::reference][level], DirectionVector<dim>(-to_ghost)))
+                                        cells_facing_an_outer_ghost(mesh, level, DirectionVector<dim>(to_ghost)))
                         .on(level);
                 },
                 [](std::size_t, const DirectionVector<dim>& dir, std::size_t ghost_layer)
@@ -480,6 +499,11 @@ namespace samurai
         // A family of tables written for the corners: for each corner cell of the
         // set, one CornerCopy per ghost layer. The number of copies depends on the
         // ghost width and on the direction, hence a pool instead of a stencil.
+        //
+        // Only the ghosts outside the domain are listed: across a gap between two
+        // parts of the domain thinner than the ghost width, the diagonal ghost or
+        // an off-diagonal one of a layer is a cell of the other part. A layer
+        // whose diagonal ghost is in the domain has no source, and is left out.
         template <std::size_t dim>
         struct CornerCopiesFamily
         {
@@ -491,7 +515,9 @@ namespace samurai
             template <class Mesh, class Set, class Emit>
             void record(const Mesh& mesh, Set& set, Emit& emit, std::size_t level, const DirectionVector<dim>& dir) const
             {
-                using value_t = typename Mesh::interval_t::value_t;
+                using value_t      = typename Mesh::interval_t::value_t;
+                using coord_t      = typename Mesh::interval_t::coord_index_t;
+                const auto& domain = mesh.domain(level);
                 for_each_table_interval(mesh,
                                         set,
                                         [&](const auto& mesh_interval)
@@ -509,9 +535,24 @@ namespace samurai
                                                     }
                                                     return memory_offset(mesh, {level, static_cast<value_t>(x + offset[0]), above});
                                                 };
+                                                // is the cell at `offset` from the corner cell x outside the domain?
+                                                auto outside = [&](const DirectionVector<dim>& offset)
+                                                {
+                                                    xt::xtensor_fixed<coord_t, xt::xshape<dim>> coords;
+                                                    coords[0] = static_cast<coord_t>(x + offset[0]);
+                                                    for (std::size_t d = 1; d < dim; ++d)
+                                                    {
+                                                        coords[d] = static_cast<coord_t>(index[d - 1] + offset[d]);
+                                                    }
+                                                    return find(domain, coords) < 0;
+                                                };
                                                 for (std::size_t layer = 1; layer <= ghost_width; ++layer)
                                                 {
                                                     const DirectionVector<dim> diagonal_ghost(static_cast<int>(layer) * dir);
+                                                    if (!outside(diagonal_ghost))
+                                                    {
+                                                        continue;
+                                                    }
                                                     CornerCopy copy{at(diagonal_ghost), emit.new_range()};
                                                     for_each_off_diagonal_offset<dim>(
                                                         dir,
@@ -519,7 +560,11 @@ namespace samurai
                                                         layer,
                                                         [&](const DirectionVector<dim>& delta)
                                                         {
-                                                            emit.add(copy.targets, at(DirectionVector<dim>(diagonal_ghost + delta)));
+                                                            const DirectionVector<dim> ghost(diagonal_ghost + delta);
+                                                            if (outside(ghost))
+                                                            {
+                                                                emit.add(copy.targets, at(ghost));
+                                                            }
                                                         });
                                                     emit(copy);
                                                 }
@@ -565,8 +610,13 @@ namespace samurai
                     using mesh_id_t        = typename std::decay_t<decltype(mesh)>::mesh_id_t;
                     const auto level       = proj_level + delta;
                     auto fine_inner_corner = self(mesh.corner(dir)).on(level);
-                    auto fine_outer_corner = intersection(translate(fine_inner_corner, dir), mesh[mesh_id_t::reference][level]);
-                    return intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]).on(proj_level);
+                    // the corner pushed out by `dir`, minus the domain, at both levels: across a gap between two
+                    // parts of the domain along the diagonal, it reaches the cells of the other part
+                    auto fine_outer_corner = difference(intersection(translate(fine_inner_corner, dir), mesh[mesh_id_t::reference][level]),
+                                                        mesh.domain(level));
+                    return difference(intersection(fine_outer_corner.on(proj_level), mesh[mesh_id_t::reference][proj_level]),
+                                      mesh.domain(proj_level))
+                        .on(proj_level);
                 },
                 [](std::size_t, const DirectionVector<dim>& dir, std::size_t delta)
                 {

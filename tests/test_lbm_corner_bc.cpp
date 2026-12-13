@@ -234,4 +234,47 @@ namespace samurai
             EXPECT_DOUBLE_EQ(f(level, {n, n + 1}, -1)(0, a), static_cast<double>(a)) << "bottom-right, component " << a;
         }
     }
+
+    // Two squares of the domain touching at a vertex: the cell (8, 8) of the second one is the
+    // diagonal neighbour of the corner (7, 7) of the first one, not a ghost. The reflection of the
+    // corner must leave it, and every other cell, as it is.
+    TEST(lbm_corner_bc, d2q9_corner_reflection_keeps_the_cells_of_a_square_touching_at_a_vertex)
+    {
+        SKIP_IF_DISTRIBUTED("a mesh built from a cell list is split between the ranks");
+
+        using mesh_t = MRMesh<mesh_config<dim>>;
+        typename mesh_t::cl_type cl;
+        for (int j = 0; j < 8; ++j)
+        {
+            cl[level][{j}].add_interval({0, 8});
+            cl[level][{j + 8}].add_interval({8, 16});
+        }
+        auto mesh = mra::make_mesh(cl, mesh_config<dim>().min_level(level).max_level(level).disable_args_parse());
+
+        auto value = [](const auto& cell, std::size_t a)
+        {
+            return static_cast<double>(a) + 10. * cell.indices[0] + 1000. * cell.indices[1];
+        };
+        auto f = make_vector_field<double, q9>("f", mesh, 0.);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          for (std::size_t a = 0; a < q9; ++a)
+                          {
+                              f[cell](a) = value(cell, a);
+                          }
+                      });
+        make_bc<BounceBack>(f, d2q9_velocities());
+        update_ghost_mr(f);
+
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          for (std::size_t a = 0; a < q9; ++a)
+                          {
+                              EXPECT_EQ(f[cell](a), value(cell, a))
+                                  << "cell (" << cell.indices[0] << ", " << cell.indices[1] << "), component " << a;
+                          }
+                      });
+    }
 }
