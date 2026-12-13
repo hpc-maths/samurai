@@ -127,9 +127,13 @@ namespace samurai
                           for (std::size_t d = 0; d < 2; ++d)
                           {
                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, d), FluxTablesFallback::none);
-                              EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, d), FluxTablesFallback::finer_level_flux);
-                              EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, -1, d), FluxTablesFallback::finer_level_flux);
+                              EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, d), FluxTablesFallback::none);
+                              EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, -1, d), FluxTablesFallback::none);
                           }
+                          // the tables do not compute the fluxes at finer levels of a stencil of odd size
+                          using odd_cfg = FluxConfig<SchemeType::NonLinear, 3, Field, Field>;
+                          EXPECT_EQ(detail::flux_tables_fallback<odd_cfg>(mesh, 0, 0), FluxTablesFallback::none);
+                          EXPECT_EQ(detail::flux_tables_fallback<odd_cfg>(mesh, 1, 0), FluxTablesFallback::finer_level_flux);
 
                           auto input = make_input<Field>(mesh, 0.5);
 
@@ -195,7 +199,7 @@ namespace samurai
                                using cfg   = FluxConfig<SchemeType::NonLinear, 2, Field, Field>;
                                EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 0), FluxTablesFallback::periodic_direction);
                                EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 0, 1), FluxTablesFallback::none);
-                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, 1), FluxTablesFallback::finer_level_flux);
+                               EXPECT_EQ(detail::flux_tables_fallback<cfg>(mesh, 1, 1), FluxTablesFallback::none);
 
                                auto input  = make_input<Field>(mesh, 0.5);
                                auto legacy = make_test_scheme<Field, 2>();
@@ -244,14 +248,17 @@ namespace samurai
                           // the warning is printed once per direction and reason
                           auto warning = make_test_scheme<Field, 2>();
                           warning.use_flux_tables();
-                          warning.finer_level_flux() = 1;
+                          for (std::size_t d = 0; d < 2; ++d)
+                          {
+                              warning.flux_definition()[d].flux_function = warning.flux_definition()[d].flux_function_as_conservative();
+                          }
                           warning.warn_on_flux_tables_fallback();
                           testing::internal::CaptureStderr();
                           evaluate(warning, input);
                           evaluate(warning, input);
                           const std::string text = testing::internal::GetCapturedStderr();
                           EXPECT_EQ(count_fallback_warnings(text), 2u) << text;
-                          EXPECT_EQ(warning.flux_tables_report(0).reason, FluxTablesFallback::finer_level_flux);
+                          EXPECT_EQ(warning.flux_tables_report(0).reason, FluxTablesFallback::non_conservative_flux);
                       });
     }
 }

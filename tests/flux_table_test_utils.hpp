@@ -101,14 +101,19 @@ namespace samurai::test
         return make_flux_based_scheme(flux);
     }
 
-    // 2D mesh of the unit square adapted around a blob at the corner, so that every level has jumps in all directions
-    template <class Func>
+    // 2D mesh of the unit square adapted around a blob at the corner, so that every level has jumps in all directions. Its
+    // max stencil radius is `radius`, its prediction stencil radius `prediction_radius`.
+    template <int prediction_radius = default_config::prediction_stencil_radius, class Func>
     void with_box_mesh(std::size_t radius, Func&& f)
     {
         constexpr std::size_t dim = 2;
-        auto config = mesh_config<dim>().min_level(2).max_level(6).max_stencil_radius(static_cast<int>(radius)).disable_args_parse();
-        auto mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
-        auto u      = make_scalar_field<double>("u", mesh);
+        auto config               = mesh_config<dim, prediction_radius>()
+                          .min_level(2)
+                          .max_level(6)
+                          .max_stencil_radius(static_cast<int>(radius))
+                          .disable_args_parse();
+        auto mesh = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        auto u    = make_scalar_field<double>("u", mesh);
         for_each_cell(mesh,
                       [&](const auto& cell)
                       {
@@ -276,6 +281,125 @@ namespace samurai::test
         {
             EXPECT_FALSE(scheme.flux_tables_report(d).used) << "direction " << d;
             EXPECT_EQ(scheme.flux_tables_report(d).reason, reason) << "direction " << d;
+        }
+    }
+
+    // The settings of the fluxes at finer levels the tests run: at max_level, one and two levels finer.
+    inline constexpr std::array<int, 3> finer_level_settings{-1, 1, 2};
+
+    // Checks that the last application of `scheme` ran with the flux tables in every direction
+    template <class Scheme>
+    void expect_tables_used(const Scheme& scheme)
+    {
+        for (std::size_t d = 0; d < Scheme::dim; ++d)
+        {
+            EXPECT_TRUE(scheme.flux_tables_report(d).used) << "direction " << d;
+            EXPECT_EQ(scheme.flux_tables_report(d).reason, FluxTablesFallback::none) << "direction " << d;
+        }
+    }
+
+    // The result with the tables against the legacy traversal, for a std::function flux and for a flux kernel, and with
+    // the tables recorded from the set expressions
+    template <std::size_t S, class Field, class Mesh>
+    void expect_tables_same_as_legacy(Mesh& mesh, int finer_level_flux, bool include_boundary)
+    {
+        using cfg  = FluxConfig<SchemeType::NonLinear, S, Field, Field>;
+        auto input = make_input<Field>(mesh, 0.31);
+
+        auto legacy = make_test_scheme<Field, S>();
+        legacy.include_boundary_fluxes(include_boundary);
+        legacy.finer_level_flux() = finer_level_flux;
+        const auto expected       = evaluate(legacy, input);
+
+#ifndef SAMURAI_WITH_MPI // a subdomain may hold the finest level only
+        // the fluxes at finer levels change the result
+        auto plain = make_test_scheme<Field, S>();
+        plain.include_boundary_fluxes(include_boundary);
+        EXPECT_GT(max_relative_difference(evaluate(plain, input), expected), 1e-10);
+#endif
+
+        auto tables = make_test_scheme<Field, S>();
+        tables.include_boundary_fluxes(include_boundary);
+        tables.finer_level_flux() = finer_level_flux;
+        tables.use_flux_tables();
+        expect_same_as_legacy(evaluate(tables, input), expected);
+        expect_tables_used(tables);
+        {
+            const WithEntryTables without(false);
+            expect_same_as_legacy(evaluate(tables, input), expected);
+        }
+
+        auto kernel = make_flux_based_scheme<cfg>(TestKernel<S, Field::n_comp>{});
+        kernel.include_boundary_fluxes(include_boundary);
+        kernel.finer_level_flux() = finer_level_flux;
+        const auto from_tables    = evaluate(kernel, input);
+        expect_tables_used(kernel);
+        kernel.use_flux_tables(false);
+        expect_same_up_to_round_off(from_tables, evaluate(kernel, input));
+        expect_same_up_to_round_off(from_tables, expected);
+    }
+
+    // Checks the rows of the table of the direction d with fluxes at finer levels on `mesh`, for the prediction stencil radius
+    // `radius`: a row of delta_l = 0 reads its stencil and has no box row; a row of delta_l > 0 has exactly
+    // `expected_box_rows(delta_l)` box rows in the pool, the first cells of the rows of its box, and the ranges of the rows
+    // follow one another in the pool, which holds nothing else.
+    template <std::size_t radius, class Mesh, std::size_t S, std::size_t dim, class Expected>
+    void expect_exact_box_rows(const Mesh& mesh,
+                               const StencilAnalyzer<S, dim>& stencil,
+                               std::size_t d,
+                               int finer_level_flux,
+                               Expected&& expected_box_rows)
+    {
+        const auto key       = detail::make_finer_flux_rows_key<radius>(d, stencil, true, finer_level_flux);
+        const auto table     = detail::record_entries(mesh, key);
+        const auto n_cells   = mesh.nb_cells(); // the stored cells, ghosts included
+        std::size_t next     = 0;
+        std::size_t n_finer  = 0;
+        std::size_t n_coarse = 0;
+        for (const auto& [row, box_rows, delta_l] : table.entries)
+        {
+            if (delta_l == 0)
+            {
+                ++n_coarse;
+                EXPECT_EQ(box_rows.count, 0);
+                for (const auto index : row.stencil)
+                {
+                    EXPECT_LT(index, n_cells);
+                }
+                continue;
+            }
+            ++n_finer;
+            const detail::FinerLevelBox<dim, S, radius> box(d, delta_l);
+            EXPECT_EQ(box.box_rows(), expected_box_rows(delta_l)) << "delta_l " << delta_l;
+            EXPECT_EQ(box_rows.count, expected_box_rows(delta_l)) << "delta_l " << delta_l;
+            EXPECT_EQ(box_rows.first, next);
+            next += box_rows.count;
+            for (const auto index : cells_of(table.pool, box_rows))
+            {
+                EXPECT_LT(index + box.box_shape()[0] - 1, n_cells);
+            }
+            for (const auto index : row.stencil)
+            {
+                EXPECT_EQ(index, detail::no_flux_cell); // unused
+            }
+        }
+        EXPECT_EQ(table.pool.size(), next);
+        EXPECT_GT(n_coarse, 0);
+#ifndef SAMURAI_WITH_MPI // a subdomain may hold the finest level only
+        EXPECT_GT(n_finer, 0);
+#endif
+    }
+
+    template <std::size_t S, class Mesh>
+    void expect_tables_same_as_legacy_for_every_setting(Mesh& mesh)
+    {
+        using Mesh_t = std::decay_t<Mesh>;
+        for (const int finer_level_flux : finer_level_settings)
+        {
+            SCOPED_TRACE(testing::Message() << "finer_level_flux " << finer_level_flux);
+            expect_tables_same_as_legacy<S, VectorField<Mesh_t, double, 2>>(mesh, finer_level_flux, true);
+            expect_tables_same_as_legacy<S, VectorField<Mesh_t, double, 2>>(mesh, finer_level_flux, false);
+            expect_tables_same_as_legacy<S, VectorField<Mesh_t, double, 1>>(mesh, finer_level_flux, true);
         }
     }
 }

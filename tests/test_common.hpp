@@ -9,6 +9,7 @@
 
 #include <xtensor/containers/xarray.hpp>
 
+#include <samurai/arguments.hpp>
 #include <samurai/interval.hpp>
 #include <samurai/list_of_intervals.hpp>
 
@@ -74,6 +75,22 @@ namespace samurai
             return local;
 #endif
         }
+
+        // Restores args::finer_level_flux when a test ends.
+        struct FinerLevelFluxGuard
+        {
+            int saved = args::finer_level_flux;
+
+            FinerLevelFluxGuard() = default;
+
+            FinerLevelFluxGuard(const FinerLevelFluxGuard&)            = delete;
+            FinerLevelFluxGuard& operator=(const FinerLevelFluxGuard&) = delete;
+
+            ~FinerLevelFluxGuard()
+            {
+                args::finer_level_flux = saved;
+            }
+        };
 
         // Minimum over all processes. Collective: every process must call it.
         template <class T>
