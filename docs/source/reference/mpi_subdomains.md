@@ -128,6 +128,7 @@ A rank holds a whole mesh object built on its own cells:
 
 The ghosts of a rank are built by `update_sub_mesh` from its own cells and from the cells of its neighbours: the cells of a neighbour within `max_stencil_radius()` of the subdomain become scheme ghosts, and their projections become prediction ghosts.
 `complete_reference_from_neighbours` then adds to the reference mesh the cells that only a neighbour holds and that the ghosts outside the domain read (`outer_ghost_sources`), so that the boundary ghosts are computed from the same children as on one process.
+It first adds the out-of-domain ghosts that a neighbour holds and whose computing rank is this one (`for_each_owned_outer_ghosts`): the adaptation reads them from level `min_level() - 1` on, and a rank whose cells near the boundary are much finer would otherwise hold none of them, so nobody would fill them.
 
 ### The domain
 
@@ -419,6 +420,7 @@ The limits:
 | `mpi/subdomain_bbox.hpp` | the box of a subdomain in physical coordinates, for the screening of `find_neighbourhood` | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
 | `mpi/level_bounding_boxes.hpp` | the boxes of a subdomain at each level, in cells | `LevelBoundingBox`, `LevelBoundingBoxes`, `level_bounding_boxes`, `are_near`, `clip` |
 | `mpi/neighbourhood_scope.hpp` | which neighbours exchange at a level and what they are sent | `NeighbourhoodScope` |
+| `mpi/outer_ghost_owner.hpp` | the computing rank of the out-of-domain ghosts, read by the plan and by the completion of the reference | `for_each_owned_outer_ghosts` |
 | `mpi/exchange_plan.hpp` | the plan of the ghost and tag exchanges, the out-of-domain ghosts, the messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
 | `mpi/serialization_traits.hpp` | the cell containers sent as plain values by Boost.Serialization | traits of `Interval`, `LevelCellArray`, `CellArray` |
 | `mr/mesh.hpp` | the ghosts of a multiresolution mesh, from its cells and those of its neighbours | `MRMesh::update_sub_mesh_impl` |
@@ -456,6 +458,8 @@ The limits:
 | `tests/test_level_bounding_boxes.cpp` | the boxes, `are_near` and `clip` |
 | `tests/mpi/test_neighbourhood_exchanges.cpp` | the boxes of the neighbours; the scope and its margin; the neighbourhood kept or found again; the halo; the graduation restricted and not restricted; the plan, independent of the extent of the copies, and its check; ghost and tag exchanges for several value types, with and without entry tables; adaptation with `--load-balancing-at 2` against a run without it; full meshes for the strategies that need them |
 | `tests/mpi/test_ghost_update_parallel.cpp` | the ghost values in 2D and 3D, stencil radius 1 to 3, periodic or not, on decompositions where the ghosts of a rank reach through a neighbour |
+| `tests/mpi/test_outer_ghosts.cpp` | the out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain hold no cell of the domain |
+| `tests/mpi/test_mr_outer_ghosts.cpp` | the details of the adaptation read no unfilled out-of-domain ghost, from level `min_level() - 1` on |
 | `tests/mpi/test_lb_ghosts.cpp` | the ghost values of an affine field after load balancing, on subdomains that touch by a corner |
 | `tests/mpi/test_entry_tables_neighbours.cpp` | the tables of the copies of the neighbours, dropped when they are received again |
 | `tests/test_load_balancing.py` | every strategy against a run on one process, with `python/compare.py` |
