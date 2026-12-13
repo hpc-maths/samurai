@@ -426,12 +426,12 @@ Their parameters are the level and, where they apply, the direction and the ghos
 | `corner_copies_table` | `bc/outer_ghost_tables.hpp` | `CornerCopiesFamily` | the off-diagonal corner ghosts, copies of the diagonal one | `update_outer_corners_by_polynomial_extrapolation` |
 | `corner_below_table` | `bc/outer_ghost_tables.hpp` | stencil | the corner ghosts of the coarser levels, after their corner-most child | `project_corner_below` |
 | `periodic_copies` | `algorithm/update_periodic.hpp` | key written by hand | the rows of periodic ghosts and of their images on this rank | `update_ghost_periodic`, `update_tag_periodic` |
-| `periodic_exchange_rows<from>` | `algorithm/update_periodic.hpp` | key written by hand | the rows sent to or received from one MPI neighbour | `update_ghost_periodic`, `update_tag_periodic` |
 
 `bc_projection_table` and `bc_prediction_table` find the cells along the boundary through `domain_boundary_outer_layer`, which intersects the cells of a level with the face of the domain, `mesh.domain_face(level, direction)`.
 The mesh computes the faces once for every level, as it does for its corners.
 `CornerCopiesFamily` keeps a pool range per corner cell, since the number of copies depends on the ghost width and on the direction.
-The periodic keys emit pairs of rows, `at[0]` and `at[1]`, in the same order on both ranks of an exchange.
+`periodic_copies` emits pairs of rows, `at[0]` for the ghosts and `at[1]` for their images, both held by this rank.
+The periodic ghosts exchanged with an MPI neighbour are not an entry table: they are ranges of the exchange plan, `received_periodic_ghosts[d]` and `sent_periodic_images[d]` in each `NeighbourExchangePlan::Exchange`.
 
 (reference-entry-tables-errors)=
 
