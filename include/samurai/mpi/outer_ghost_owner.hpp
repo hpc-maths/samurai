@@ -15,14 +15,19 @@ namespace samurai
     /**
      * The ghosts outside the domain at `level` that a subdomain owns, among the cells of `held`.
      *
-     * A ghost outside the domain belongs to the rank whose subdomain holds the inner cell facing it.
-     * The owner is found layer by layer: the ghost at distance `layer` from the boundary faces the
-     * inner cell at distance `layer`, so it belongs to the subdomain translated by layer * direction.
-     * A single translation of ghost_width for all layers would designate the rank holding the cell at
-     * distance ghost_width instead, which is wrong as soon as the partition splits the columns next
-     * to the boundary. The ghosts outside the domain in several directions (edges, corners) lie in no
-     * face band: the corner extrapolation fills the ghost at corner + offset from the inner corner
-     * cell, so its owner is the subdomain holding that cell.
+     * A ghost outside the domain belongs to the rank whose subdomain holds the boundary cell that the
+     * boundary conditions fill it from: the owned ghosts are the boundary cells of the subdomain
+     * pushed out by an offset, minus the whole domain, as the boundary conditions find them (see
+     * domain_boundary_outer_layer). Removing the whole domain keeps the cells across a slit or a gap
+     * thinner than the ghost width out of the ghosts.
+     *
+     * The owner is found layer by layer: the ghost at distance `layer` from the boundary in a
+     * direction faces the boundary cell layer * direction away. A single translation of ghost_width
+     * for all layers would designate the rank holding the cell at distance ghost_width instead, which
+     * is wrong as soon as the partition splits the columns next to the boundary. The ghosts outside
+     * the domain in several directions (edges, corners) lie beyond no face: the corner extrapolation
+     * fills the ghost at corner + offset from the corner cell, so its owner is the subdomain holding
+     * that cell.
      *
      * The ghosts are given as set expressions, one per face layer and per corner offset: `f(set)` is
      * called on each. Periodic directions have no ghost outside the domain.
@@ -50,12 +55,11 @@ namespace samurai
                 {
                     return;
                 }
-                auto domain = self(mesh.domain(level));
+                auto domain         = self(mesh.domain(level));
+                auto boundary_cells = intersection(mesh.domain_face(level, direction), owner_subdomain);
                 for (int layer = 1; layer <= ghost_width; ++layer)
                 {
-                    // the ghost layer at distance `layer` from the boundary
-                    auto layer_band = difference(translate(domain, layer * direction), translate(domain, (layer - 1) * direction));
-                    f(intersection(held, layer_band, translate(self(owner_subdomain), layer * direction)));
+                    f(intersection(held, difference(translate(boundary_cells, layer * direction), domain)));
                 }
             });
 
@@ -69,7 +73,8 @@ namespace samurai
                         return;
                     }
                 }
-                auto corner = self(mesh.corner(direction)).on(level);
+                auto domain       = self(mesh.domain(level));
+                auto corner_cells = intersection(self(mesh.corner(direction)).on(level), owner_subdomain);
 
                 // every offset with 1..ghost_width layers along each non-zero component
                 std::vector<std::decay_t<decltype(direction)>> offsets{direction};
@@ -92,7 +97,7 @@ namespace samurai
                 }
                 for (const auto& offset : offsets)
                 {
-                    f(intersection(held, translate(corner, offset), translate(self(owner_subdomain), offset)));
+                    f(intersection(held, difference(translate(corner_cells, offset), domain)));
                 }
             });
     }
