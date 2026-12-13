@@ -123,8 +123,8 @@ Bounds are half-open, $[lo, hi)$, in every direction.
 | 2 | `[0, 16) x [8, 12)` | `[0, 32) x [16, 24)` | `[0, 64) x [32, 48)` |
 | 3 | `[0, 16) x [12, 16)` | `[0, 32) x [24, 32)` | `[0, 64) x [48, 64)` |
 
-These boxes do not represent periodic images.
-Consequently, periodicity disables restricted exchanges ({ref}`reference-mpi-scope`).
+In a periodic direction, a box also represents its periodic images, its translates by one period in either direction.
+The period at a level is the extent of the domain, which is a box when periodic, in cells of that level; `Mesh_base::level_periods()` returns these periods as `LevelPeriods`, zero in a nonperiodic direction.
 After Hilbert-curve rebalancing, subdomains follow curve segments rather than stripes, and their boxes can overlap substantially.
 
 (reference-mpi-holdings)=
@@ -239,15 +239,19 @@ Neighbour discovery determines the ranks that may interact.
 `NeighbourhoodScope<dim>` (`mpi/neighbourhood_scope.hpp`) then determines, independently at each level, whether a pair exchanges data and which cells are sent.
 This separation avoids treating a geographically distant level as active merely because two ranks are neighbours at another level.
 
-| Operation | `NeighbourhoodScope::full()` | `NeighbourhoodScope::restricted(own_boxes, margin)` |
+| Operation | `NeighbourhoodScope::full()` | `NeighbourhoodScope::restricted(own_boxes, margin, periods)` |
 | --- | --- | --- |
-| `exchanges_with(boxes, level)` | Always true | `are_near(own_boxes, boxes, level, margin)` |
-| `shares_cells_with(boxes, level)` | Always true | `are_near(own_boxes, boxes, level, 2 * margin)` |
-| `cut_for(lca, boxes, level)` | Returns `lca` unchanged | Returns `clip(lca, boxes[level], margin)` |
+| `exchanges_with(boxes, level)` | Always true | `are_near(own_boxes, boxes, level, margin, periods)` |
+| `shares_cells_with(boxes, level)` | Always true | `are_near(own_boxes, boxes, level, 2 * margin, periods)` |
+| `cut_for(lca, boxes, level)` | Returns `lca` unchanged | Returns `clip(lca, boxes[level], margin, periods[level])` |
 
-`are_near(a, b, level, margin)` is symmetric and returns false if either subdomain is empty at that level.
-Otherwise, it requires the box separation to be strictly less than `margin` cells in every direction.
-`clip` retains rows and intervals within `margin` cells of the target box and preserves the original storage index of each clipped interval.
+`are_near(a, b, level, margin, periods)` is symmetric and returns false if either subdomain is empty at that level.
+Otherwise, it requires the box separation to be strictly less than `margin` cells in every direction, directly or through a periodic direction.
+The images of a box are its translates by every combination of -1, 0, and 1 period along the periodic directions, so the test is made direction by direction.
+A pair can be near both directly and through the wrap, as two ranks that split a periodic direction are.
+`clip` retains rows and intervals within `margin` cells of the target box or of one of its periodic images and preserves the original storage index of each clipped interval.
+Along each direction, the ranges near the box and near its two images are merged where they overlap, so a cell is sent once even when the margin exceeds the period at coarse levels.
+`NeighbourhoodScope::of_neighbour(boxes)` returns the scope a neighbour decides from, with its boxes and the same margin and periods, for the readers that redo its clipping (`release_full_neighbour_meshes`).
 
 `shares_cells_with` deliberately uses a wider, cell-independent test than `cut_for`.
 The former keeps send decisions symmetric; the latter transmits only the geometry required by the receiver.
@@ -257,8 +261,7 @@ The former keeps send decisions symmetric; the latter transmits only the geometr
 `Mesh_base::neighbourhood_scope()` returns:
 
 - `full()` without MPI or when `SAMURAI_WITH_PETSC` is enabled;
-- `full()` if any direction is periodic, because level boxes do not include periodic images;
-- `restricted(subdomain_boxes(), neighbourhood_margin())` otherwise.
+- `restricted(subdomain_boxes(), neighbourhood_margin(), level_periods())` otherwise, with or without periodic directions.
 
 The selection depends only on the build and mesh configuration, so all ranks choose the same scope.
 In the restricted case, the margin is
@@ -324,7 +327,7 @@ Each subdomain message contains values for every field and is sent only to ranks
 2. **Ascending pass, from level 1 to `max_level()`:** predict field values, exchange subdomains, and update periodic ghosts.
 
 Subdomain exchanges use `detail::exchange_subdomains_merged` and the recorded plan.
-Periodic exchanges use `update_ghost_periodic` and involve every neighbour, independently of the scope.
+Periodic exchanges use `update_ghost_periodic` and the same plan, one periodic direction after the other, because a direction reads at the corners the ghosts that the previous directions filled.
 Interface cells lie inside the global domain and belong to a neighbouring rank. Out-of-domain ghosts lie outside the global domain and are filled by boundary conditions. All these cells may lie outside the local subdomain; out of domain always refers to the global domain, never to the subdomain. A real cell has a cell owner, the rank that holds it; an out-of-domain ghost has none, but it has a computing rank, the one that evaluates its boundary condition: the rank whose subdomain holds the boundary cell the condition fills it from, layer by layer (`out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`).
 The computing rank computes the value and sends it to the ranks that store the ghost.
 
@@ -379,7 +382,7 @@ Global quantities such as cell sums require an explicit user-defined reduction (
 ## Exchange plan
 
 `NeighbourExchangePlan` (`mpi/exchange_plan.hpp`) records ghost and tag exchanges once per mesh.
-For each level and each neighbour with data to send or receive, an `Exchange` stores four ranges of `StorageRun` objects.
+For each level and each neighbour with data to send or receive, an `Exchange` stores four ranges of `StorageRun` objects, and two more per periodic direction.
 A run is a half-open range of consecutive field-storage indices.
 
 | Range | Selected cells |
@@ -388,9 +391,12 @@ A run is a half-open range of consecutive field-storage indices.
 | `received_out_of_domain_ghosts` | Local out-of-domain ghosts computed by the neighbour (`out_of_domain_ghosts_received_from`) |
 | `sent_interface` | Neighbour reference cells that also belong to the local subdomain and reference |
 | `sent_out_of_domain_ghosts` | Neighbour out-of-domain ghosts computed locally (`out_of_domain_ghosts_sent_to`) |
+| `received_periodic_ghosts[d]` | Local periodic ghosts along `d` whose image, their translate by one period, is a cell of the neighbour's reference |
+| `sent_periodic_images[d]` | Local reference cells that are the image of a periodic ghost of the neighbour along `d` |
 
 Both ranks traverse equivalent set expressions, so sent cells are ordered exactly as the receiver expects.
 Ghost updates use `ExchangedCells::interface_and_out_of_domain_ghosts`; tag updates use `ExchangedCells::interface`.
+`update_ghost_periodic` and `update_tag_periodic` exchange the periodic ranges of one direction at a time with `detail::exchange_ranges_on_plan`, and exchange tags in both directions.
 `make_exchange_plan` omits pairs rejected by `exchanges_with` at a level.
 Because it reads only cells inside the halo, full and restricted neighbour copies produce the same plan.
 
@@ -412,7 +418,7 @@ The pair is near at levels 0 to 5, but their references share no other cells.
 ### Verification
 
 At the end of `finalize_mesh`, `record_exchange_plan` builds the plan from finalized neighbour copies.
-`detail::check_exchange_plan` then exchanges expected cell counts and compares every send with the matching receive for interfaces and out-of-domain ghosts.
+`detail::check_exchange_plan` then exchanges expected cell counts and compares every send with the matching receive for interfaces, out-of-domain ghosts, and the periodic images of each direction.
 On mismatch, the rank reports the two ranks, level, category, and expected counts, then calls `abort`.
 Under a restricted scope, the diagnostic also states that the margin does not cover the mesh.
 
@@ -470,18 +476,19 @@ Two qualifications remain:
 
 | Header | Role | Main entities |
 | --- | --- | --- |
-| `mesh.hpp` | Partition, subdomain, neighbour geometry, mesh exchanges, and plan recording | `Mesh_base::partition_mesh`, `construct_subdomain`, `subdomain_boxes`, `neighbourhood_margin`, `neighbourhood_scope`, `find_neighbourhood`, `exchange_neighbour_meshes`, `finalize_mesh`, `exchange_neighbour_cells`, `update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`, `ensure_full_neighbour_meshes`, `release_full_neighbour_meshes`, `exchange_plan`, `MPI_Subdomain`, `NeighbourMeshExtent` |
+| `mesh.hpp` | Partition, subdomain, neighbour geometry, mesh exchanges, and plan recording | `Mesh_base::partition_mesh`, `construct_subdomain`, `subdomain_boxes`, `neighbourhood_margin`, `neighbourhood_scope`, `level_periods`, `find_neighbourhood`, `exchange_neighbour_meshes`, `finalize_mesh`, `exchange_neighbour_cells`, `update_mesh_neighbour`, `update_neighbour_subdomain`, `update_meshid_neighbour`, `ensure_full_neighbour_meshes`, `release_full_neighbour_meshes`, `exchange_plan`, `MPI_Subdomain`, `NeighbourMeshExtent` |
 | `domain.hpp` | Immutable domain shared by related meshes | `Domain` |
 | `mpi/subdomain_bbox.hpp` | Physical bounding boxes used for neighbour screening | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
-| `mpi/level_bounding_boxes.hpp` | Per-level cell boxes, proximity tests, and clipping | `LevelBoundingBox`, `LevelBoundingBoxes`, `level_bounding_boxes`, `are_near`, `clip` |
+| `mpi/level_bounding_boxes.hpp` | Per-level cell boxes, domain periods, proximity tests, and clipping | `LevelBoundingBox`, `LevelBoundingBoxes`, `LevelPeriods`, `level_bounding_boxes`, `are_near`, `clip` |
 | `mpi/neighbourhood_scope.hpp` | Level-dependent exchange selection and clipping policy | `NeighbourhoodScope` |
 | `mpi/outer_ghost_owner.hpp` | Computing rank of out-of-domain ghosts, used by the exchange plan and by reference completion | `for_each_owned_outer_ghosts` |
-| `mpi/exchange_plan.hpp` | Ghost and tag plans, out-of-domain ghosts, and message execution | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
+| `mpi/exchange_plan.hpp` | Ghost and tag plans, out-of-domain ghosts, and message execution | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::exchange_ranges_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
 | `mpi/serialization_traits.hpp` | Plain-value serialization of cell containers | Serialization traits for `Interval`, `LevelCellArray`, and `CellArray` |
 | `mr/mesh.hpp` | Multiresolution ghost geometry | `MRMesh::update_sub_mesh_impl` |
 | `algorithm/update_ghost_mr.hpp` | Multiresolution ghost update | `update_ghost_mr`, `detail::update_ghost_mr_aggregated`, `detail::exchange_subdomains_merged` |
 | `algorithm/update_subdomain.hpp` | Interface tag exchange | `update_tag_subdomains` |
-| `algorithm/update_periodic.hpp` | Periodic ghost and tag exchange | `update_ghost_periodic`, `update_tag_periodic` |
+| `algorithm/update_periodic.hpp` | Periodic ghost and tag exchange from the plan | `update_ghost_periodic`, `update_tag_periodic` |
+| `periodic_bands.hpp` | Periodic ghosts of a level and their images, for the plan and local copies | `detail::PeriodicBands` |
 | `algorithm/graduation.hpp` | Graduation and level-region exchange | `make_graduation`, `exchange_level_mpi` |
 | `mr/adapt.hpp` | Adaptation and optional load balancing | `Adapt`, `make_MRAdapt` |
 | `load_balancing/` | Partitioning strategies and migration | See the {doc}`load balancing reference <load_balancing>` |
@@ -497,7 +504,7 @@ All ranks of an executable must therefore be built from compatible headers.
 | --- | --- |
 | `SAMURAI_WITH_MPI` (CMake `WITH_MPI`, `SAMURAI_WITH_MPI`) | Enables the MPI layer |
 | `SAMURAI_WITH_PETSC` | Forces full scope and complete neighbour meshes |
-| `mesh_config::periodic(...)` | Forces full scope for a periodic direction |
+| `mesh_config::periodic(...)` | Adds the periodic images of the boxes to the restricted scope |
 | `mesh_config::max_stencil_radius(r)`, `--max-stencil-radius` | Contributes to ghost reach and margin |
 | `mesh_config::graduation_width(w)`, `--graduation-width` | Contributes to the margin |
 | `mesh_config::start_level(l)`, `--start-level` | Sets the level of the initial partition |
@@ -511,11 +518,11 @@ All ranks of an executable must therefore be built from compatible headers.
 
 | File | Coverage |
 | --- | --- |
-| `tests/test_level_bounding_boxes.cpp` | Level boxes, `are_near`, and `clip` |
-| `tests/mpi/test_neighbourhood_exchanges.cpp` | Neighbour boxes; scope and margin; neighbourhood reuse; halos; restricted and full graduation; plan invariance and validation; ghost and tag exchanges for several value types with and without entry tables; load-balanced adaptation; full copies for strategies that require them |
+| `tests/test_level_bounding_boxes.cpp` | Level boxes, `are_near`, and `clip`, with and without periodic images |
+| `tests/mpi/test_neighbourhood_exchanges.cpp` | Neighbour boxes; scope and margin; neighbourhood reuse; halos; restricted and full graduation; plan invariance and validation; ghost and tag exchanges for several value types with and without entry tables; load-balanced adaptation; full copies for strategies that require them; restricted scope and periodic plan ranges of periodic meshes |
 | `tests/mpi/test_ghost_update_parallel.cpp` | Ghost values in 2D and 3D for stencil radii 1 to 3, periodic and nonperiodic cases, and neighbourhoods crossing intermediate subdomains |
 | `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell |
-| `tests/mpi/test_mr_outer_ghosts.cpp` | Adaptation details read no unfilled out-of-domain ghost from level `min_level() - 1` upward |
+| `tests/mpi/test_mr_outer_ghosts.cpp` | Adaptation details read no unfilled out-of-domain ghost from level `min_level() - 1` upward, also on meshes periodic in one direction, where a neighbour can be reached only through the wrap |
 | `tests/mpi/test_lb_ghosts.cpp` | Affine-field ghosts after load balancing on subdomains touching at corners |
 | `tests/mpi/test_entry_tables_neighbours.cpp` | Entry-table invalidation when neighbour copies are refreshed |
 | `tests/test_load_balancing.py` | Every strategy against sequential execution using `python/compare.py` |
@@ -526,7 +533,7 @@ All ranks of an executable must therefore be built from compatible headers.
 
 - **Multiresolution ghost updates only.** `update_ghost` for AMR meshes performs no subdomain exchange.
 - **No `DomainBuilder` in MPI builds.** Constructing a mesh from one throws `std::runtime_error`.
-- **Periodicity and PETSc require full scope.** Level boxes omit periodic images, and PETSc assembly reads complete neighbour meshes.
+- **PETSc requires full scope.** PETSc assembly reads complete neighbour meshes.
 - **The initial partition can be uneven.** The last rank receives the interval remainder.
 - **Neighbour discovery is global.** Every rank gathers one bounding box per rank.
 - **Builds must be compatible.** Serialization traits and message formats depend on the headers.
