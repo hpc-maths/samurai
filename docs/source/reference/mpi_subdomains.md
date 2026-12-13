@@ -81,19 +81,19 @@ The ghost reach is given by `ghost_physical_reach()`.
 
 ### Initial partition
 
-For a mesh constructed from a `Box`, the domain is created at `mesh_config::start_level()`, which defaults to the maximum level.
+For a mesh constructed from a `Box` or a `DomainBuilder`, the domain is created at `mesh_config::start_level()`, which defaults to the maximum level.
 `Mesh_base::partition_mesh` assigns a contiguous block to each rank:
 
 - in 1D, each rank receives approximately `n / size` cells, where `n` is the number of cells at the start level;
 - in 2D and 3D, it receives approximately `n / size` intervals in traversal order.
   For a box, an interval spans a full row along x, so the partition consists of rows in 2D and rows of planes in 3D.
+  A row cut by a hole of a `DomainBuilder` holds several intervals.
 
 The last rank receives the remainder.
 In the running example, the 64 rows at level 6 are divided into four blocks of 16 rows: rank `r` owns rows $16r$ through $16r + 15$.
 
 Constructors from a cell array or cell list, `Mesh_base(ca, config)`, preserve the caller's distribution: the supplied cells are owned by the rank that supplies them.
 The global domain is the union of all subdomains, assembled with one `all_gather`.
-Constructing a mesh from a `DomainBuilder` throws `std::runtime_error` in an MPI build.
 
 ### Partition changes
 
@@ -349,6 +349,10 @@ Periodic exchanges use `update_ghost_periodic` and the same plan, one periodic d
 Interface cells lie inside the global domain and belong to a neighbouring rank. Out-of-domain ghosts lie outside the global domain and are filled by boundary conditions. All these cells may lie outside the local subdomain; out of domain always refers to the global domain, never to the subdomain. A real cell has a cell owner, the rank that holds it; an out-of-domain ghost has none, but it has a computing rank, the one that evaluates its boundary condition: the rank whose subdomain holds the boundary cell the condition fills it from, layer by layer (`out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`).
 The computing rank computes the value and sends it to the ranks that store the ghost.
 
+On a domain that is not a box, a ghost at a re-entrant corner (the corner of a hole) lies within the ghost width of the faces of several directions.
+In one process, the boundary conditions of these directions all write it, and the last direction in the order +x, -x, +y, -y (+z, -z) wins; its computing rank is the rank of the boundary cell of that direction.
+The ghosts of a direction that a later direction also reaches are left out of the outer layer of that direction (`outer_layer_of_later_directions`), so that this rule depends on the mesh only, not on the boundary conditions of the field.
+
 For an AMR mesh, `update_ghost` performs no subdomain exchange.
 
 ### Adaptation
@@ -383,6 +387,10 @@ See the {doc}`load balancing reference <load_balancing>` for the full algorithm.
 A scheme calls `update_ghost_if_needed` before evaluating local cells.
 Evaluation itself requires no communication.
 Both ranks evaluate an interface between an owned cell and a ghost, each for its own cell.
+
+On a domain that is not a box, a scheme applies the boundary conditions of a direction again before its fluxes in that direction (`FVScheme::apply_directional_bc`): at a re-entrant corner, the ghost update has left the value of the last direction.
+Each rank applies them from its own boundary cells, then `update_directional_bc_ghosts` sends the ghosts of that axis that lie within the outer layer of another axis from the rank of their boundary cell to the ranks that hold them.
+The plan records these ghosts per axis (`received_directional_bc_ghosts`, `sent_directional_bc_ghosts`, `directional_bc_ghosts_sent_to`); on a box they are empty and nothing is sent.
 
 With MPI, a level jump can border a neighbour whose cells are finer than every local cell.
 `flux_levels` and the legacy traversal therefore inspect jumps up to `max_level + 1` of the local cells, bounded by the mesh's maximum level.
@@ -541,7 +549,8 @@ All ranks of an executable must therefore be built from compatible headers.
 | `tests/test_level_bounding_boxes.cpp` | Level boxes, `are_near`, and `clip`, with and without periodic images |
 | `tests/mpi/test_neighbourhood_exchanges.cpp` | Neighbour boxes; scope and margin; neighbourhood reuse; halos; restricted and full graduation; plan invariance and validation; ghost and tag exchanges for several value types with and without entry tables; load-balanced adaptation; full copies for strategies that require them; restricted scope and periodic plan ranges of periodic meshes |
 | `tests/mpi/test_ghost_update_parallel.cpp` | Ghost values in 2D and 3D for stencil radii 1 to 3, periodic and nonperiodic cases, and neighbourhoods crossing intermediate subdomains |
-| `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell |
+| `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell; a ghost at the corner of a hole cut between two ranks has the same value on both |
+| `tests/mpi/test_flux_hole.cpp` | WENO5 fluxes around a hole against a run with every cell on rank 0, with the boundary cells of the hole on another rank than the cells that read their ghosts, and on a mesh built from a `DomainBuilder` with the partition of its constructor |
 | `tests/mpi/test_mr_outer_ghosts.cpp` | Adaptation details read no unfilled out-of-domain ghost from level `min_level() - 1` upward, also on meshes periodic in one direction, where a neighbour can be reached only through the wrap |
 | `tests/mpi/test_lb_ghosts.cpp` | Affine-field ghosts after load balancing on subdomains touching at corners |
 | `tests/mpi/test_entry_tables_neighbours.cpp` | Entry-table invalidation when neighbour copies are refreshed |
@@ -552,7 +561,8 @@ All ranks of an executable must therefore be built from compatible headers.
 ## Appendix: known limitations
 
 - **Multiresolution ghost updates only.** `update_ghost` for AMR meshes performs no subdomain exchange.
-- **No `DomainBuilder` in MPI builds.** Constructing a mesh from one throws `std::runtime_error`.
+- **No periodic `DomainBuilder`.** A mesh built from a `DomainBuilder` cannot be periodic, with or without MPI.
+- **No PETSc test on a `DomainBuilder` mesh.** The PETSc assembly decides who owns the out-of-domain ghosts from each rank's own boundary cells; nothing checks yet that a re-entrant corner cut between two ranks gets one owner there.
 - **PETSc requires full scope.** PETSc assembly reads complete neighbour meshes.
 - **The initial partition can be uneven.** The last rank receives the interval remainder.
 - **Neighbour discovery is global.** Every rank gathers one bounding box per rank.

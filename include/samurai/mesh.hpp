@@ -485,24 +485,26 @@ namespace samurai
             throw std::runtime_error("Periodicity is not implemented with DomainBuilder.");
         }
 
-#ifdef SAMURAI_WITH_MPI
-        throw std::runtime_error("MPI is not implemented with DomainBuilder.");
-#else
         double scaling_factor_ = m_config.scaling_factor();
         compute_scaling_factor(domain_builder, scaling_factor_);
         m_config.scaling_factor() = scaling_factor_;
 
-        // Build the domain by adding and removing boxes
+        // Build the domain by adding and removing boxes: every rank builds the same one.
         cl_type domain_cl = construct_initial_mesh(domain_builder,
                                                    m_config.start_level(),
                                                    m_config.approx_box_tol(),
                                                    m_config.scaling_factor());
+        ca_type domain_cells;
+        build_pyramid(domain_cells, lca_type{domain_cl[m_config.start_level()]});
+        publish_domain(std::move(domain_cells), domain_builder.origin_point(), m_config.scaling_factor());
 
-        m_cells[mesh_id_t::cells] = {domain_cl, false};
+#ifdef SAMURAI_WITH_MPI
+        partition_mesh(m_config.start_level(), Box<double, dim>{});
+#else
+        m_cells[mesh_id_t::cells][m_config.start_level()] = domain_pyramid()[m_config.start_level()];
 #endif
 
         construct_subdomain();
-        construct_domain(domain_builder.origin_point(), m_config.scaling_factor());
         exchange_neighbour_meshes();
         finalize_mesh(domain_builder.origin_point(), m_config.scaling_factor());
     }

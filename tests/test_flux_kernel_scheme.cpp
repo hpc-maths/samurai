@@ -176,9 +176,6 @@ namespace samurai
 
     TEST(flux_kernel_scheme, domain_with_hole)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
-#endif
         with_hole_mesh(1,
                        [&](auto& mesh)
                        {
@@ -783,13 +780,11 @@ namespace samurai
                       {
                           expect_max_level_flux_same_as_function<2>(mesh, 0.35);
                       });
-#ifndef SAMURAI_WITH_MPI // DomainBuilder is not implemented with MPI
         with_hole_mesh(1,
                        [&](auto& mesh)
                        {
                            expect_max_level_flux_same_as_function<2>(mesh, 0.45);
                        });
-#endif
     }
 
     TEST(flux_kernel_scheme, max_level_flux_stencil_of_four_cells)

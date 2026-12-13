@@ -20,6 +20,7 @@
 
 #include <samurai/algorithm/update.hpp>
 #include <samurai/bc.hpp>
+#include <samurai/domain_builder.hpp>
 #include <samurai/field.hpp>
 #include <samurai/load_balancing/load_balancer.hpp>
 #include <samurai/load_balancing/weight.hpp>
@@ -72,6 +73,17 @@ namespace
             samurai::mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(3).disable_args_parse());
     }
 
+    // The same cells from a DomainBuilder: the square [0, 1)^2 without [0.25, 0.75)^2, with the
+    // cells of level 4 of side 1/16, split between the ranks by the constructor.
+    Mesh make_mesh_from_a_domain_builder()
+    {
+        samurai::DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+        domain.remove({0.25, 0.25}, {0.75, 0.75});
+        return samurai::mra::make_mesh(
+            domain,
+            samurai::mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(3).scaling_factor(1.).disable_args_parse());
+    }
+
     // A field that differs from cell to cell, so that two B.C. give two values in the corner ghosts
     double cell_value(int i, int j)
     {
@@ -91,10 +103,10 @@ namespace
 
     // The convection flux of the field once the cells are where `strategy` puts them, gathered on
     // rank 0, cell by cell
-    template <class Strategy>
-    std::map<key_t, double> flux_after(const Strategy& strategy)
+    template <class Strategy, class MakeMesh = decltype(&make_mesh_with_a_hole)>
+    std::map<key_t, double> flux_after(const Strategy& strategy, MakeMesh make_mesh = &make_mesh_with_a_hole)
     {
-        auto mesh = make_mesh_with_a_hole();
+        auto mesh = make_mesh();
         auto u    = samurai::make_scalar_field<double>("u", mesh);
         fill(u);
         samurai::make_bc<samurai::Dirichlet<3>>(u, 0.);
@@ -123,14 +135,23 @@ namespace
         std::vector<std::vector<double>> all;
         mpi::gather(world, local, all, 0);
 
+        // a cell held by two ranks would appear twice: it is dropped, and the comparison fails
         std::map<key_t, double> values;
+        std::map<key_t, int> holders;
         for (const auto& chunk : all)
         {
             for (std::size_t k = 0; k < chunk.size(); k += 3)
             {
-                values[{static_cast<int>(chunk[k]), static_cast<int>(chunk[k + 1])}] = chunk[k + 2];
+                const key_t key{static_cast<int>(chunk[k]), static_cast<int>(chunk[k + 1])};
+                values[key] = chunk[k + 2];
+                ++holders[key];
             }
         }
+        std::erase_if(values,
+                      [&](const auto& entry)
+                      {
+                          return holders[entry.first] != 1;
+                      });
         return values;
     }
 
@@ -160,6 +181,11 @@ namespace
                                         {
                                             return 0;
                                         }};
+
+    auto stay_in_place = LambdaStrategy{[](const auto&, int rank, int)
+                                        {
+                                            return rank;
+                                        }};
 }
 
 // Control: rows on each rank, so the cells of a row and the boundary cell they read the ghosts of in
@@ -185,5 +211,14 @@ TEST_F(flux_hole, flux_with_the_boundary_cells_on_another_rank_is_the_sequential
                                           {
                                               return cell.indices[0] < 3 ? 0 : 1 + static_cast<int>(cell.indices[1]) % (size - 1);
                                           }});
+    expect_same_flux(oracle, test);
+}
+
+// A mesh built from a DomainBuilder, with the partition of its constructor: every cell of the domain
+// on exactly one rank, and the flux of a run on one rank.
+TEST_F(flux_hole, flux_on_a_domain_builder_mesh_is_the_sequential_one)
+{
+    auto oracle = flux_after(all_on_rank_0);
+    auto test   = flux_after(stay_in_place, &make_mesh_from_a_domain_builder);
     expect_same_flux(oracle, test);
 }

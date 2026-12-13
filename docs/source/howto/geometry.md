@@ -36,8 +36,8 @@ It prints:
 The covered area is the area of the channel minus the two obstacles, $2 - 2 \times 0.25^2 = 1.875$.
 {{ project }} derives the cell length from the boxes: here the length at level 0 is 0.25, so a cell at the maximum level 5 has a side of $0.25 / 2^5 = 0.0078125$.
 
-A `DomainBuilder` mesh cannot be periodic and cannot be built with MPI.
-The [box how-to guide](box.md) lists these limits and the minimum size of a hole.
+A `DomainBuilder` mesh cannot be periodic.
+The [box how-to guide](box.md) lists this limit and the minimum size of a hole.
 
 ## Carve an obstacle from a level-set function
 

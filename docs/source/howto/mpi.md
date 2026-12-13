@@ -9,8 +9,7 @@ The example adapts a mesh, prints the number of cells of each process and two gl
 - The program calls `samurai::initialize(argc, argv)` at the start of `main` and `samurai::finalize()` at the end.
   In an MPI build, `initialize` calls `MPI_Init` and `finalize` calls `MPI_Finalize`.
   With PETSc, `PetscInitialize` and `PetscFinalize` do it instead.
-- The mesh is built from a `samurai::Box`.
-  A mesh built from a `samurai::DomainBuilder` throws `std::runtime_error` with the message `MPI is not implemented with DomainBuilder.` in an MPI build.
+- The mesh is a multiresolution mesh, built from a `samurai::Box` or from a `samurai::DomainBuilder` that is not periodic.
 
 ## Install the parallel dependencies
 

@@ -279,9 +279,6 @@ namespace samurai
 
     TEST(flux_tables_finer_level, same_as_legacy_domain_with_hole)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
-#endif
         with_hole_mesh(1,
                        [&](auto& mesh)
                        {

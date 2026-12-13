@@ -56,9 +56,6 @@ namespace samurai
     // even though its side is not a multiple of the scaling factor.
     TEST(domain_builder, hole_with_given_scaling_factor)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
-#endif
         static constexpr std::size_t dim = 2;
         DomainBuilder<dim> domain({0., 0.}, {1., 1.});
         domain.remove({0.25, 0.25}, {0.75, 0.75});
@@ -192,17 +189,11 @@ namespace samurai
 
     TEST(domain_builder, ghost_update_at_reentrant_corner_along_y)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
-#endif
         check_ghost_update_at_reentrant_corner(false);
     }
 
     TEST(domain_builder, ghost_update_at_reentrant_corner_along_x)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
-#endif
         check_ghost_update_at_reentrant_corner(true);
     }
 
@@ -212,9 +203,6 @@ namespace samurai
     // too, at every level.
     TEST(domain_builder, domain_faces_follow_the_domain)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
-#endif
         static constexpr std::size_t dim = 2;
         DomainBuilder<dim> domain({-2., -2.}, {2., 2.});
         domain.remove({-1., -1.}, {1., 1.});

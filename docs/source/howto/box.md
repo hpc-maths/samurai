@@ -87,7 +87,6 @@ A `DomainBuilder` has these limits:
 
 - Only `samurai::mra::make_mesh` accepts it. `samurai::amr::make_mesh` and `samurai::UniformMesh` take a single `samurai::Box`.
 - The mesh cannot be periodic: `make_mesh` throws `std::runtime_error` with the message `Periodicity is not implemented with DomainBuilder.`
-- The mesh cannot be created when samurai is built with MPI (`SAMURAI_WITH_MPI`): `make_mesh` throws `std::runtime_error` with the message `MPI is not implemented with DomainBuilder.`
 
 ## Check the result
 
