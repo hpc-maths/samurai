@@ -7,7 +7,12 @@
 // not be the cells on its other side: the exchange would then write a ghost value into a cell of
 // the neighbour.
 
+#include <cmath>
 #include <iostream>
+#include <limits>
+#include <map>
+#include <tuple>
+#include <vector>
 
 #include <boost/mpi.hpp>
 #include <gtest/gtest.h>
@@ -39,6 +44,106 @@ namespace samurai
         double cell_value(const Cell& cell)
         {
             return 100. + (cell.indices[0] * 7 + cell.indices[1] * 3) % 11;
+        }
+
+        using key_t = std::tuple<std::size_t, int, int>; // level, i, j
+
+        // The values of the ghosts outside the domain that this rank holds, after a ghost update
+        template <class Field>
+        std::map<key_t, double> out_of_domain_ghost_values(const Field& u)
+        {
+            const auto& mesh = u.mesh();
+            std::map<key_t, double> values;
+            for (std::size_t l = 0; l <= mesh.max_level(); ++l)
+            {
+                std::map<key_t, bool> outside;
+                difference(mesh[mesh_id_t::reference][l], mesh.domain(l))(
+                    [&](const auto& i, const auto& index)
+                    {
+                        for (auto x = i.start; x < i.end; ++x)
+                        {
+                            outside[{l, x, index[0]}] = true;
+                        }
+                    });
+                for_each_cell(mesh[mesh_id_t::reference][l],
+                              [&](const auto& cell)
+                              {
+                                  const key_t key{l, cell.indices[0], cell.indices[1]};
+                                  if (outside.contains(key))
+                                  {
+                                      values[key] = u[cell];
+                                  }
+                              });
+            }
+            return values;
+        }
+
+        // Every ghost outside the domain that several ranks hold and fill has the same value on all of
+        // them: the result of a ghost update does not depend on the partition.
+        bool same_out_of_domain_ghosts_on_every_rank(const std::map<key_t, double>& values)
+        {
+            mpi::communicator world;
+            std::vector<double> local;
+            for (const auto& [key, value] : values)
+            {
+                local.push_back(static_cast<double>(std::get<0>(key)));
+                local.push_back(static_cast<double>(std::get<1>(key)));
+                local.push_back(static_cast<double>(std::get<2>(key)));
+                local.push_back(value);
+            }
+            std::vector<std::vector<double>> all;
+            mpi::all_gather(world, local, all);
+
+            std::map<key_t, std::pair<double, int>> first; // value and rank of the first rank that fills it
+            bool same = true;
+            for (int r = 0; r < static_cast<int>(all.size()); ++r)
+            {
+                for (std::size_t k = 0; k < all[static_cast<std::size_t>(r)].size(); k += 4)
+                {
+                    const auto& v = all[static_cast<std::size_t>(r)];
+                    const key_t key{static_cast<std::size_t>(v[k]), static_cast<int>(v[k + 1]), static_cast<int>(v[k + 2])};
+                    const double value = v[k + 3];
+                    if (std::isnan(value))
+                    {
+                        continue;
+                    }
+                    auto [it, inserted] = first.try_emplace(key, value, r);
+                    if (!inserted && it->second.first != value)
+                    {
+                        if (world.rank() == 0)
+                        {
+                            std::cerr << "ghost (level " << std::get<0>(key) << ", " << std::get<1>(key) << ", " << std::get<2>(key)
+                                      << ") holds " << it->second.first << " on rank " << it->second.second << " and " << value
+                                      << " on rank " << r << std::endl;
+                        }
+                        same = false;
+                    }
+                }
+            }
+            return same;
+        }
+
+        // The cells [0, 16) x [0, 16) at `level` without the hole [lo, hi) x [lo, hi), rank 0 holding the
+        // rows below `cut` and rank 1 the others.
+        mesh_t::cl_type domain_with_a_hole(int lo, int hi, int cut)
+        {
+            mpi::communicator world;
+            mesh_t::cl_type cl;
+            const int y_begin = world.rank() == 0 ? 0 : cut;
+            const int y_end   = world.rank() == 0 ? cut : 16;
+            for (int y = y_begin; y < y_end; ++y)
+            {
+                if (y >= lo && y < hi)
+                {
+                    cl[level][{y}].add_interval({0, lo});
+                    cl[level][{y}].add_interval({hi, 16});
+                }
+                else
+                {
+                    cl[level][{y}].add_interval({0, 16});
+                }
+            }
+            return cl;
         }
 
         // The ghosts outside the domain that the ranks exchange hold no cell of the domain, and a
@@ -131,5 +236,72 @@ namespace samurai
             cl[level][{y}].add_interval({lo, hi});
         }
         exchanges_keep_the_cells(cl);
+    }
+
+    // A ghost in the corner of a hole lies beyond two faces of the domain: the B.C. of each face fills
+    // it, and the B.C. applied last gives its value. When the partition gives the two boundary cells
+    // to two ranks, both ranks must still end with that value.
+    TEST_F(outer_ghosts, a_hole_corner_between_two_ranks_has_one_value)
+    {
+        mpi::communicator world;
+        if (world.size() != 2)
+        {
+            GTEST_SKIP() << "the partition cuts the hole at the row of its corner";
+        }
+
+        // hole [4, 12)^2; rank 0 holds the rows y < 4, so the boundary cell (3, 4) left of the corner
+        // ghost (4, 4) is on rank 1 and the boundary cell (4, 3) below it on rank 0
+        auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).disable_args_parse();
+        auto mesh   = mra::make_mesh(domain_with_a_hole(4, 12, 4), config);
+
+        auto u = make_scalar_field<double>("u", mesh);
+        u.fill(std::numeric_limits<double>::quiet_NaN());
+        for_each_cell(mesh[mesh_id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          u[cell] = cell_value(cell);
+                      });
+        make_bc<Dirichlet<1>>(u, 0.);
+        update_ghost_mr(u);
+
+        const auto values = out_of_domain_ghost_values(u);
+        EXPECT_TRUE_ALL_RANKS(same_out_of_domain_ghosts_on_every_rank(values));
+
+        // The B.C. in +y comes after the B.C. in +x: the corner ghost is the mirror of the cell below it
+        const key_t corner{level, 4, 4};
+        const double expected = -(100. + (4 * 7 + 3 * 3) % 11);
+        const bool corner_ok  = !values.contains(corner) || values.at(corner) == expected;
+        if (!corner_ok)
+        {
+            std::cerr << "[rank " << world.rank() << "] corner ghost (4, 4) holds " << values.at(corner) << " instead of " << expected
+                      << std::endl;
+        }
+        EXPECT_TRUE_ALL_RANKS(corner_ok);
+    }
+
+    // The same with three layers of B.C. ghosts and coarser levels below the cells: the ghosts of the
+    // hole within three cells of two faces, and their projections below the min level, have one value.
+    TEST_F(outer_ghosts, a_hole_corner_band_between_two_ranks_has_one_value_at_every_level)
+    {
+        mpi::communicator world;
+        if (world.size() != 2)
+        {
+            GTEST_SKIP() << "the partition cuts the hole within three rows of its corner";
+        }
+
+        auto config = mesh_config<dim>().min_level(level - 1).max_level(level).max_stencil_radius(3).disable_args_parse();
+        auto mesh   = mra::make_mesh(domain_with_a_hole(4, 12, 6), config);
+
+        auto u = make_scalar_field<double>("u", mesh);
+        u.fill(std::numeric_limits<double>::quiet_NaN());
+        for_each_cell(mesh[mesh_id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          u[cell] = cell_value(cell);
+                      });
+        make_bc<Dirichlet<3>>(u, 0.);
+        update_ghost_mr(u);
+
+        EXPECT_TRUE_ALL_RANKS(same_out_of_domain_ghosts_on_every_rank(out_of_domain_ghost_values(u)));
     }
 }

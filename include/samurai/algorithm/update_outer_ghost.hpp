@@ -29,21 +29,29 @@ namespace samurai
         }
 
         // The number of ghost layers of a level that the B.C. ghosts of the
-        // level above cover: two fine layers per coarse layer.
+        // level above cover: two fine layers per coarse layer. Outside a
+        // domain that is not a box, half the ghost width whatever the B.C.,
+        // so that each direction fills its outer_ghost_layers layers below the
+        // min level (see outer_ghost_layers).
         template <class Field>
         std::size_t bc_projection_layers(const Field& field)
         {
+            const auto& mesh = field.mesh();
+            if (!mesh.domain().is_box())
+            {
+                return static_cast<std::size_t>(mesh.ghost_width() + 1) / 2;
+            }
             return (bc_ghost_layers(field) + 1) / 2;
         }
 
-        // On a domain with a hole, the B.C. of each direction also fills the
-        // ghosts within bc_ghost_layers of the boundary in the other
-        // directions: project_bc and predict_bc leave out these layers. 0 on
-        // a box domain.
+        // The prediction of the B.C. ghosts outside a domain that is not a box:
+        // the parents in half the ghost width, their children within the
+        // ghost width of the faces, whatever the B.C. (see bc_prediction_table).
+        // 0 on a box domain, whose prediction keeps the layers of the B.C.
         template <class Field>
-        std::size_t cross_direction_bc_layers(const Field& field)
+        std::size_t prediction_outer_width(const Field& field)
         {
-            return field.mesh().domain().is_box() ? 0 : bc_ghost_layers(field);
+            return field.mesh().domain().is_box() ? 0 : static_cast<std::size_t>(field.mesh().ghost_width());
         }
 
         template <class Field>
@@ -53,7 +61,7 @@ namespace samurai
             assert(layer > 0 && layer <= static_cast<std::size_t>(mesh.max_stencil_radius()));
 
             for_each_entry(mesh,
-                           bc_projection_table<Field::dim>()(proj_level, direction, layer, cross_direction_bc_layers(field)),
+                           bc_projection_table<Field::dim>()(proj_level, direction, layer),
                            [&](const ChildrenEntry& e)
                            {
 #if !defined(NDEBUG) && !defined(SAMURAI_WITH_MPI)
@@ -126,9 +134,11 @@ namespace samurai
     template <class Field>
     void predict_bc(std::size_t pred_level, const DirectionVector<Field::dim>& direction, Field& field)
     {
-        const auto bc_ghosts = detail::bc_prediction_table<Field::dim>();
+        const auto bc_ghosts     = detail::bc_prediction_table<Field::dim>();
+        const auto outer_width   = detail::prediction_outer_width(field);
+        const auto parent_layers = outer_width == 0 ? detail::bc_ghost_layers(field) : (outer_width + 1) / 2;
         for_each_entry(field.mesh(),
-                       bc_ghosts(pred_level, direction, detail::bc_ghost_layers(field), detail::cross_direction_bc_layers(field)),
+                       bc_ghosts(pred_level, direction, parent_layers, outer_width),
                        [&](const auto& parent_and_ghost)
                        {
                            detail::stop_on_nan(field, parent_and_ghost[0], parent_and_ghost[1], "prediction of the B.C.");
@@ -240,7 +250,13 @@ namespace samurai
         }
         project_outer_corners_below(level, field);
 
-        // Apply the B.C. at the same level as the cells and project below
+        // Direction after direction, apply the B.C. at the same level as the
+        // cells, project and predict them to the levels around, and fill the
+        // ghost layers beyond those of the B.C. by polynomial extrapolation.
+        // At a re-entrant corner, where the outer layers of several directions
+        // overlap, the last direction gives the value of the ghost whatever
+        // the B.C.: it is the rule that tells which rank fills such a ghost
+        // under MPI (see for_each_owned_outer_ghosts).
         for_each_cartesian_direction<dim>(
             [&](auto direction_index, const auto& direction)
             {
@@ -261,26 +277,14 @@ namespace samurai
                         // Predict the B.C. to level+1 (prediction of order 0, which is the same as a projection)
                         predict_bc(level + 1, direction, field);
                     }
-
-                    // // If the B.C. doesn't fill all the ghost layers, we use polynomial extrapolation
-                    // // to fill the remaining layers
-                    // update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
-                }
-            });
-
-        // If the B.C. doesn't fill all the ghost layers, we use polynomial extrapolation
-        // to fill the remaining layers
-        if (level >= mesh.min_level())
-        {
-            for_each_cartesian_direction<dim>(
-                [&](auto direction_index, const auto& direction)
-                {
-                    if (!mesh.is_periodic(direction_index))
+                    if (level >= mesh.min_level())
                     {
+                        // If the B.C. doesn't fill all the ghost layers, we use polynomial extrapolation
+                        // to fill the remaining layers
                         update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
                     }
-                });
-        }
+                }
+            });
     }
 
     /**

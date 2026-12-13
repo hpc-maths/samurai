@@ -224,61 +224,52 @@ namespace samurai
         // Projection and prediction of the B.C. ghosts
         //////////////////////////////////////////////////////////////////////
 
-        // The cells of `ghosts` that are not within `n_layers` cells of the
-        // boundary of `level` in any direction, as a level cell array. On a
-        // domain with a hole, the B.C. of each direction also fills these
-        // ghosts in the other directions (see cross_direction_bc_layers).
-        template <class Mesh, class Set>
-        auto without_cross_direction_bc_ghosts(const Mesh& mesh, std::size_t level, std::size_t n_layers, const Set& ghosts)
-        {
-            using lca_t = typename Mesh::lca_type;
-            if (n_layers == 0)
-            {
-                return lca_t(ghosts);
-            }
-            return lca_t(difference(ghosts, domain_boundary_outer_layer(mesh, level, static_cast<int>(n_layers))));
-        }
-
         // The ghosts of `level` in the layer `layer` outside the domain in
-        // `direction`, facing the union, without those within
-        // `n_excluded_layers` of the boundary in any direction: those
-        // project_bc fills with the mean of their children, found at
-        // level + 1 or, when they have none there, at level + 2.
+        // `direction`, facing the union: those project_bc fills with the mean
+        // of their children, found at level + 1 or, when they have none there,
+        // at level + 2.
         template <std::size_t dim>
         auto bc_projection_table()
         {
             return children_table(
-                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer, std::size_t n_excluded_layers)
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
                 {
                     using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
                     // the boundary cells of the union pushed out by `layer`, minus the domain: across a part of the
                     // domain thinner than `layer`, they reach cells of the domain
                     auto boundary_cells = intersection(mesh.get_union()[level], mesh.domain_face(level, direction));
                     auto outside_layer  = difference(translate(boundary_cells, static_cast<int>(layer) * direction), mesh.domain(level));
-                    return without_cross_direction_bc_ghosts(mesh,
-                                                             level,
-                                                             n_excluded_layers,
-                                                             intersection(outside_layer, mesh[mesh_id_t::reference][level]).on(level));
+                    return intersection(outside_layer, mesh[mesh_id_t::reference][level]).on(level);
                 },
                 2);
         }
 
         // The ghosts of `level` below the `n_layers` layers of B.C. ghosts at
-        // level - 1 outside the domain in `direction`, without those within
-        // `n_excluded_layers` of the boundary in any direction, each after
-        // its parent: those predict_bc copies from their parent.
+        // level - 1 outside the domain in `direction`, each after its parent:
+        // those predict_bc copies from their parent. With `outer_width` > 0,
+        // on a domain that is not a box, only those within `outer_width`
+        // cells of the faces in `direction`, without those within
+        // `outer_width` cells of the faces of the directions after it: the
+        // prediction runs once every direction has filled the ghosts of
+        // `level`, and must not take over the ghosts that a later direction
+        // gives the value of (see outer_layer_of_later_directions).
         template <std::size_t dim>
         auto bc_prediction_table()
         {
             return stencil_table(
-                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t n_layers, std::size_t n_excluded_layers)
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t n_layers, std::size_t outer_width)
                 {
                     using mesh_id_t      = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+                    using lca_t          = typename std::decay_t<decltype(mesh)>::lca_type;
                     const auto bc_ghosts = domain_boundary_outer_layer(mesh, level - 1, direction, static_cast<int>(n_layers));
-                    return without_cross_direction_bc_ghosts(mesh,
-                                                             level,
-                                                             n_excluded_layers,
-                                                             intersection(bc_ghosts, mesh[mesh_id_t::reference][level]).on(level));
+                    auto ghosts          = intersection(bc_ghosts, mesh[mesh_id_t::reference][level]).on(level);
+                    if (outer_width == 0)
+                    {
+                        return lca_t(ghosts);
+                    }
+                    const int width = static_cast<int>(outer_width);
+                    return lca_t(difference(intersection(ghosts, domain_face_outer_layer(mesh, level, direction, width)),
+                                            outer_layer_of_later_directions(mesh, level, direction, width)));
                 },
                 [](std::size_t, const DirectionVector<dim>&, std::size_t, std::size_t)
                 {

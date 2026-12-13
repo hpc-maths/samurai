@@ -81,14 +81,14 @@ namespace samurai
         EXPECT_EQ(whole_s[0], whole_s[1]);
         EXPECT_EQ(whole_v[0], whole_v[1]);
 
-        // the keys carry the B.C. ghosts left out
+        // the projection of the B.C. has ghosts to fill
         std::size_t n_projection = 0;
         for (std::size_t level = adapted.min_level() - 1; level < adapted.max_level(); ++level)
         {
             for_each_cartesian_direction<dim>(
                 [&](const auto& direction)
                 {
-                    const auto key = detail::bc_projection_table<dim>()(level, direction, std::size_t{1}, std::size_t{1});
+                    const auto key = detail::bc_projection_table<dim>()(level, direction, std::size_t{1});
                     n_projection += detail::record_entries(adapted, key).entries.size();
                 });
         }

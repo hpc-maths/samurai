@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "../boundary.hpp"
 #include "../stencil.hpp"
 #include "../subset/node.hpp"
 
@@ -29,6 +30,10 @@ namespace samurai
      * the domain in several directions (edges, corners) lie beyond no face: the corner extrapolation
      * fills the ghost at corner + offset from the corner cell, so its owner is the subdomain holding
      * that cell.
+     *
+     * At a re-entrant corner of the domain, a ghost lies beyond the faces of several directions:
+     * update_outer_ghosts fills it in each of them in turn, so its owner is that of the last direction
+     * (see outer_layer_of_later_directions), whatever the B.C. of the field.
      *
      * The ghosts are given as set expressions, one per face layer and per corner offset: `f(set)` is
      * called on each. Periodic directions have no ghost outside the domain.
@@ -59,9 +64,13 @@ namespace samurai
                 }
                 auto domain         = self(mesh.domain(level));
                 auto boundary_cells = intersection(mesh.domain_face(level, direction), owner_subdomain);
-                for (int layer = 1; layer <= ghost_width; ++layer)
+                // Outside a domain that is not a box, each direction fills outer_ghost_layers layers,
+                // and the ghosts that a later direction fills after this one belong to that direction.
+                const int n_layers = mesh.domain().is_box() ? ghost_width : outer_ghost_layers(mesh, level);
+                const auto later   = outer_layer_of_later_directions(mesh, level, direction, n_layers);
+                for (int layer = 1; layer <= n_layers; ++layer)
                 {
-                    f(intersection(held, difference(translate(boundary_cells, layer * direction), domain)));
+                    f(intersection(held, difference(translate(boundary_cells, layer * direction), domain, later)));
                 }
             });
 
