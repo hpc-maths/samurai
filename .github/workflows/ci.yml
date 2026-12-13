@@ -796,7 +796,10 @@ jobs:
             - name: Build
               shell: bash -l {0}
               run: |
-                  cmake --build build --target test_samurai_lib --parallel 4
+                  # gcc, like the linux-mamba gcc jobs: the heaviest test files need about
+                  # 5 GB each, so four of them compiling together exhaust the 16 GB of the
+                  # runner, which then dies without a log.
+                  cmake --build build --target test_samurai_lib --parallel 2
 
             - name: ccache statistics
               shell: bash -l {0}
