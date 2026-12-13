@@ -61,6 +61,7 @@ add_mpi_gtest(test_entry_tables_neighbours)
 add_mpi_gtest(test_neighbourhood_exchanges)
 add_mpi_gtest(test_flux_tables_periodic)
 add_mpi_gtest(test_lb_flux)
+add_mpi_gtest(test_flux_hole)
 add_mpi_gtest(test_local_save SINGLE_PROCESS)
 add_mpi_gtest(test_save_options SINGLE_PROCESS)
 

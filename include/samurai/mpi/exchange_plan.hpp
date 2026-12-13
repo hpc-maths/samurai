@@ -44,11 +44,26 @@ namespace samurai
     /// conditions, which one rank evaluates for all: their computing rank (see
     /// out_of_domain_ghosts_sent_to). Both may lie outside the local subdomain: "out of domain" always
     /// refers to the global domain, never to the subdomain.
+    ///
+    /// On a domain that is not a box, a scheme fills the out-of-domain ghosts again with the B.C. of
+    /// the direction of its fluxes before computing them (FV_scheme::apply_directional_bc): the B.C.
+    /// ghosts of an axis are those that the B.C. of the faces of that axis fill, sent by the rank of
+    /// the boundary cell to the ranks that hold them (see directional_bc_ghosts_sent_to).
     enum class ExchangedCells
     {
         interface,
-        interface_and_out_of_domain_ghosts
+        interface_and_out_of_domain_ghosts,
+        directional_bc_ghosts_0,
+        directional_bc_ghosts_1,
+        directional_bc_ghosts_2
     };
+
+    /// The B.C. ghosts of the faces of `axis` (see ExchangedCells).
+    inline ExchangedCells directional_bc_ghosts(std::size_t axis)
+    {
+        assert(axis < 3);
+        return static_cast<ExchangedCells>(static_cast<std::size_t>(ExchangedCells::directional_bc_ghosts_0) + axis);
+    }
 
     /// Consecutive cells in the storage of a field: [at, at + len).
     struct StorageRun
@@ -93,15 +108,34 @@ namespace samurai
             RunRange sent_out_of_domain_ghosts;
             std::array<RunRange, 3> received_periodic_ghosts{};
             std::array<RunRange, 3> sent_periodic_images{};
+            /// The B.C. ghosts of each axis, on a domain that is not a box (see ExchangedCells)
+            std::array<RunRange, 3> received_directional_bc_ghosts{};
+            std::array<RunRange, 3> sent_directional_bc_ghosts{};
 
             RunRange received(ExchangedCells cells) const
             {
-                return cells == ExchangedCells::interface ? received_interface : join(received_interface, received_out_of_domain_ghosts);
+                switch (cells)
+                {
+                    case ExchangedCells::interface:
+                        return received_interface;
+                    case ExchangedCells::interface_and_out_of_domain_ghosts:
+                        return join(received_interface, received_out_of_domain_ghosts);
+                    default:
+                        return received_directional_bc_ghosts[axis_of(cells)];
+                }
             }
 
             RunRange sent(ExchangedCells cells) const
             {
-                return cells == ExchangedCells::interface ? sent_interface : join(sent_interface, sent_out_of_domain_ghosts);
+                switch (cells)
+                {
+                    case ExchangedCells::interface:
+                        return sent_interface;
+                    case ExchangedCells::interface_and_out_of_domain_ghosts:
+                        return join(sent_interface, sent_out_of_domain_ghosts);
+                    default:
+                        return sent_directional_bc_ghosts[axis_of(cells)];
+                }
             }
 
             /// Whether a periodic ghost is received or sent in some direction.
@@ -124,6 +158,11 @@ namespace samurai
             static RunRange join(const RunRange& a, const RunRange& b)
             {
                 return {a.first, b.last, a.cells + b.cells};
+            }
+
+            static std::size_t axis_of(ExchangedCells cells)
+            {
+                return static_cast<std::size_t>(cells) - static_cast<std::size_t>(ExchangedCells::directional_bc_ghosts_0);
             }
         };
 
@@ -218,6 +257,96 @@ namespace samurai
     auto out_of_domain_ghosts_received_from(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
         return detail::exchanged_out_of_domain_ghosts<false>(level, mesh, neighbour);
+    }
+
+    namespace detail
+    {
+        /// The B.C. ghosts of the faces of `axis` at `level` that this rank fills for `neighbour`
+        /// (to_send) or that `neighbour` fills for this rank (!to_send): those both ranks hold, within
+        /// the ghost width of a boundary cell of the sender in `axis` and of a face of another axis.
+        /// Elsewhere the ghost update already gives them the value of the B.C. of `axis` on every rank;
+        /// at a re-entrant corner it gives them the value of the last direction, which the B.C. of
+        /// `axis` replaces before the fluxes of `axis`. Empty when the outer layers of the axes do not
+        /// overlap, as on a box. The B.C. of the direction -axis runs after that of +axis (see
+        /// apply_field_bc), so a ghost within reach of both faces belongs to the rank of the boundary
+        /// cell in -axis.
+        template <bool to_send, class Mesh>
+        auto
+        exchanged_directional_bc_ghosts(std::size_t level, std::size_t axis, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+        {
+            using mesh_id_t  = typename Mesh::mesh_id_t;
+            using lca_t      = typename Mesh::lca_type;
+            using interval_t = typename Mesh::interval_t;
+            using coord_t    = typename lca_t::coord_type;
+
+            const auto& sender = to_send ? mesh : neighbour.mesh;
+            auto held          = intersection(mesh[mesh_id_t::reference][level], neighbour.mesh[mesh_id_t::reference][level]);
+            auto domain        = self(mesh.domain(level));
+            const int width    = mesh.ghost_width();
+
+            DirectionVector<Mesh::dim> plus;
+            plus.fill(0);
+            plus[axis]       = 1;
+            const auto minus = DirectionVector<Mesh::dim>(-plus);
+
+            // the outer layers of the faces of the other axes
+            typename Mesh::lcl_type other_axes_lcl(level, mesh.origin_point(), mesh.scaling_factor());
+            for_each_cartesian_direction<Mesh::dim>(
+                [&](auto direction_index, const auto& direction)
+                {
+                    if (direction_index != axis && !mesh.is_periodic(direction_index))
+                    {
+                        for_each_interval(domain_face_outer_layer(mesh, level, direction, width),
+                                          [&](std::size_t, const auto& i, const auto& index)
+                                          {
+                                              other_axes_lcl[index].add_interval(i);
+                                          });
+                    }
+                });
+            const lca_t other_axes(other_axes_lcl);
+
+            ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
+            const auto add = [&](const DirectionVector<Mesh::dim>& direction, const lca_t& later)
+            {
+                auto boundary_cells = intersection(mesh.domain_face(level, direction), sender[mesh_id_t::cells][level]);
+                for (int layer = 1; layer <= width; ++layer)
+                {
+                    intersection(held, other_axes, difference(translate(boundary_cells, layer * direction), domain, later))(
+                        [&](const auto& i, const auto& index)
+                        {
+                            interval_list.push_back(i, index);
+                        });
+                }
+            };
+            add(plus, domain_face_outer_layer(mesh, level, minus, width));
+            add(minus, lca_t(level));
+            interval_list.sort_intervals();
+
+            lca_t lca(level);
+            for (std::size_t k = 0; k < interval_list.size(); ++k)
+            {
+                const auto& [i, index] = interval_list[k];
+                lca.add_interval_back(i, index);
+            }
+            return lca;
+        }
+    }
+
+    /// The B.C. ghosts of the faces of `axis` at `level` that this rank fills for `neighbour` when a
+    /// scheme applies the B.C. of that axis again (see ExchangedCells).
+    template <class Mesh>
+    auto directional_bc_ghosts_sent_to(std::size_t level, std::size_t axis, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+    {
+        return detail::exchanged_directional_bc_ghosts<true>(level, axis, mesh, neighbour);
+    }
+
+    /// The B.C. ghosts of the faces of `axis` at `level` that `neighbour` fills for this rank (see
+    /// directional_bc_ghosts_sent_to).
+    template <class Mesh>
+    auto
+    directional_bc_ghosts_received_from(std::size_t level, std::size_t axis, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+    {
+        return detail::exchanged_directional_bc_ghosts<false>(level, axis, mesh, neighbour);
     }
 
     /// The plan of the exchanges of `mesh` with the neighbours of `scope`, from the copies of the meshes
@@ -315,8 +444,28 @@ namespace samurai
                         },
                         level);
                 }
+                std::size_t directional_cells = 0;
+                if (!mesh.domain().is_box())
+                {
+                    // an empty range stays {0, 0, 0}, as on a mesh whose domain is flagged a box
+                    const auto record_if_any = [&](const auto& lca, RunRange& range)
+                    {
+                        if (!lca.empty())
+                        {
+                            range = record_cells(lca);
+                            directional_cells += range.cells;
+                        }
+                    };
+                    for (std::size_t axis = 0; axis < Mesh::dim; ++axis)
+                    {
+                        record_if_any(directional_bc_ghosts_received_from(level, axis, mesh, neighbour),
+                                      exchange.received_directional_bc_ghosts[axis]);
+                        record_if_any(directional_bc_ghosts_sent_to(level, axis, mesh, neighbour), exchange.sent_directional_bc_ghosts[axis]);
+                    }
+                }
                 if (exchange.received(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0
-                    && exchange.sent(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0 && !exchange.has_periodic_cells())
+                    && exchange.sent(ExchangedCells::interface_and_out_of_domain_ghosts).cells == 0 && !exchange.has_periodic_cells()
+                    && directional_cells == 0)
                 {
                     runs.resize(first);
                     continue;
@@ -520,8 +669,8 @@ namespace samurai
             const auto& neighbourhood  = mesh.mpi_neighbourhood();
             const std::size_t n        = neighbourhood.size();
             const std::size_t n_levels = Mesh::ca_type::max_size + 1;
-            // per level: interface, out-of-domain ghosts, periodic cells of each direction
-            constexpr std::size_t categories = 5;
+            // per level: interface, out-of-domain ghosts, periodic cells of each direction, B.C. ghosts of each axis
+            constexpr std::size_t categories = 8;
             const std::size_t m              = categories * n_levels;
             if (n == 0)
             {
@@ -544,6 +693,8 @@ namespace samurai
                     {
                         to[2 + d]   = exchange.sent_periodic_images[d].cells;
                         from[2 + d] = exchange.received_periodic_ghosts[d].cells;
+                        to[5 + d]   = exchange.sent_directional_bc_ghosts[d].cells;
+                        from[5 + d] = exchange.received_directional_bc_ghosts[d].cells;
                     }
                 }
             }
@@ -598,7 +749,10 @@ namespace samurai
                                                                                    "out-of-domain ghosts",
                                                                                    "periodic ghosts along x",
                                                                                    "periodic ghosts along y",
-                                                                                   "periodic ghosts along z"};
+                                                                                   "periodic ghosts along z",
+                                                                                   "B.C. ghosts of axis 0",
+                                                                                   "B.C. ghosts of axis 1",
+                                                                                   "B.C. ghosts of axis 2"};
                         message << "expects " << expected[k][c] << " cells in the " << names[c % categories] << " at level "
                                 << c / categories << " from rank " << neighbourhood[k].rank << ", which sends " << received[k][c]
                                 << ": the ranks do not hold the same cells of each other";

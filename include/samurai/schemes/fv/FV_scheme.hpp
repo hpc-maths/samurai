@@ -1,5 +1,6 @@
 #pragma once
 #include "../../algorithm/update_ghost_if_needed.hpp"
+#include "../../algorithm/update_subdomain.hpp"
 #include "../../bc.hpp"
 #include "../../boundary.hpp"
 #include "../../concepts.hpp"
@@ -178,10 +179,13 @@ namespace samurai
                     assert(false);
                     return;
                 }
+                // the rank of a boundary cell fills its ghosts, and sends them to the ranks that read them
                 apply_field_bc(input_field, d);
+                update_directional_bc_ghosts(input_field, d);
                 if constexpr (cfg::has_parameter_field)
                 {
                     apply_field_bc(parameter_field(), d);
+                    update_directional_bc_ghosts(parameter_field(), d);
                 }
             }
         }

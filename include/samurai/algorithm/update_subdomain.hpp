@@ -59,4 +59,51 @@ namespace samurai
             });
 #endif
     }
+
+    /// Sends the B.C. ghosts of the faces of `axis`, at every level, from the rank of their boundary
+    /// cell to the ranks that hold them, once a scheme has filled them again with the B.C. of that axis
+    /// (see FV_scheme::apply_directional_bc and ExchangedCells). Nothing to send on a box domain.
+    template <class Field>
+    void update_directional_bc_ghosts([[maybe_unused]] Field& field, [[maybe_unused]] std::size_t axis)
+    {
+#ifdef SAMURAI_WITH_MPI
+        using value_t                = typename Field::value_type;
+        constexpr std::size_t n_comp = Field::n_comp;
+
+        const auto& mesh = field.mesh();
+        if (mesh.domain().is_box())
+        {
+            return;
+        }
+        detail::PlanBuffers<value_t> buffers;
+        auto* data = field.data();
+        for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
+        {
+            detail::exchange_on_plan<value_t>(
+                mesh.exchange_plan(),
+                level,
+                directional_bc_ghosts(axis),
+                detail::PlanMessage::field_values,
+                n_comp,
+                buffers,
+                [&](std::span<const StorageRun> runs, value_t* out)
+                {
+                    for (const auto& run : runs)
+                    {
+                        out = std::copy(data + run.at * n_comp, data + (run.at + run.len) * n_comp, out);
+                    }
+                    return out;
+                },
+                [&](std::span<const StorageRun> runs, const value_t* in)
+                {
+                    for (const auto& run : runs)
+                    {
+                        std::copy(in, in + run.len * n_comp, data + run.at * n_comp);
+                        in += run.len * n_comp;
+                    }
+                    return in;
+                });
+        }
+#endif
+    }
 }
