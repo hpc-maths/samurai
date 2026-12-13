@@ -150,8 +150,9 @@ namespace samurai
         auto tables               = make_test_scheme<Field, 4>();
         tables.finer_level_flux() = -1;
         tables.use_flux_tables();
-        EXPECT_EQ(evaluate(legacy, input), without);
-        EXPECT_EQ(evaluate(tables, input), without);
+        // equal bit for bit, up to the order of the atomic updates of the legacy application with OpenMP
+        expect_same_as_legacy(evaluate(legacy, input), without);
+        expect_same_as_legacy(evaluate(tables, input), without);
         expect_tables_used(tables);
 
         auto kernel               = make_flux_based_scheme<cfg>(TestKernel<4, 2>{});
