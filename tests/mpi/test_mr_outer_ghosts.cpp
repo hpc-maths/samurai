@@ -14,7 +14,13 @@
 // The test fills every value but the leaves with NaN, updates the ghosts, and
 // computes the details as Adapt::harten does: no detail that the criterion reads
 // may be NaN. On one process, every such detail is finite.
+//
+// A mesh periodic in one direction only also reads out-of-domain ghosts through
+// the wrap: a periodic ghost beyond the domain in the other direction is the
+// image of an out-of-domain ghost, which its computing rank must hold, also when
+// the reader is a neighbour through the wrap only.
 
+#include <array>
 #include <cmath>
 #include <sstream>
 
@@ -43,11 +49,20 @@ namespace
 
     constexpr std::size_t dim = 2;
 
-    /// The mesh adapted around a disk near the bottom-left corner, as the multiresolution demos build it,
-    /// on the stripes of the initial partition or rebalanced along the Hilbert curve.
-    auto make_adapted_mesh(std::size_t min_level, std::size_t max_level, bool rebalance)
+    struct Case
     {
-        auto config     = samurai::mesh_config<dim>().min_level(min_level).max_level(max_level);
+        std::size_t min_level;
+        std::size_t max_level;
+        bool rebalance;
+        std::array<bool, dim> periodic{false, false};
+        std::array<double, dim> centre{0.35, 0.4};
+    };
+
+    /// The mesh adapted around a disk, near the bottom-left corner by default, as the multiresolution demos
+    /// build it, on the stripes of the initial partition or rebalanced along the Hilbert curve.
+    auto make_adapted_mesh(const Case& c)
+    {
+        auto config     = samurai::mesh_config<dim>().min_level(c.min_level).max_level(c.max_level).periodic(c.periodic);
         auto mesh       = samurai::mra::make_mesh(samurai::Box<double, dim>({0., 0.}, {1., 1.}), config);
         auto u          = samurai::make_scalar_field<double>("u", mesh);
         const auto disk = [&]()
@@ -57,8 +72,9 @@ namespace
                                    [&](const auto& cell)
                                    {
                                        const auto x  = cell.center();
-                                       const auto r2 = (x[0] - 0.35) * (x[0] - 0.35) + (x[1] - 0.4) * (x[1] - 0.4);
-                                       u[cell]       = r2 < 0.2 * 0.2 ? 1. : 0.;
+                                       const auto r2 = (x[0] - c.centre[0]) * (x[0] - c.centre[0])
+                                                     + (x[1] - c.centre[1]) * (x[1] - c.centre[1]);
+                                       u[cell] = r2 < 0.2 * 0.2 ? 1. : 0.;
                                    });
         };
         disk();
@@ -69,7 +85,7 @@ namespace
             adapt(samurai::mra_config().epsilon(1e-2));
             disk();
         }
-        if (rebalance)
+        if (c.rebalance)
         {
             auto balancer = lb::make_load_balancer<lb::SFC<lb::Hilbert>>();
             balancer.load_balance(lb::weight::uniform(), u);
@@ -139,9 +155,9 @@ namespace
         return found.str();
     }
 
-    void expect_no_nan_detail(std::size_t min_level, std::size_t max_level, bool rebalance)
+    void expect_no_nan_detail(const Case& c)
     {
-        auto mesh               = make_adapted_mesh(min_level, max_level, rebalance);
+        auto mesh               = make_adapted_mesh(c);
         const std::string where = first_nan_detail(mesh);
         EXPECT_TRUE_ALL_RANKS(where.empty());
         if (!where.empty())
@@ -153,16 +169,63 @@ namespace
 
     TEST_F(mr_outer_ghosts, details_read_filled_ghosts_stripes)
     {
-        expect_no_nan_detail(2, 6, false);
+        expect_no_nan_detail({.min_level = 2, .max_level = 6, .rebalance = false});
     }
 
     TEST_F(mr_outer_ghosts, details_read_filled_ghosts_from_level_0)
     {
-        expect_no_nan_detail(1, 5, false);
+        expect_no_nan_detail({.min_level = 1, .max_level = 5, .rebalance = false});
     }
 
     TEST_F(mr_outer_ghosts, details_read_filled_ghosts_hilbert)
     {
-        expect_no_nan_detail(2, 6, true);
+        expect_no_nan_detail({.min_level = 2, .max_level = 6, .rebalance = true});
+    }
+
+    // Periodic across the stripes of the initial partition only: the first and the last stripes meet
+    // through the wrap, and the ghosts beyond the left and right faces are out-of-domain ghosts. The disk
+    // sits in a corner, near the top or the bottom face, so that one of these stripes is fine there and
+    // the coarse out-of-domain ghosts it computes are read through the wrap by the other.
+    TEST_F(mr_outer_ghosts, details_read_filled_ghosts_through_the_wrap)
+    {
+        for (const double x : {0.05, 0.95})
+        {
+            expect_no_nan_detail({
+                .min_level = 1,
+                .max_level = 6,
+                .rebalance = false,
+                .periodic  = {false, true},
+                .centre    = {x,     0.95}
+            });
+            expect_no_nan_detail({
+                .min_level = 1,
+                .max_level = 6,
+                .rebalance = false,
+                .periodic  = {false, true},
+                .centre    = {x,     0.05}
+            });
+        }
+    }
+
+    // The same, periodic along x, on subdomains rebalanced along the Hilbert curve.
+    TEST_F(mr_outer_ghosts, details_read_filled_ghosts_through_the_wrap_hilbert)
+    {
+        for (const double y : {0.05, 0.95})
+        {
+            expect_no_nan_detail({
+                .min_level = 1,
+                .max_level = 6,
+                .rebalance = true,
+                .periodic  = {true, false},
+                .centre    = {0.95, y    }
+            });
+            expect_no_nan_detail({
+                .min_level = 1,
+                .max_level = 6,
+                .rebalance = true,
+                .periodic  = {true, false},
+                .centre    = {0.05, y    }
+            });
+        }
     }
 }

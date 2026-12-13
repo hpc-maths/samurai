@@ -81,6 +81,38 @@ namespace samurai
             return summary;
         }
 
+        // A periodic mesh adapted to a bump centred on the corner of the domain, so that its finest cells
+        // meet through the wrap in every direction
+        template <std::size_t d>
+        MRMesh<mesh_config<d>> periodic_adapted_mesh(std::size_t min_level, std::size_t max_level)
+        {
+            auto config = mesh_config<d>().min_level(min_level).max_level(max_level).periodic(true).disable_args_parse();
+            xt::xtensor_fixed<double, xt::xshape<d>> lo;
+            xt::xtensor_fixed<double, xt::xshape<d>> hi;
+            lo.fill(0.);
+            hi.fill(1.);
+            auto mesh  = mra::make_mesh(Box<double, d>(lo, hi), config);
+            auto u     = make_scalar_field<double>("u", mesh);
+            auto adapt = make_MRAdapt(u);
+            for (int k = 0; k < 3; ++k)
+            {
+                u.resize();
+                for_each_cell(mesh,
+                              [&](const auto& cell)
+                              {
+                                  double r2 = 0.;
+                                  for (std::size_t c = 0; c < d; ++c)
+                                  {
+                                      const double x = std::min(cell.center(c), 1. - cell.center(c)); // distance to the corner, wrapped
+                                      r2 += x * x;
+                                  }
+                                  u[cell] = r2 < 0.04 ? 1. : 0.;
+                              });
+                adapt(mra_config().epsilon(1e-2));
+            }
+            return mesh;
+        }
+
         mesh_t refined_mesh()
         {
             return samurai_test::make_locally_refined_mesh<mesh_t>(Box<double, dim>({0., 0.}, {1., 1.}),
@@ -222,15 +254,24 @@ namespace samurai
                     their_own[level].hi[k] = theirs[6 * level + 3 + k];
                 }
             }
-            // the neighbour reaches the same decisions from its own boxes and the copy it holds of mine
-            for (const long long margin : {1LL, 3LL, 10LL, 100LL})
+            // the neighbour reaches the same decisions from its own boxes and the copy it holds of mine,
+            // in a domain periodic or not
+            LevelPeriods periodic(ca_t::max_size + 1);
+            for (std::size_t level = 0; level < periodic.size(); ++level)
             {
-                const auto mine  = NeighbourhoodScope<dim>::restricted(mesh.subdomain_boxes(), margin);
-                const auto other = NeighbourhoodScope<dim>::restricted(their_own, margin);
-                for (std::size_t level = 0; level < neighbour.boxes.size(); ++level)
+                periodic[level] = {1LL << level, 1LL << level, 0};
+            }
+            for (const auto& periods : {LevelPeriods{}, periodic})
+            {
+                for (const long long margin : {1LL, 3LL, 10LL, 100LL})
                 {
-                    EXPECT_EQ(mine.exchanges_with(neighbour.boxes, level), other.exchanges_with(mesh.subdomain_boxes(), level));
-                    EXPECT_EQ(mine.shares_cells_with(neighbour.boxes, level), other.shares_cells_with(mesh.subdomain_boxes(), level));
+                    const auto mine  = NeighbourhoodScope<dim>::restricted(mesh.subdomain_boxes(), margin, periods);
+                    const auto other = mine.of_neighbour(their_own);
+                    for (std::size_t level = 0; level < neighbour.boxes.size(); ++level)
+                    {
+                        EXPECT_EQ(mine.exchanges_with(neighbour.boxes, level), other.exchanges_with(mesh.subdomain_boxes(), level));
+                        EXPECT_EQ(mine.shares_cells_with(neighbour.boxes, level), other.shares_cells_with(mesh.subdomain_boxes(), level));
+                    }
                 }
             }
         }
@@ -242,17 +283,90 @@ namespace samurai
         EXPECT_FALSE(NeighbourhoodScope<dim>::full().is_restricted());
     }
 
-    // The scope is restricted without periodicity, full with it, and the neighbour copies are cut to it
-    TEST_F(neighbourhood_exchanges, the_scope_follows_the_periodicity)
+    // The scope is restricted with periodicity as without, and the neighbour copies are cut to it
+    TEST_F(neighbourhood_exchanges, the_scope_is_restricted_with_periodicity_too)
     {
         auto mesh = make_mesh(3, 5);
         EXPECT_TRUE(mesh.neighbourhood_scope().is_restricted());
         EXPECT_EQ(mesh.neighbourhood_scope().margin(), mesh.neighbourhood_margin());
+        EXPECT_TRUE(mesh.level_periods().empty());
 
         auto config   = mesh_config<dim>().min_level(3).max_level(5).periodic(true).disable_args_parse();
         auto periodic = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
-        EXPECT_FALSE(periodic.neighbourhood_scope().is_restricted());
-        EXPECT_EQ(periodic.neighbour_meshes_extent(), NeighbourMeshExtent::full);
+        EXPECT_TRUE(periodic.neighbourhood_scope().is_restricted());
+        EXPECT_TRUE_ALL_RANKS(periodic.mpi_neighbourhood().empty() || periodic.neighbour_meshes_extent() == NeighbourMeshExtent::halo);
+        // the period of the unit square is its extent in cells of each level
+        ASSERT_EQ(periodic.level_periods().size(), ca_t::max_size + 1);
+        for (std::size_t level = 0; level <= 5; ++level)
+        {
+            EXPECT_EQ(periodic.level_periods()[level][0], 1LL << level);
+            EXPECT_EQ(periodic.level_periods()[level][1], 1LL << level);
+        }
+
+        // periodic in x only
+        auto config_x   = mesh_config<dim>().min_level(3).max_level(5).periodic({true, false}).disable_args_parse();
+        auto periodic_x = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config_x);
+        EXPECT_EQ(periodic_x.level_periods()[5][0], 32);
+        EXPECT_EQ(periodic_x.level_periods()[5][1], 0);
+    }
+
+    // The first and the last subdomains of rows that cover a periodic domain meet through the wrap, and
+    // exchange there; with two ranks, they also meet directly. The ghosts of a uniform mesh then hold
+    // the values of the cells they wrap to, directly, through the wrap and through the corners.
+    TEST_F(neighbourhood_exchanges, subdomains_exchange_through_the_wrap)
+    {
+        mpi::communicator world;
+        constexpr std::size_t level = 5;
+        constexpr int n             = 1 << level;
+        auto config                 = mesh_config<dim>().min_level(level).max_level(level).periodic(true).disable_args_parse();
+        auto mesh                   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        ASSERT_TRUE(mesh.neighbourhood_scope().is_restricted());
+
+        // the subdomains are rows of the domain: the first one and the last one are far apart directly
+        // when there are more than two, and meet through the wrap
+        const int first = 0;
+        const int last  = world.size() - 1;
+        if (world.rank() == first || world.rank() == last)
+        {
+            const int other = world.rank() == first ? last : first;
+            bool found      = false;
+            for (const auto& exchange : mesh.exchange_plan().at(level))
+            {
+                if (exchange.rank != other)
+                {
+                    continue;
+                }
+                found = true;
+                EXPECT_GT(exchange.received_periodic_ghosts[1].cells, 0U);
+                EXPECT_EQ(exchange.received_periodic_ghosts[1].cells, exchange.sent_periodic_images[1].cells);
+                // two ranks: the direct interface too
+                EXPECT_EQ(exchange.received_interface.cells > 0, world.size() == 2);
+            }
+            EXPECT_TRUE(found) << "rank " << world.rank() << " does not exchange with rank " << other << " through the wrap";
+        }
+
+        auto u = make_scalar_field<double>("u", mesh);
+        u.fill(std::nan(""));
+        const auto value_at = [](int i, int j)
+        {
+            const int wrapped_i = ((i % n) + n) % n;
+            const int wrapped_j = ((j % n) + n) % n;
+            return static_cast<double>(wrapped_i + n * wrapped_j);
+        };
+        for_each_cell(mesh[mesh_id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          u[cell] = value_at(cell.indices[0], cell.indices[1]);
+                      });
+        update_ghost_mr(u);
+
+        bool every_ghost_wraps = true;
+        for_each_cell(mesh[mesh_id_t::reference][level],
+                      [&](const auto& cell)
+                      {
+                          every_ghost_wraps = every_ghost_wraps && u[cell] == value_at(cell.indices[0], cell.indices[1]);
+                      });
+        EXPECT_TRUE_ALL_RANKS(every_ghost_wraps);
     }
 
     // The boxes, the plan and what the rank holds of its neighbours follow the mesh through a swap
@@ -344,7 +458,7 @@ namespace samurai
             for (const auto& neighbour : mesh.mpi_neighbourhood())
             {
                 // what the neighbour sent, decided from its own scope
-                const auto theirs_scope = NeighbourhoodScope<dim>::restricted(neighbour.boxes, mesh.neighbourhood_margin());
+                const auto theirs_scope = mesh.neighbourhood_scope().of_neighbour(neighbour.boxes);
                 for (std::size_t k = 0; k < ids.size(); ++k)
                 {
                     const auto& theirs = everyone[k][static_cast<std::size_t>(neighbour.rank)];
@@ -542,19 +656,69 @@ namespace samurai
                      std::invalid_argument);
     }
 
-    // The plan reads the cells of the neighbours within the margin only: the full meshes give the same
-    // plan, and receiving them does not change the plan of the mesh.
+    namespace
+    {
+        // The plan reads the cells of the neighbours within the margin only: the full meshes give the
+        // same plan, and receiving them does not change the plan of the mesh. Returns whether the plan
+        // exchanges periodic ghosts somewhere.
+        template <class Mesh>
+        bool expect_the_plan_independent_of_the_extent_of_the_neighbour_meshes(Mesh& mesh)
+        {
+            mpi::communicator world;
+            const auto from_halos = mesh.exchange_plan();
+            EXPECT_TRUE_ALL_RANKS(make_exchange_plan(mesh, mesh.neighbourhood_scope()) == from_halos);
+
+            mesh.ensure_full_neighbour_meshes();
+            EXPECT_TRUE(mesh.exchange_plan() == from_halos);
+            EXPECT_TRUE_ALL_RANKS(make_exchange_plan(mesh, mesh.neighbourhood_scope()) == from_halos);
+            // and the full scope on the full meshes too
+            EXPECT_TRUE_ALL_RANKS(make_exchange_plan(mesh, NeighbourhoodScope<Mesh::dim>::full()) == from_halos);
+
+            bool periodic_cells = false;
+            for (std::size_t level = 0; level <= mesh.max_level(); ++level)
+            {
+                for (const auto& exchange : from_halos.at(level))
+                {
+                    periodic_cells = periodic_cells || exchange.has_periodic_cells();
+                }
+            }
+            return mpi::all_reduce(world, periodic_cells, std::logical_or<bool>());
+        }
+    }
+
     TEST_F(neighbourhood_exchanges, the_plan_does_not_depend_on_the_extent_of_the_neighbour_meshes)
     {
-        auto mesh             = refined_mesh();
-        const auto from_halos = mesh.exchange_plan();
-        EXPECT_TRUE(make_exchange_plan(mesh, mesh.neighbourhood_scope()) == from_halos);
+        auto mesh = refined_mesh();
+        EXPECT_FALSE(expect_the_plan_independent_of_the_extent_of_the_neighbour_meshes(mesh));
+    }
 
-        mesh.ensure_full_neighbour_meshes();
-        EXPECT_TRUE(mesh.exchange_plan() == from_halos);
-        EXPECT_TRUE_ALL_RANKS(make_exchange_plan(mesh, mesh.neighbourhood_scope()) == from_halos);
-        // and the full scope on the full meshes too
-        EXPECT_TRUE_ALL_RANKS(make_exchange_plan(mesh, NeighbourhoodScope<dim>::full()) == from_halos);
+    // The same for periodic meshes: the cells near the periodic images of a subdomain are those that the
+    // periodic ghosts read
+    TEST_F(neighbourhood_exchanges, the_periodic_plan_does_not_depend_on_the_extent_of_the_neighbour_meshes)
+    {
+        auto mesh = periodic_adapted_mesh<2>(2, 7);
+        ASSERT_TRUE(mesh.neighbourhood_scope().is_restricted());
+        const auto held = [&]()
+        {
+            std::size_t cells = 0;
+            for (const auto& neighbour : mesh.mpi_neighbourhood())
+            {
+                cells += neighbour.mesh[mesh_id_t::reference].nb_cells();
+            }
+            return cells;
+        };
+        const std::size_t halos = held();
+        // the test is not empty: some periodic ghost is exchanged, and some halo was cut
+        EXPECT_TRUE(expect_the_plan_independent_of_the_extent_of_the_neighbour_meshes(mesh));
+        mpi::communicator world;
+        EXPECT_TRUE(mpi::all_reduce(world, held() > halos, std::logical_or<bool>()));
+    }
+
+    TEST_F(neighbourhood_exchanges, the_periodic_plan_in_3d_does_not_depend_on_the_extent_of_the_neighbour_meshes)
+    {
+        auto mesh = periodic_adapted_mesh<3>(2, 5);
+        ASSERT_TRUE(mesh.neighbourhood_scope().is_restricted());
+        EXPECT_TRUE(expect_the_plan_independent_of_the_extent_of_the_neighbour_meshes(mesh));
     }
 
     // What a rank holds in its cache never decides who exchanges with whom: a rank that drops its tables
