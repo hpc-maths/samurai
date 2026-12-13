@@ -85,15 +85,15 @@ namespace samurai
                 }
                 for (const long long shift : {-period, 0LL, period})
                 {
-                    const std::array<long long, 2> range{lo - margin + shift, hi + margin + shift};
+                    const std::array<long long, 2> image{lo - margin + shift, hi + margin + shift};
                     // the ranges are translates of one another, in increasing order
-                    if (m_size > 0 && range[0] <= m_ranges[m_size - 1][1])
+                    if (m_size > 0 && image[0] <= m_ranges[m_size - 1][1])
                     {
-                        m_ranges[m_size - 1][1] = range[1];
+                        m_ranges[m_size - 1][1] = image[1];
                     }
                     else
                     {
-                        m_ranges[m_size++] = range;
+                        m_ranges[m_size++] = image;
                     }
                 }
             }
