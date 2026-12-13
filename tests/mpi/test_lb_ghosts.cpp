@@ -301,8 +301,8 @@ namespace
 
     // Non-regression for the second decomposition bug (failed at np3 before
     // the fix: 1240 vs 1252 cells). Root cause: the out-of-domain ghosts were
-    // decomposition dependent — (a) outer_subdomain_corner designated the
-    // owner of ALL outer layers with a single translation of ghost_width, so
+    // decomposition dependent — (a) the exchange of the out-of-domain ghosts designated
+    // the owner of ALL outer layers with a single translation of ghost_width, so
     // the owner of layer 1 was the rank owning the cell at distance
     // ghost_width instead of the adjacent one, and its unfilled value
     // overwrote the correct one; (b) update_ghost_mr filled the outer ghosts

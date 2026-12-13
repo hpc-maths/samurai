@@ -37,11 +37,13 @@ local_schemes
 
 ## Parallel computing
 
+- {doc}`mpi_subdomains`: how the mesh is split into subdomains, what each process holds of its neighbours, and which messages one time step sends.
 - {doc}`load_balancing`: how the cells and their fields are redistributed between MPI processes after the mesh adapts.
 
 ```{toctree}
 :caption: Parallel computing
 :hidden:
 
+mpi_subdomains
 load_balancing
 ```

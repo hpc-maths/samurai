@@ -19,7 +19,8 @@ namespace samurai
      * boundary conditions fill it from: the owned ghosts are the boundary cells of the subdomain
      * pushed out by an offset, minus the whole domain, as the boundary conditions find them (see
      * domain_boundary_outer_layer). Removing the whole domain keeps the cells across a slit or a gap
-     * thinner than the ghost width out of the ghosts.
+     * thinner than the ghost width out of the ghosts. This owner is the computing rank of the ghost
+     * (see ExchangedCells).
      *
      * The owner is found layer by layer: the ghost at distance `layer` from the boundary in a
      * direction faces the boundary cell layer * direction away. A single translation of ghost_width
@@ -33,8 +34,9 @@ namespace samurai
      * called on each. Periodic directions have no ghost outside the domain.
      *
      * Every rule that depends on who owns a ghost outside the domain reads this function: the ghosts a
-     * rank sends and receives (outer_subdomain_corner), and the ghosts a rank adds to its reference
-     * because a neighbour reads them (Mesh_base::complete_reference_from_neighbours).
+     * rank sends and receives (out_of_domain_ghosts_sent_to, out_of_domain_ghosts_received_from), and
+     * the ghosts a rank adds to its reference because a neighbour reads them
+     * (Mesh_base::complete_reference_from_neighbours).
      *
      * @param mesh the mesh, for its domain, corners, periodicity and ghost width
      * @param level the level of the ghosts

@@ -41,4 +41,29 @@ namespace samurai::load_balancing
      * cannot be confused if a future strategy interleaves them.
      */
     inline constexpr int tag_diffusion = 4201;
+
+    namespace detail
+    {
+        /**
+         * Whether a strategy partitions with only the cells of the meshes of the
+         * MPI neighbours that lie near each rank (their halo, see
+         * `Mesh_base::neighbour_meshes_extent()`). A strategy says so by
+         * declaring `static constexpr bool supports_neighbour_halos = true;`.
+         * Without it, `LoadBalancer` makes each rank hold the full meshes of its
+         * neighbours before it partitions, as every rank did before the halos:
+         * a strategy that reads them keeps working unchanged.
+         */
+        template <class Strategy>
+        constexpr bool supports_neighbour_halos()
+        {
+            if constexpr (requires { Strategy::supports_neighbour_halos; })
+            {
+                return Strategy::supports_neighbour_halos;
+            }
+            else
+            {
+                return false;
+            }
+        }
+    }
 }

@@ -39,6 +39,9 @@ namespace samurai::load_balancing
             return flags;
         }
 
+        /// Every cell stays: the meshes of the neighbours are not read.
+        static constexpr bool supports_neighbour_halos = true;
+
         /// Returns `"void"`.
         std::string name() const
         {

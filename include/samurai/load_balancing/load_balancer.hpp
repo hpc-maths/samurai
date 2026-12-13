@@ -38,6 +38,13 @@ namespace samurai::load_balancing
      * collected statistics. A strategy never communicates field data and never
      * modifies the mesh.
      *
+     * A rank holds, of the meshes of its MPI neighbours, only the cells near
+     * its subdomain (see `Mesh_base::neighbour_meshes_extent()`). A strategy
+     * that partitions with them declares `static constexpr bool
+     * supports_neighbour_halos = true;`, as `SFC` and `Void` do. For any other
+     * strategy the driver receives the full meshes of the neighbours before
+     * `partition()`, and cuts them back to their halo when no cell moved.
+     *
      * A strategy that can fail to shed the load it computed may also provide
      * `double last_unmet_flux() const`: `LoadBalancer::load_balance_with_stats()`
      * copies it into `LoadBalanceStats::unmet_flux`.
@@ -108,7 +115,9 @@ namespace samurai::load_balancing
      *    `for_each_interval` order; receive one message from each announced
      *    source.
      * 4. Build the new mesh from the kept and received cells. Its constructor
-     *    finds the MPI neighbourhood again.
+     *    finds the MPI neighbourhood again, with the boxes of the new
+     *    subdomains, the cells of the neighbours near each rank and the plan
+     *    of the ghost exchanges.
      * 5. For each field, copy the values of the kept cells (the intersection of
      *    the old and new cells, level by level), insert the received values in
      *    the order of the sender, then swap the data arrays into the caller's
@@ -286,6 +295,13 @@ namespace samurai::load_balancing
                 return;
             }
 
+            // The full meshes of the neighbours, for the strategy only: a mesh that held their halo gets it
+            // back when no cell moves, and a migration builds a new mesh, with halos.
+            const bool held_full = field.mesh().neighbour_meshes_extent() == NeighbourMeshExtent::full;
+            if constexpr (!detail::supports_neighbour_halos<Strategy>())
+            {
+                field.mesh().ensure_full_neighbour_meshes();
+            }
             times::timers.start("partition");
             auto flags = m_strategy.partition(field.mesh(), weight);
             times::timers.stop("partition");
@@ -293,6 +309,10 @@ namespace samurai::load_balancing
             times::timers.start("migration");
             const auto counts = migrate(flags, field, other_fields...);
             times::timers.stop("migration");
+            if (!held_full)
+            {
+                field.mesh().release_full_neighbour_meshes();
+            }
 
             if (stats != nullptr)
             {

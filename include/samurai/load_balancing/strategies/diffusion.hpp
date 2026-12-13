@@ -261,14 +261,10 @@ namespace samurai::load_balancing
             auto& neighbourhood = mesh.mpi_neighbourhood();
             const std::size_t n = neighbourhood.size();
 
-            // The layer construction needs the neighbours' actual cells, which
-            // the mesh keeps only as a bounding box after construction. This is
-            // a neighbour-only point-to-point exchange -- nothing to do, and
-            // safe to skip, when this rank has no neighbour.
-            if (n > 0)
-            {
-                mesh.update_mesh_neighbour();
-            }
+            // The layer construction reads every cell of the neighbours' meshes.
+            // Collective over the neighbourhoods, free when LoadBalancer already
+            // received them.
+            mesh.ensure_full_neighbour_meshes();
 
             // -- phase 1: fluxes (neighbour-only diffusion) -------------------------
             // EVERY rank must reach the flux solver, even one with no MPI

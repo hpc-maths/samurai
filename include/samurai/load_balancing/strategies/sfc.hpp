@@ -324,6 +324,9 @@ namespace samurai::load_balancing
             return m_by_interval;
         }
 
+        /// The curve orders the cells of this rank only.
+        static constexpr bool supports_neighbour_halos = true;
+
         /// Returns `sfc-<curve>-cell`, or `sfc-<curve>-interval` with interval
         /// atoms, where `<curve>` is `morton` or `hilbert`.
         std::string name() const

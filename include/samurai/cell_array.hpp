@@ -736,3 +736,6 @@ namespace samurai
     }
 
 } // namespace samurai
+
+// How boost serialises the cell containers: after their definitions, before their first serialisation.
+#include "mpi/serialization_traits.hpp"
