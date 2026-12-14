@@ -195,6 +195,12 @@ namespace samurai
         const lca_type& domain() const;
         const lca_type& domain(std::size_t level) const;
         const ca_type& domain_pyramid() const;
+        // The bounding indices of domain(), without scanning it (see Domain::min_indices).
+        const std::array<value_t, dim>& domain_min_indices() const;
+        const std::array<value_t, dim>& domain_max_indices() const;
+        // The translation, in cells of `level`, that brings a cell across the domain along the
+        // direction d, from its lower face to its upper face: the period of d at this level.
+        xt::xtensor_fixed<value_t, xt::xshape<dim>> periodic_shift(std::size_t level, std::size_t d) const;
         const lca_type& subdomain() const;
         const lca_type& subdomain(std::size_t level) const;
 
@@ -1033,6 +1039,30 @@ namespace samurai
     }
 
     template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::domain_min_indices() const -> const std::array<value_t, dim>&
+    {
+        return m_domain->min_indices();
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::domain_max_indices() const -> const std::array<value_t, dim>&
+    {
+        return m_domain->max_indices();
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto
+    Mesh_base<D, Config>::periodic_shift(std::size_t level, std::size_t d) const -> xt::xtensor_fixed<value_t, xt::xshape<dim>>
+    {
+        const auto& min_indices = domain_min_indices();
+        const auto& max_indices = domain_max_indices();
+        xt::xtensor_fixed<value_t, xt::xshape<dim>> shift;
+        shift.fill(0);
+        shift[d] = (max_indices[d] - min_indices[d]) >> (max_level() - level);
+        return shift;
+    }
+
+    template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::subdomain() const -> const lca_type&
     {
         return m_subdomain[max_level()];
@@ -1078,17 +1108,14 @@ namespace samurai
         {
             return periods;
         }
-        const auto& finest      = domain();
-        const auto& min_indices = finest.min_indices();
-        const auto& max_indices = finest.max_indices();
         periods.resize(ca_type::max_size + 1, {0, 0, 0});
-        for (std::size_t level = 0; level <= std::min<std::size_t>(finest.level(), ca_type::max_size); ++level)
+        for (std::size_t level = 0; level <= std::min<std::size_t>(max_level(), ca_type::max_size); ++level)
         {
             for (std::size_t d = 0; d < dim; ++d)
             {
                 if (is_periodic(d))
                 {
-                    periods[level][d] = static_cast<long long>((max_indices[d] - min_indices[d]) >> (finest.level() - level));
+                    periods[level][d] = static_cast<long long>(periodic_shift(level, d)[d]);
                 }
             }
         }
@@ -1968,12 +1995,11 @@ namespace samurai
 
         mpi::wait_all(requests.begin(), requests.end());
 
-        auto directions     = detail::get_periodic_directions(m_config.periodic());
-        auto minmax_indices = domain().minmax_indices();
+        auto directions = detail::get_periodic_directions(m_config.periodic());
         xt::xtensor_fixed<value_t, xt::xshape<dim>> domain_size;
         for (std::size_t d = 0; d < dim; ++d)
         {
-            domain_size[d] = minmax_indices[d].second - minmax_indices[d].first;
+            domain_size[d] = domain_max_indices()[d] - domain_min_indices()[d];
         }
 
         // Verify candidates with precise interval algebra

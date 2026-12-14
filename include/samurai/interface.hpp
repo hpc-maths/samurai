@@ -116,8 +116,8 @@ namespace samurai
             // Periodic shifts that bring the fine cells, resp. the coarse cells, next to the other ones
             [[maybe_unused]] auto periodic_shifts = [&]()
             {
-                auto fine_shift   = get_periodic_shift(mesh.domain(), level + 1, d);
-                auto coarse_shift = get_periodic_shift(mesh.domain(), level, d);
+                auto fine_shift   = mesh.periodic_shift(level + 1, d);
+                auto coarse_shift = mesh.periodic_shift(level, d);
                 if constexpr (fine_after_coarse)
                 {
                     coarse_shift = -coarse_shift;
@@ -196,7 +196,7 @@ namespace samurai
         {
             if (mesh.periodicity()[d])
             {
-                auto shift = get_periodic_shift(mesh.domain(), level, d);
+                auto shift = mesh.periodic_shift(level, d);
                 apply_on_interface(mesh[mesh_id_t::cells][level], translate(translate(mesh[mesh_id_t::cells][level], shift), -direction));
                 apply_on_interface(translate(mesh[mesh_id_t::cells][level], -shift), translate(mesh[mesh_id_t::cells][level], -direction));
             }
@@ -210,7 +210,7 @@ namespace samurai
             {
                 if (mesh.periodicity()[d])
                 {
-                    auto shift = get_periodic_shift(mesh.domain(), level, d);
+                    auto shift = mesh.periodic_shift(level, d);
                     apply_on_interface(mesh[mesh_id_t::cells][level],
                                        translate(translate(neigh.mesh[mesh_id_t::cells][level], shift), -direction));
                     apply_on_interface(translate(neigh.mesh[mesh_id_t::cells][level], -shift),

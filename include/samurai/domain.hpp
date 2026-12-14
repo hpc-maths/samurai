@@ -38,6 +38,8 @@ namespace samurai
         using ca_type                    = CellArray;
         using lca_type                   = typename ca_type::lca_type;
         using coords_t                   = typename lca_type::coords_t;
+        using value_t                    = typename lca_type::value_t;
+        using indices_t                  = std::array<value_t, ca_type::dim>;
         static constexpr std::size_t dim = ca_type::dim;
 
         Domain() = default;
@@ -52,6 +54,20 @@ namespace samurai
 
         // The domain at every level.
         const ca_type& cells() const;
+
+        /**
+         * The smallest start (min_indices) and the largest end (max_indices)
+         * of the intervals of the domain at the finest level of the mesh,
+         * along each direction: cells()[max_level].min_indices() and
+         * max_indices(), computed once. Both are 0 for an empty domain.
+         *
+         * Computing them scans every interval of the domain, which is global:
+         * its size grows with the number of ranks, while the periodic
+         * exchanges and the interface traversals read them for every level,
+         * direction and neighbour, at every mesh.
+         */
+        const indices_t& min_indices() const;
+        const indices_t& max_indices() const;
 
         /**
          * The cells of the domain at the finest level whose neighbours along
@@ -100,6 +116,8 @@ namespace samurai
         static std::size_t face_index(const DirectionVector<dim>& direction);
 
         ca_type m_cells;
+        indices_t m_min_indices{};
+        indices_t m_max_indices{};
         // Indexed by corner_index: the slots of the other directions stay empty.
         std::array<lca_type, n_direction_codes> m_corners;
         std::array<ca_type, 2 * dim> m_faces;
@@ -109,6 +127,12 @@ namespace samurai
     Domain<CellArray>::Domain(ca_type cells, std::size_t max_level)
         : m_cells(std::move(cells))
     {
+        const auto& finest = m_cells[max_level];
+        if (!finest.empty())
+        {
+            m_min_indices = finest.min_indices();
+            m_max_indices = finest.max_indices();
+        }
         construct_corners(max_level);
         construct_faces();
     }
@@ -117,6 +141,18 @@ namespace samurai
     SAMURAI_INLINE auto Domain<CellArray>::cells() const -> const ca_type&
     {
         return m_cells;
+    }
+
+    template <class CellArray>
+    SAMURAI_INLINE auto Domain<CellArray>::min_indices() const -> const indices_t&
+    {
+        return m_min_indices;
+    }
+
+    template <class CellArray>
+    SAMURAI_INLINE auto Domain<CellArray>::max_indices() const -> const indices_t&
+    {
+        return m_max_indices;
     }
 
     // The number of non-zero components of `direction`, or 0 when one of its

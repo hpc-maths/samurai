@@ -196,6 +196,52 @@ namespace samurai
             });
     }
 
+    TEST(domain, bounding_indices_are_those_of_the_finest_level)
+    {
+        static constexpr std::size_t dim = 2;
+        const Box<double, dim> box({-1., 0.5}, {2., 2.});
+        const auto mesh = mra::make_mesh(box, mesh_config<dim>().min_level(2).max_level(5).scaling_factor(0.25));
+
+        EXPECT_EQ(mesh.domain_min_indices(), mesh.domain().min_indices());
+        EXPECT_EQ(mesh.domain_max_indices(), mesh.domain().max_indices());
+        // 3 x 1.5 with cells of 0.25 at level 0, indexed from the origin of the box.
+        const std::array<int, dim> min_indices{0, 0};
+        const std::array<int, dim> max_indices{12 << 5, 6 << 5};
+        EXPECT_EQ(mesh.domain_min_indices(), min_indices);
+        EXPECT_EQ(mesh.domain_max_indices(), max_indices);
+
+        // A mesh built from another one shares its domain, bounds included.
+        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+        const decltype(mesh) new_mesh(mesh[mesh_id_t::cells], mesh);
+        EXPECT_EQ(&new_mesh.domain_min_indices(), &mesh.domain_min_indices());
+    }
+
+    TEST(domain, periodic_shift_is_the_extent_of_the_domain_at_each_level)
+    {
+        static constexpr std::size_t dim = 2;
+        // 3 x 1.5 with cells of 0.25 at level 0: 12 x 6 cells.
+        const Box<double, dim> box({-1., 0.5}, {2., 2.});
+        const auto mesh = mra::make_mesh(box, mesh_config<dim>().min_level(0).max_level(5).scaling_factor(0.25).periodic(true));
+
+        const auto periods = mesh.level_periods();
+        for (std::size_t level = 0; level <= mesh.max_level(); ++level)
+        {
+            const auto delta_l = mesh.max_level() - level;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                const auto extent = (mesh.domain().max_indices()[d] - mesh.domain().min_indices()[d]) >> delta_l;
+                const auto shift  = mesh.periodic_shift(level, d);
+                for (std::size_t k = 0; k < dim; ++k)
+                {
+                    EXPECT_EQ(shift[k], k == d ? extent : 0) << "level " << level << ", direction " << d;
+                }
+                EXPECT_EQ(periods[level][d], extent) << "level " << level << ", direction " << d;
+            }
+        }
+        EXPECT_EQ(mesh.periodic_shift(0, 0)[0], 12);
+        EXPECT_EQ(mesh.periodic_shift(0, 1)[1], 6);
+    }
+
     TEST(domain, every_face_and_corner_2d)
     {
         expect_every_face_and_corner<2>();

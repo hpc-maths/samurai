@@ -33,10 +33,9 @@ namespace samurai::detail
             using box_t               = Box<value_t, Mesh::dim>;
             constexpr std::size_t dim = Mesh::dim;
 
-            const auto& domain        = mesh.domain();
-            const auto& min_indices   = domain.min_indices();
-            const auto& max_indices   = domain.max_indices();
-            const std::size_t delta_l = domain.level() - level;
+            const auto& min_indices   = mesh.domain_min_indices();
+            const auto& max_indices   = mesh.domain_max_indices();
+            const std::size_t delta_l = mesh.max_level() - level;
             const auto ghost_width    = mesh.ghost_width();
 
             xt::xtensor_fixed<value_t, xt::xshape<dim>> min_corner;
@@ -45,9 +44,8 @@ namespace samurai::detail
             {
                 min_corner[k] = (min_indices[k] >> delta_l) - ghost_width;
                 max_corner[k] = (max_indices[k] >> delta_l) + ghost_width;
-                shift[k]      = 0;
             }
-            shift[d] = (max_indices[d] - min_indices[d]) >> delta_l;
+            shift = mesh.periodic_shift(level, d);
 
             auto band = [&](value_t start)
             {
