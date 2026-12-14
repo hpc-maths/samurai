@@ -40,9 +40,57 @@ The example below builds a 2D mesh with levels 3 to 7, sets the field `u` to a G
 
 Give the field its values before the first adaptation.
 `samurai::mra::make_mesh` puts every cell at the maximum level, and the adaptation needs the solution there to decide which cells it can coarsen.
+If the mesh uniform at the maximum level is too large, adapt to the initial condition from a coarse mesh instead, as the next section explains.
 
 Attach the boundary conditions of the field with `samurai::make_bc` before adapting too, as the [boundary conditions how-to guide](bc.md) explains.
 Near a non-periodic boundary, the adaptation reads the ghosts outside the domain, and the boundary conditions fill them.
+
+## Adapt to the initial condition from a coarse mesh
+
+The mesh uniform at the maximum level is the largest mesh of the simulation: with a high maximum level, it may not fit in memory.
+To skip it, build the mesh at a coarse level and give the adaptation the initial condition as a function of the cell:
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
+  :language: c++
+  :start-after: // Create a mesh uniform at the min level
+  :end-before: std::cout << "After
+  :dedent:
+```
+
+1. Set `start_level` on the mesh configuration: `samurai::mra::make_mesh` puts every cell at that level instead of the maximum level.
+   The start level must resolve the geometry of the domain, because the domain is built at that level.
+   It must also show the initial condition: the passes refine a cell only where its detail is large, and a feature that spans less than a few cells of the start level can give no detail, so the mesh is never refined there.
+   The start level must be at least 1, because a cell at level 0 has no detail: the call throws `std::invalid_argument` otherwise.
+2. Write the initial condition as a callable that takes a cell and sets the fields at that cell.
+3. Call `adapt_to_initial_condition` on the adaptation, with the configuration and the callable.
+
+The call alternates two steps until the mesh stops changing: it sets the fields on every cell of the mesh with your callable, then refines by one level the cells whose detail asks for it.
+Each pass evaluates the callable again, so the fine cells hold the initial condition and not values predicted from their parents.
+The threshold of each level is the one of the maximum level of the mesh from the first pass on.
+Last, it coarsens the mesh with the usual adaptation, as `MRadaptation(mra_config)` does: a cell that it merges holds the mean of its children.
+
+The mesh never holds many more cells than the adapted mesh.
+Run the example, which builds the mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
+
+```bash
+./mr_adapt_initial_condition
+```
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition_output.txt
+  :language: text
+```
+
+The largest mesh of the adaptation holds about 45,000 cells, where the uniform mesh at level 10 would hold $1024 \times 1024$, about a million.
+
+Keep these points in mind:
+
+- The callable is called on every cell at each pass, so it must set every field that you pass to `make_MRAdapt`.
+  Pass the other fields it sets after the callable, as for `MRadaptation(mra_config, v)`, so that they follow the mesh.
+- A detail is seen only once the parent of the cell is refined: the refinement relies on the detail of the parent to predict the detail of its children.
+  The mesh can therefore differ slightly from the one of the route from the maximum level, which sees every detail of the finest level.
+  Without `start_level`, the mesh starts at the maximum level, and the call gives the same mesh and the same values as setting the field and calling `MRadaptation(mra_config)`.
+- `max_iterations` bounds the coarsening only: the refinement passes stop when one of them refines no cell.
+- With `--refine-boundary`, the refinement passes bring the cells along the boundary of the domain to the maximum level.
 
 ## Create the adaptation
 
@@ -234,7 +282,7 @@ To see where each level sits, save the mesh with the `--save-debug-fields` optio
 ## If you run with MPI
 
 - The adaptation is collective: every rank must call it.
-- With `--load-balancing-at N`, the adaptation also redistributes the cells between the ranks every `N` calls, starting with the first one. See the {doc}`load balancing reference <../reference/load_balancing>`.
+- With `--load-balancing-at N`, the adaptation also redistributes the cells between the ranks every `N` calls, starting with the first one. A call of `adapt_to_initial_condition` counts as one call. See the {doc}`load balancing reference <../reference/load_balancing>`.
 
 ## Related
 
