@@ -66,6 +66,26 @@ namespace samurai
             return m_max_iterations;
         }
 
+        /// Margin of the refinement passes of Adapt::adapt_to_initial_condition, as a power of 2: they
+        /// refine a cell at level l whose detail exceeds 2^(regularity - dim - margin) eps_l. A larger
+        /// margin refines more cells before the coarsening, so that the coarsening finds every cell it
+        /// keeps. The default 4 is the smallest margin that gives the same mesh as a start at the max
+        /// level on the test cases; a negative margin is rejected.
+        auto& initial_refinement_margin(double margin)
+        {
+            if (margin < 0)
+            {
+                throw std::invalid_argument("mra_config: initial_refinement_margin must be non-negative");
+            }
+            m_initial_refinement_margin = margin;
+            return *this;
+        }
+
+        auto& initial_refinement_margin() const
+        {
+            return m_initial_refinement_margin;
+        }
+
         void parse_args()
         {
             if (args::epsilon != std::numeric_limits<double>::infinity())
@@ -89,5 +109,7 @@ namespace samurai
         bool m_rel_detail   = false;
 
         std::size_t m_max_iterations = std::numeric_limits<std::size_t>::max();
+
+        double m_initial_refinement_margin = 4.;
     };
 }
