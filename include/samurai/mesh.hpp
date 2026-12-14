@@ -1884,9 +1884,9 @@ namespace samurai
     template <class D, class Config>
     bool Mesh_base<D, Config>::covers_same_region(const self_type& ref_mesh) const
     {
-        const auto& cells     = m_cells[mesh_id_t::cells];
-        const auto& ref_cells = ref_mesh.m_cells[mesh_id_t::cells];
-        if (cells.max_level() > max_level() || ref_cells.max_level() > max_level())
+        const auto& here_cells  = m_cells[mesh_id_t::cells];
+        const auto& there_cells = ref_mesh.m_cells[mesh_id_t::cells];
+        if (here_cells.max_level() > max_level() || there_cells.max_level() > max_level())
         {
             return false;
         }
@@ -1894,12 +1894,12 @@ namespace samurai
         lcl_type only_there = {max_level(), origin_point(), scaling_factor()};
         for (std::size_t level = 0; level <= max_level(); ++level)
         {
-            difference(cells[level], ref_cells[level])(
+            difference(here_cells[level], there_cells[level])(
                 [&](const auto& i, const auto& index)
                 {
                     add_on_max_level(only_here, level, i, index);
                 });
-            difference(ref_cells[level], cells[level])(
+            difference(there_cells[level], here_cells[level])(
                 [&](const auto& i, const auto& index)
                 {
                     add_on_max_level(only_there, level, i, index);
