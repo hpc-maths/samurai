@@ -20,6 +20,7 @@
 #include "../load_balancing/load_balancer.hpp"
 #include "../load_balancing/strategies/sfc.hpp"
 #include "../load_balancing/weight.hpp"
+#include "../numeric/gauss_legendre.hpp"
 #include "../timers.hpp"
 #include "config.hpp"
 #include "criteria.hpp"
@@ -124,41 +125,52 @@ namespace samurai
         /**
          * @brief Adapts the mesh to an initial condition, raising the levels from a coarse mesh.
          *
-         * The usual route sets the fields on a mesh uniform at the max level, then adapts: its memory
-         * is that of the uniform mesh at the max level. This function starts from the current mesh,
-         * typically uniform at a coarse level (see mesh_config::start_level), and never holds more
-         * cells than the adapted mesh and the cells its passes refine:
+         * Starting from the current mesh, typically uniform at a coarse level (see
+         * mesh_config::start_level), the call builds the mesh and the field that the multiresolution
+         * analysis of the initial condition gives on a mesh uniform at the max level, without ever
+         * building that uniform mesh. The cells and the values do not depend on the start level: they
+         * are the same, bit for bit, from a coarse mesh and from a mesh uniform at the max level.
          *
-         * 1. refinement: each pass sets the fields with `initial_condition` on every cell of the mesh,
-         *    then refines by one level the cells whose detail asks for it, and coarsens none. The
-         *    passes stop when one refines nothing.
-         * 2. coarsening: the usual adaptation, operator(), from these values.
+         * The field holds the cell average of `initial_condition`, computed by the Gauss-Legendre
+         * quadrature `quadrature` at the level of each cell. The averages are computed again after
+         * every change of the mesh: no value is ever predicted from another level.
          *
-         * The thresholds are those of the max level of the mesh from the first pass on. Every pass
-         * evaluates `initial_condition` again, so a cell holds the value `initial_condition` gives
-         * and not a value predicted from coarser cells; a cell that the coarsening merges holds the
-         * mean of its children (field projection), as with the usual route.
+         * 1. Refinement: passes that refine by one level every cell whose detail exceeds
+         *    2^(regularity - dim - margin) eps_l, where margin is
+         *    mra_config::initial_refinement_margin, and coarsen none, until a pass refines nothing.
+         *    The usual refinement test, 2^(regularity + dim) eps_l, guesses the details of the children
+         *    from the detail of the cell; the lower threshold refines every cell whose children the
+         *    coarsening could keep.
+         * 2. Coarsening: from the max level down to min_level + 1, passes that coarsen the cells of
+         *    that level only, until a pass changes nothing. The tags, the graduation and the
+         *    thresholds are those of operator().
          *
-         * From a mesh uniform at the max level, the call gives the same cells and values as setting
-         * the fields and calling operator(). From a coarse mesh, a detail is seen only once its parent
-         * cell is refined: the refinement follows the prediction of the details of the next level
-         * that operator() uses to refine, and the mesh can differ slightly from the usual route.
-         *
-         * The passes refine a cell only where its detail is large: the initial mesh must show the
-         * initial condition, and it must hold no cell at level 0, which has no detail.
-         *
-         * `other_fields` follow the mesh as in operator(); `initial_condition` may set them too.
-         * The call is collective with MPI, and counts as one call of operator() for
-         * `--load-balancing-at`.
+         * The field passed to make_MRAdapt must be the only one that drives the adaptation.
+         * `other_fields` follow the mesh by prediction, as in operator(). The mesh must hold no cell
+         * at level 0, which has no detail. The call is collective with MPI, and counts as one call
+         * of operator() for `--load-balancing-at`.
          *
          * @param config the multiresolution configuration, overridden by the command-line options as
-         *        in operator(). Its max_iterations() bounds the coarsening only.
-         * @param initial_condition callable on a cell of the mesh, which sets the fields at that cell,
-         *        e.g. `[&](const auto& cell) { u[cell] = f(cell.center()); }`
+         *        in operator(); its max_iterations() is not read
+         * @param initial_condition callable on a point `xt::xtensor_fixed<double, xt::xshape<dim>>`,
+         *        returning a scalar for a scalar field, or `n_comp` values for a vector field
+         * @param quadrature the Gauss-Legendre quadrature of the cell averages
          * @param other_fields fields that follow the mesh without driving the adaptation
          * @throws std::invalid_argument if the mesh has cells at level 0 and its max level is above 0
          */
+        template <class InitialCondition, std::size_t quadrature_degree, class... Fields>
+            requires(field_like<Fields> && ...)
+        void adapt_to_initial_condition(mra_config& config,
+                                        InitialCondition&& initial_condition,
+                                        const GaussLegendre<quadrature_degree>& quadrature,
+                                        Fields&... other_fields);
+
+        /**
+         * @brief Adapts the mesh to an initial condition, with the default quadrature of the cell
+         * averages: GaussLegendre<default_initial_quadrature_degree>.
+         */
         template <class InitialCondition, class... Fields>
+            requires(field_like<Fields> && ...)
         void adapt_to_initial_condition(mra_config& config, InitialCondition&& initial_condition, Fields&... other_fields);
 
       private:
@@ -177,8 +189,33 @@ namespace samurai
         using coord_index_t = typename interval_t::coord_index_t;
         using cl_type       = typename mesh_t::cl_type;
 
+      public:
+
+        /// Degree of the polynomials that the default quadrature of adapt_to_initial_condition integrates
+        /// exactly: twice the order of the prediction plus one, 7 (4 points per direction) for a
+        /// prediction stencil radius of 1.
+        static constexpr std::size_t default_initial_quadrature_degree = 2 * (2 * mesh_t::config_t::prediction_stencil_radius + 1) + 1;
+
+      private:
+
+        /// What one adaptation pass does: it tags the cells of the levels first_level to last_level,
+        /// with the refinement test 2^refinement_regularity eps_l, and refines, coarsens, or both.
+        struct pass_t
+        {
+            std::size_t first_level;
+            std::size_t last_level;
+            double refinement_regularity;
+            bool refine;
+            bool coarsen;
+        };
+
         template <class... Fields>
-        bool harten(std::size_t ite, const mra_config& cfg, bool allow_coarsening, Fields&... other_fields);
+        bool harten(const mra_config& cfg, const pass_t& pass, Fields&... other_fields);
+
+        template <class InitialCondition, std::size_t quadrature_degree>
+        void set_cell_averages(InitialCondition& initial_condition, const GaussLegendre<quadrature_degree>& quadrature);
+
+        void reset_detail_and_tag();
 
         template <class... Fields>
         void balance_load(Fields&... other_fields);
@@ -211,12 +248,10 @@ namespace samurai
         const std::size_t max_iterations = std::min(cfg.max_iterations(), max_level - min_level);
         for (std::size_t i = 0; i < max_iterations; ++i)
         {
-            // std::cout << "MR mesh adaptation " << i << std::endl;
-            m_detail.resize();
-            m_detail.fill(0);
-            m_tag.resize();
-            m_tag.fill(0);
-            if (harten(i, cfg, true, other_fields...))
+            // Iteration i tags the levels up to max_level - i only.
+            reset_detail_and_tag();
+            const pass_t pass{std::max(min_level, std::size_t{1}), max_level - i, cfg.regularity() + dim, true, true};
+            if (harten(cfg, pass, other_fields...))
             {
                 break;
             }
@@ -225,25 +260,70 @@ namespace samurai
     }
 
     template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::reset_detail_and_tag()
+    {
+        m_detail.resize();
+        m_detail.fill(0);
+        m_tag.resize();
+        m_tag.fill(0);
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    template <class InitialCondition, std::size_t quadrature_degree>
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::set_cell_averages(InitialCondition& initial_condition,
+                                                                              const GaussLegendre<quadrature_degree>& quadrature)
+    {
+        auto& field = m_fields;
+        for_each_cell(field.mesh(),
+                      [&](const auto& cell)
+                      {
+                          const double volume = std::pow(cell.length, static_cast<double>(dim));
+                          if constexpr (scalar_field<TField>)
+                          {
+                              field[cell] = quadrature.template quadrature<1>(cell, initial_condition) / volume;
+                          }
+                          else
+                          {
+                              field[cell] = xt::eval(quadrature.template quadrature<TField::n_comp>(cell, initial_condition) / volume);
+                          }
+                      });
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
     template <class InitialCondition, class... Fields>
+        requires(field_like<Fields> && ...)
     void Adapt<enlarge_, PredictionFn, TField, TFields...>::adapt_to_initial_condition(mra_config& cfg,
                                                                                        InitialCondition&& initial_condition,
                                                                                        Fields&... other_fields)
     {
-        auto& mesh = m_fields.mesh();
+        adapt_to_initial_condition(cfg,
+                                   std::forward<InitialCondition>(initial_condition),
+                                   GaussLegendre<default_initial_quadrature_degree>{},
+                                   other_fields...);
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    template <class InitialCondition, std::size_t quadrature_degree, class... Fields>
+        requires(field_like<Fields> && ...)
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::adapt_to_initial_condition(mra_config& cfg,
+                                                                                       InitialCondition&& initial_condition,
+                                                                                       const GaussLegendre<quadrature_degree>& quadrature,
+                                                                                       Fields&... other_fields)
+    {
+        static_assert(sizeof...(TFields) == 0, "adapt_to_initial_condition: the adaptation must be driven by one field");
+
+        auto& mesh                  = m_fields.mesh();
+        const std::size_t min_level = mesh.min_level();
+        const std::size_t max_level = mesh.max_level();
 
         // The mesh object stays the same through the passes: each one swaps the new cells into it.
         auto set_initial_condition = [&]()
         {
-            for_each_cell(mesh,
-                          [&](const auto& cell)
-                          {
-                              initial_condition(cell);
-                          });
+            set_cell_averages(initial_condition, quadrature);
         };
 
         set_initial_condition();
-        if (mesh.min_level() == mesh.max_level())
+        if (min_level == max_level)
         {
             return;
         }
@@ -262,28 +342,44 @@ namespace samurai
         }
 
         cfg.parse_args();
+        ScopedTimer timer("mesh adaptation");
+
+        // Refinement: the mesh only grows and cannot go beyond the max level, so the loop ends. The
+        // threshold sits below the one above which the coarsening keeps the children of a cell, with
+        // the margin for the children whose own detail is large under a small detail of their parent.
+        const pass_t refinement{std::max(min_level, std::size_t{1}),
+                                max_level,
+                                cfg.regularity() - static_cast<double>(dim) - cfg.initial_refinement_margin(),
+                                true,
+                                false};
+        while (true)
         {
-            ScopedTimer timer("mesh adaptation");
-            // Refinement: passes that refine and never coarsen, each followed by a new evaluation of the
-            // initial condition. The mesh only grows and cannot go beyond the max level, so the loop ends.
-            // A pass that could also coarsen may not: a cell refined because of its detail can be
-            // coarsened back by the next pass, which reads the details of the exact values of its
-            // children, and the mesh then alternates between two states.
+            reset_detail_and_tag();
+            if (harten(cfg, refinement, other_fields...))
+            {
+                break;
+            }
+            set_initial_condition();
+        }
+
+        // Coarsening, one level at a time from the finest: the levels finer than `level` are final, so
+        // the result does not depend on the mesh the refinement ended with, provided it holds every
+        // cell the coarsening keeps. Each level stops changing: a pass only removes cells of `level`,
+        // and the graduation only puts back some of them.
+        for (std::size_t level = max_level; level > min_level; --level)
+        {
+            const pass_t coarsening{level, level, cfg.regularity() + dim, false, true};
             while (true)
             {
-                m_detail.resize();
-                m_detail.fill(0);
-                m_tag.resize();
-                m_tag.fill(0);
-                if (harten(0, cfg, false, other_fields...))
+                reset_detail_and_tag();
+                if (harten(cfg, coarsening, other_fields...))
                 {
                     break;
                 }
                 set_initial_condition();
             }
         }
-        // Coarsening: the usual adaptation, from the exact values of the refined mesh.
-        operator()(cfg, other_fields...);
+        balance_load(other_fields...);
     }
 
     template <bool enlarge_, class PredictionFn, class TField, class... TFields>
@@ -434,12 +530,8 @@ namespace samurai
 
     template <bool enlarge_, class PredictionFn, class TField, class... TFields>
     template <class... Fields>
-    bool Adapt<enlarge_, PredictionFn, TField, TFields...>::harten(std::size_t ite,
-                                                                   const mra_config& cfg,
-                                                                   bool allow_coarsening,
-                                                                   Fields&... other_fields)
+    bool Adapt<enlarge_, PredictionFn, TField, TFields...>::harten(const mra_config& cfg, const pass_t& pass, Fields&... other_fields)
     {
-        // ScopedTimer timer(fmt::format("harten criterion {}", ite));
         auto& mesh = m_fields.mesh();
 
         std::size_t min_level = mesh.min_level();
@@ -462,7 +554,7 @@ namespace samurai
         // prediction stencil reads the outer ghosts filled by the boundary conditions.
 
         times::timers.start("detail computation");
-        for (std::size_t level = ((min_level > 0) ? min_level - 1 : 0); level < max_level - ite; ++level)
+        for (std::size_t level = ((min_level > 0) ? min_level - 1 : 0); level < pass.last_level; ++level)
         {
             ghosts_below_cells(mesh, level).apply_op(compute_detail(m_detail, m_fields));
         }
@@ -477,18 +569,25 @@ namespace samurai
         // Cells at level 0 have no coarser level to read the detail from, so they cannot be
         // reconsidered for refinement here (level - 1 would underflow); they keep whatever tag
         // they already carry.
-        for (std::size_t level = std::max(min_level, static_cast<std::size_t>(1)); level <= max_level - ite; ++level)
+        for (std::size_t level = pass.first_level; level <= pass.last_level; ++level)
         {
             std::size_t exponent = dim * (max_level - level);
             double eps_l         = cfg.epsilon() / (1 << exponent);
 
-            double regularity_to_use = cfg.regularity() + dim;
-
             auto subset_1 = intersection(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::all_cells][level - 1]).on(level - 1);
 
-            subset_1.apply_op(mr_criteria(m_detail, m_tag, eps_l, regularity_to_use));
+            subset_1.apply_op(mr_criteria(m_detail, m_tag, eps_l, pass.refinement_regularity));
             // TODO: make this update outside the loop with only one communication instead of one per level
             update_tag_subdomains(level, m_tag, true);
+        }
+        if (!pass.refine)
+        {
+            // The graduation alone can still refine a cell.
+            for_each_cell(mesh[mesh_id_t::cells],
+                          [&](auto& cell)
+                          {
+                              m_tag[cell] &= static_cast<std::uint8_t>(~static_cast<std::uint8_t>(CellFlag::refine));
+                          });
         }
         times::timers.stop("tag cells");
 
@@ -496,7 +595,7 @@ namespace samurai
         if (args::refine_boundary) // cppcheck-suppress knownConditionTrueFalse
         {
             keep_boundary_refined(mesh, m_tag);
-            if (!allow_coarsening)
+            if (pass.refine && !pass.coarsen)
             {
                 refine_boundary_to_max_level(mesh, m_tag);
             }
@@ -513,7 +612,7 @@ namespace samurai
 
             keep_subset.apply_op(maximum(m_tag));
         }
-        if (!allow_coarsening)
+        if (!pass.coarsen)
         {
             // A cell tagged keep is never coarsened, whatever its other tags.
             for_each_cell(mesh[mesh_id_t::cells],

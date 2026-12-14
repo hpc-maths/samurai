@@ -39,15 +39,14 @@ int main(int argc, char** argv)
 
     auto u = samurai::make_scalar_field<double>("u", mesh);
 
-    // Set the initial condition on one cell
+    // The initial condition, as a function of a point
     std::size_t largest_mesh = 0;
-    auto initial_condition   = [&](const auto& cell)
+    auto initial_condition   = [&](const auto& x)
     {
         largest_mesh = std::max(largest_mesh, mesh.nb_cells(mesh_id_t::cells));
-        const auto x = cell.center();
         const double dx = x[0] - 0.5;
         const double dy = x[1] - 0.5;
-        u[cell]         = std::exp(-200. * (dx * dx + dy * dy));
+        return std::exp(-200. * (dx * dx + dy * dy));
     };
 
     // Adapt the mesh to the initial condition
