@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <concepts>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -120,6 +121,46 @@ namespace samurai
         template <class... Fields>
         void operator()(double eps, double regularity, Fields&... other_fields);
 
+        /**
+         * @brief Adapts the mesh to an initial condition, raising the levels from a coarse mesh.
+         *
+         * The usual route sets the fields on a mesh uniform at the max level, then adapts: its memory
+         * is that of the uniform mesh at the max level. This function starts from the current mesh,
+         * typically uniform at a coarse level (see mesh_config::start_level), and never holds more
+         * cells than the adapted mesh and the cells its passes refine:
+         *
+         * 1. refinement: each pass sets the fields with `initial_condition` on every cell of the mesh,
+         *    then refines by one level the cells whose detail asks for it, and coarsens none. The
+         *    passes stop when one refines nothing.
+         * 2. coarsening: the usual adaptation, operator(), from these values.
+         *
+         * The thresholds are those of the max level of the mesh from the first pass on. Every pass
+         * evaluates `initial_condition` again, so a cell holds the value `initial_condition` gives
+         * and not a value predicted from coarser cells; a cell that the coarsening merges holds the
+         * mean of its children (field projection), as with the usual route.
+         *
+         * From a mesh uniform at the max level, the call gives the same cells and values as setting
+         * the fields and calling operator(). From a coarse mesh, a detail is seen only once its parent
+         * cell is refined: the refinement follows the prediction of the details of the next level
+         * that operator() uses to refine, and the mesh can differ slightly from the usual route.
+         *
+         * The passes refine a cell only where its detail is large: the initial mesh must show the
+         * initial condition, and it must hold no cell at level 0, which has no detail.
+         *
+         * `other_fields` follow the mesh as in operator(); `initial_condition` may set them too.
+         * The call is collective with MPI, and counts as one call of operator() for
+         * `--load-balancing-at`.
+         *
+         * @param config the multiresolution configuration, overridden by the command-line options as
+         *        in operator(). Its max_iterations() bounds the coarsening only.
+         * @param initial_condition callable on a cell of the mesh, which sets the fields at that cell,
+         *        e.g. `[&](const auto& cell) { u[cell] = f(cell.center()); }`
+         * @param other_fields fields that follow the mesh without driving the adaptation
+         * @throws std::invalid_argument if the mesh has cells at level 0 and its max level is above 0
+         */
+        template <class InitialCondition, class... Fields>
+        void adapt_to_initial_condition(mra_config& config, InitialCondition&& initial_condition, Fields&... other_fields);
+
       private:
 
         using inner_fields_type = detail::get_fields_type<TField, TFields...>;
@@ -137,7 +178,10 @@ namespace samurai
         using cl_type       = typename mesh_t::cl_type;
 
         template <class... Fields>
-        bool harten(std::size_t ite, const mra_config& cfg, Fields&... other_fields);
+        bool harten(std::size_t ite, const mra_config& cfg, bool allow_coarsening, Fields&... other_fields);
+
+        template <class... Fields>
+        void balance_load(Fields&... other_fields);
 
         PredictionFn m_prediction_fn;
         fields_t m_fields; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
@@ -172,11 +216,80 @@ namespace samurai
             m_detail.fill(0);
             m_tag.resize();
             m_tag.fill(0);
-            if (harten(i, cfg, other_fields...))
+            if (harten(i, cfg, true, other_fields...))
             {
                 break;
             }
         }
+        balance_load(other_fields...);
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    template <class InitialCondition, class... Fields>
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::adapt_to_initial_condition(mra_config& cfg,
+                                                                                       InitialCondition&& initial_condition,
+                                                                                       Fields&... other_fields)
+    {
+        auto& mesh = m_fields.mesh();
+
+        // The mesh object stays the same through the passes: each one swaps the new cells into it.
+        auto set_initial_condition = [&]()
+        {
+            for_each_cell(mesh,
+                          [&](const auto& cell)
+                          {
+                              initial_condition(cell);
+                          });
+        };
+
+        set_initial_condition();
+        if (mesh.min_level() == mesh.max_level())
+        {
+            return;
+        }
+        // A cell at level 0 has no parent to compute its detail from: the refinement passes would never
+        // refine it.
+        bool has_level_0 = mesh[mesh_id_t::cells][0].nb_cells() > 0;
+#ifdef SAMURAI_WITH_MPI
+        mpi::communicator world;
+        has_level_0 = mpi::all_reduce(world, has_level_0, std::logical_or());
+#endif
+        if (has_level_0)
+        {
+            throw std::invalid_argument(
+                "Adapt::adapt_to_initial_condition: the mesh has cells at level 0, which have no detail and cannot be refined; "
+                "start the mesh at level 1 or finer (mesh_config::start_level).");
+        }
+
+        cfg.parse_args();
+        {
+            ScopedTimer timer("mesh adaptation");
+            // Refinement: passes that refine and never coarsen, each followed by a new evaluation of the
+            // initial condition. The mesh only grows and cannot go beyond the max level, so the loop ends.
+            // A pass that could also coarsen may not: a cell refined because of its detail can be
+            // coarsened back by the next pass, which reads the details of the exact values of its
+            // children, and the mesh then alternates between two states.
+            while (true)
+            {
+                m_detail.resize();
+                m_detail.fill(0);
+                m_tag.resize();
+                m_tag.fill(0);
+                if (harten(0, cfg, false, other_fields...))
+                {
+                    break;
+                }
+                set_initial_condition();
+            }
+        }
+        // Coarsening: the usual adaptation, from the exact values of the refined mesh.
+        operator()(cfg, other_fields...);
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    template <class... Fields>
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::balance_load([[maybe_unused]] Fields&... other_fields)
+    {
 #ifdef SAMURAI_WITH_MPI
         // Load balancing (MPI): rebalance every args::load_balancing_at adaptations using the SFC Hilbert strategy.
         if (args::load_balancing_at > 0 && m_adapt_ite % args::load_balancing_at == 0)
@@ -279,6 +392,36 @@ namespace samurai
         }
     }
 
+    /// Tags to refine the cells below the max level that lie within the max stencil radius of the boundary
+    /// of the domain. The refinement passes of Adapt::adapt_to_initial_condition, which start from a coarse
+    /// mesh, thus bring the boundary to the max level, where keep_boundary_refined keeps it.
+    template <class Mesh>
+    void refine_boundary_to_max_level(const Mesh& mesh, auto& tag)
+    {
+        constexpr std::size_t dim = Mesh::dim;
+
+        DirectionVector<dim> direction;
+        direction.fill(0);
+        for (std::size_t level = mesh.min_level(); level < mesh.max_level(); ++level)
+        {
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                for (int side : {-1, 1})
+                {
+                    direction(d) = side;
+                    auto bdry    = domain_boundary_layer(mesh, level, direction, static_cast<std::size_t>(mesh.max_stencil_radius()));
+                    for_each_cell(mesh,
+                                  bdry,
+                                  [&](auto& cell)
+                                  {
+                                      tag[cell] |= static_cast<std::uint8_t>(CellFlag::refine);
+                                  });
+                }
+                direction(d) = 0;
+            }
+        }
+    }
+
     /// The positions of all_cells[level] that lie below a leaf cell at level + 1 or level + 2: where the
     /// adaptation computes the detail at that level.
     template <class Mesh>
@@ -291,7 +434,10 @@ namespace samurai
 
     template <bool enlarge_, class PredictionFn, class TField, class... TFields>
     template <class... Fields>
-    bool Adapt<enlarge_, PredictionFn, TField, TFields...>::harten(std::size_t ite, const mra_config& cfg, Fields&... other_fields)
+    bool Adapt<enlarge_, PredictionFn, TField, TFields...>::harten(std::size_t ite,
+                                                                   const mra_config& cfg,
+                                                                   bool allow_coarsening,
+                                                                   Fields&... other_fields)
     {
         // ScopedTimer timer(fmt::format("harten criterion {}", ite));
         auto& mesh = m_fields.mesh();
@@ -350,6 +496,10 @@ namespace samurai
         if (args::refine_boundary) // cppcheck-suppress knownConditionTrueFalse
         {
             keep_boundary_refined(mesh, m_tag);
+            if (!allow_coarsening)
+            {
+                refine_boundary_to_max_level(mesh, m_tag);
+            }
         }
         times::timers.stop("refine boundary");
 
@@ -362,6 +512,15 @@ namespace samurai
             update_tag_subdomains(level, m_tag);
 
             keep_subset.apply_op(maximum(m_tag));
+        }
+        if (!allow_coarsening)
+        {
+            // A cell tagged keep is never coarsened, whatever its other tags.
+            for_each_cell(mesh[mesh_id_t::cells],
+                          [&](auto& cell)
+                          {
+                              m_tag[cell] |= static_cast<std::uint8_t>(CellFlag::keep);
+                          });
         }
         times::timers.stop("tag finalization");
 
