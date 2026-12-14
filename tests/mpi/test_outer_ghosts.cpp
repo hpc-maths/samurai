@@ -304,4 +304,48 @@ namespace samurai
 
         EXPECT_TRUE_ALL_RANKS(same_out_of_domain_ghosts_on_every_rank(out_of_domain_ghost_values(u)));
     }
+
+    // for_each_owned_outer_ghosts without the ghosts each direction gives, the signature of v0.36.0,
+    // computes them itself and finds the same ghosts as with them.
+    TEST_F(outer_ghosts, owned_outer_ghosts_without_the_given_ghosts_are_the_same)
+    {
+        mpi::communicator world;
+        if (world.size() != 2)
+        {
+            GTEST_SKIP() << "the partition cuts the hole two rows above its bottom face";
+        }
+
+        auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).disable_args_parse();
+        auto mesh   = mra::make_mesh(domain_with_a_hole(4, 12, 6), config);
+
+        auto collect = [](auto&& for_each)
+        {
+            mesh_t::lcl_type lcl(level);
+            for_each(
+                [&](auto&& owned_ghosts)
+                {
+                    owned_ghosts(
+                        [&](const auto& i, const auto& index)
+                        {
+                            lcl[index].add_interval(i);
+                        });
+                });
+            return mesh_t::lca_type(lcl);
+        };
+
+        const auto given = outer_layers_given(mesh, level);
+        const auto& held = mesh[mesh_id_t::reference][level];
+        const auto with  = collect(
+            [&](auto&& f)
+            {
+                for_each_owned_outer_ghosts(mesh, level, given, mesh.subdomain(level), held, f);
+            });
+        const auto without = collect(
+            [&](auto&& f)
+            {
+                for_each_owned_outer_ghosts(mesh, level, mesh.subdomain(level), held, f);
+            });
+        EXPECT_TRUE_ALL_RANKS(!with.empty());
+        EXPECT_TRUE_ALL_RANKS(with == without);
+    }
 }

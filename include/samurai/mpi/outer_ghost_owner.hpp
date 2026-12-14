@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "../boundary.hpp"
@@ -159,5 +160,16 @@ namespace samurai
                     f(intersection(held, difference(translate(corner_cells, offset), domain)));
                 }
             });
+    }
+
+    /**
+     * for_each_owned_outer_ghosts with the ghosts each direction gives computed here, by
+     * outer_layers_given(mesh, level). Each call computes them again: in a loop over the neighbours,
+     * compute them once and call the overload that takes them.
+     */
+    template <class Mesh, class Subdomain, class Held, class Func>
+    void for_each_owned_outer_ghosts(const Mesh& mesh, std::size_t level, const Subdomain& owner_subdomain, const Held& held, Func&& f)
+    {
+        for_each_owned_outer_ghosts(mesh, level, outer_layers_given(mesh, level), owner_subdomain, held, std::forward<Func>(f));
     }
 }
