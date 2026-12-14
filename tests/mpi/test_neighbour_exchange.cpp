@@ -1,0 +1,211 @@
+// Copyright 2018-2025 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
+// The exchanges of serialised data with the neighbourhood through reused buffers
+// (samurai/mpi/neighbour_exchange.hpp).
+
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <boost/mpi.hpp>
+#include <boost/serialization/string.hpp>
+#include <boost/serialization/vector.hpp>
+#include <gtest/gtest.h>
+
+#include <samurai/mpi/neighbour_exchange.hpp>
+
+#include "mpi_test_utils.hpp"
+
+namespace samurai
+{
+    namespace
+    {
+        class neighbour_exchange : public samurai_test::MpiTest
+        {
+        };
+
+        struct Neighbour
+        {
+            int rank;
+        };
+
+        // The previous and the next rank on a ring, once each: a single neighbour with 2 ranks, none with 1.
+        std::vector<Neighbour> ring_neighbours()
+        {
+            const boost::mpi::communicator world;
+            const int size = world.size();
+            const int rank = world.rank();
+            std::vector<Neighbour> neighbours;
+            if (size > 1)
+            {
+                neighbours.push_back({(rank + size - 1) % size});
+            }
+            if (size > 2)
+            {
+                neighbours.push_back({(rank + 1) % size});
+            }
+            return neighbours;
+        }
+
+        // A payload that tells who sent it to whom, of a size that depends on the round.
+        std::vector<int> payload(int from, int to, std::size_t round)
+        {
+            std::vector<int> values(1 + (round * 997) % 5000, from * 1000 + to);
+            values.front() = static_cast<int>(round);
+            return values;
+        }
+    }
+
+    // Rounds of growing and shrinking payloads, each sent to one neighbour, with a fixed tag and with
+    // the receiver rank as tag: every neighbour receives exactly what was written for it, round after
+    // round, through the same buffers.
+    TEST_F(neighbour_exchange, each_neighbour_gets_its_own_payload)
+    {
+        const boost::mpi::communicator world;
+        const auto neighbours = ring_neighbours();
+        for (std::size_t round = 0; round < 12; ++round)
+        {
+            const auto tag = round % 2 == 0 ? NeighbourMessageTag::fixed(7) : NeighbourMessageTag::receiver_rank();
+            std::vector<std::vector<int>> received(neighbours.size());
+            exchange_with_neighbours(
+                neighbours,
+                tag,
+                [&](auto& oa, std::size_t k)
+                {
+                    oa << payload(world.rank(), neighbours[k].rank, round);
+                },
+                [&](auto& ia, std::size_t k)
+                {
+                    ia >> received[k];
+                });
+            for (std::size_t k = 0; k < neighbours.size(); ++k)
+            {
+                EXPECT_EQ(received[k], payload(neighbours[k].rank, world.rank(), round)) << "round " << round << ", neighbour " << k;
+            }
+        }
+    }
+
+    // Several payloads written one after the other for one neighbour travel in one message and are
+    // read back in the same order.
+    TEST_F(neighbour_exchange, payloads_follow_each_other_in_one_message)
+    {
+        const boost::mpi::communicator world;
+        const auto neighbours = ring_neighbours();
+        std::vector<std::string> names(neighbours.size());
+        std::vector<std::vector<int>> values(neighbours.size());
+        std::vector<double> scalars(neighbours.size(), 0.);
+        exchange_with_neighbours(
+            neighbours,
+            NeighbourMessageTag::receiver_rank(),
+            [&](auto& oa, std::size_t k)
+            {
+                oa << std::string("from ") + std::to_string(world.rank());
+                oa << payload(world.rank(), neighbours[k].rank, 3);
+                oa << 0.5 * world.rank();
+            },
+            [&](auto& ia, std::size_t k)
+            {
+                ia >> names[k];
+                ia >> values[k];
+                ia >> scalars[k];
+            });
+        for (std::size_t k = 0; k < neighbours.size(); ++k)
+        {
+            EXPECT_EQ(names[k], std::string("from ") + std::to_string(neighbours[k].rank));
+            EXPECT_EQ(values[k], payload(neighbours[k].rank, world.rank(), 3));
+            EXPECT_EQ(scalars[k], 0.5 * neighbours[k].rank);
+        }
+    }
+
+    // A neighbour that does not take part is neither sent nor read, and the others still are. Both
+    // ranks of a pair decide alike: here, the pairs of odd sum are left out.
+    TEST_F(neighbour_exchange, neighbours_that_do_not_take_part_are_skipped)
+    {
+        const boost::mpi::communicator world;
+        const auto neighbours = ring_neighbours();
+        auto takes_part       = [&](std::size_t k)
+        {
+            return (world.rank() + neighbours[k].rank) % 2 == 0 || world.size() == 2;
+        };
+        std::vector<int> read_from(neighbours.size(), -1);
+        exchange_with_neighbours(
+            neighbours,
+            NeighbourMessageTag::fixed(3),
+            takes_part,
+            [&](auto& oa, std::size_t k)
+            {
+                EXPECT_TRUE(takes_part(k));
+                oa << world.rank();
+            },
+            [&](auto& ia, std::size_t k)
+            {
+                EXPECT_TRUE(takes_part(k));
+                ia >> read_from[k];
+            });
+        for (std::size_t k = 0; k < neighbours.size(); ++k)
+        {
+            EXPECT_EQ(read_from[k], takes_part(k) ? neighbours[k].rank : -1);
+        }
+    }
+
+    // The same message, serialised once, reaches every neighbour; a range of plain ranks is a
+    // neighbourhood too.
+    TEST_F(neighbour_exchange, same_message_reaches_every_neighbour)
+    {
+        const boost::mpi::communicator world;
+        std::vector<int> ranks;
+        for (const auto& neighbour : ring_neighbours())
+        {
+            ranks.push_back(neighbour.rank);
+        }
+        std::size_t writes = 0;
+        std::vector<std::vector<int>> received(ranks.size());
+        exchange_same_with_neighbours(
+            ranks,
+            NeighbourMessageTag::receiver_rank(),
+            [&](auto& oa)
+            {
+                ++writes;
+                oa << payload(world.rank(), 0, 5);
+            },
+            [&](auto& ia, std::size_t k)
+            {
+                ia >> received[k];
+            });
+        EXPECT_EQ(writes, ranks.empty() ? 0U : 1U);
+        for (std::size_t k = 0; k < ranks.size(); ++k)
+        {
+            EXPECT_EQ(received[k], payload(ranks[k], 0, 5));
+        }
+    }
+
+    // An exchange started from inside another one would overwrite the buffers in use: it is refused.
+    TEST_F(neighbour_exchange, nested_exchange_is_refused)
+    {
+        const std::vector<int> self{boost::mpi::communicator{}.rank()};
+        bool refused = false;
+        exchange_with_neighbours(
+            self,
+            NeighbourMessageTag::fixed(11),
+            [&](auto& oa, std::size_t)
+            {
+                try
+                {
+                    exchange_with_neighbours(self, NeighbourMessageTag::fixed(12), [](auto&, std::size_t) {}, [](auto&, std::size_t) {});
+                }
+                catch (const std::logic_error&)
+                {
+                    refused = true;
+                }
+                oa << 1;
+            },
+            [](auto& ia, std::size_t)
+            {
+                int value = 0;
+                ia >> value;
+            });
+        EXPECT_TRUE(refused);
+    }
+}
