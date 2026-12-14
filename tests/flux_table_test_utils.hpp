@@ -172,6 +172,97 @@ namespace samurai::test
         f(u.mesh());
     }
 
+    // Mesh of the unit cube of dimension dim, periodic in the directions given, with the levels [min_level, max_level] and a
+    // stencil radius `radius`. When the levels differ, it is adapted around a ball near the corner 0, whose distance is measured
+    // through the periodic boundaries: the ball crosses them, and the cells on both sides of a periodic boundary are of
+    // different levels in places (see has_level_jump_across_boundary()).
+    template <std::size_t dim, class Func>
+    void
+    with_periodic_ball_mesh(const std::array<bool, dim>& periodic, std::size_t min_level, std::size_t max_level, std::size_t radius, Func&& f)
+    {
+        auto config = mesh_config<dim>()
+                          .min_level(min_level)
+                          .max_level(max_level)
+                          .max_stencil_radius(static_cast<int>(radius))
+                          .periodic(periodic)
+                          .disable_args_parse();
+        auto mesh = mra::make_mesh(Box<double, dim>(xt::zeros<double>({dim}), xt::ones<double>({dim})), config);
+        auto u    = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          double r2 = 0;
+                          for (std::size_t k = 0; k < dim; ++k)
+                          {
+                              double x = std::abs(cell.center(k) - 0.07 - 0.03 * static_cast<double>(k));
+                              if (periodic[k])
+                              {
+                                  x = std::min(x, 1. - x);
+                              }
+                              r2 += x * x;
+                          }
+                          u[cell] = std::tanh(40 * (std::sqrt(r2) - 0.3));
+                      });
+        make_bc<Neumann<1>>(u, 0.);
+        if (max_level > min_level)
+        {
+            make_MRAdapt(u)(mra_config().epsilon(1e-3));
+        }
+        f(u.mesh());
+    }
+
+    // Whether a cell at the boundary 0 of the direction d and a cell at its boundary 1 face each other through the periodic
+    // boundary while being of different levels: a level jump across the periodic boundary
+    template <class Mesh>
+    bool has_level_jump_across_boundary(const Mesh& mesh, std::size_t d)
+    {
+        constexpr std::size_t dim = Mesh::dim;
+
+        struct Face
+        {
+            std::size_t level;
+            std::array<double, dim> lower;
+            double length;
+        };
+
+        std::vector<Face> low;
+        std::vector<Face> high;
+        constexpr double eps = 1e-12;
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          Face face{cell.level, {}, cell.length};
+                          for (std::size_t k = 0; k < dim; ++k)
+                          {
+                              face.lower[k] = cell.corner(k);
+                          }
+                          if (std::abs(cell.corner(d)) < eps)
+                          {
+                              low.push_back(face);
+                          }
+                          if (std::abs(cell.corner(d) + cell.length - 1.) < eps)
+                          {
+                              high.push_back(face);
+                          }
+                      });
+        for (const auto& a : low)
+        {
+            for (const auto& b : high)
+            {
+                bool facing = a.level != b.level;
+                for (std::size_t k = 0; k < dim && facing; ++k)
+                {
+                    facing = k == d || (a.lower[k] < b.lower[k] + b.length - eps && b.lower[k] < a.lower[k] + a.length - eps);
+                }
+                if (facing)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     template <std::size_t dim, class Func>
     void with_3d_mesh(Func&& f)
     {

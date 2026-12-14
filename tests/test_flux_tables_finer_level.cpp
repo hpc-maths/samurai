@@ -289,6 +289,34 @@ namespace samurai
                        });
     }
 
+    // Periodic directions, with level jumps across the periodic boundary: the coarse boxes of the predictions read periodic ghosts
+    TEST(flux_tables_finer_level, same_as_legacy_periodic)
+    {
+        for (const bool periodic_y : {true, false})
+        {
+            const std::array periodic{true, periodic_y};
+            with_periodic_ball_mesh<2>(periodic,
+                                       2,
+                                       6,
+                                       1,
+                                       [&](auto& mesh)
+                                       {
+#ifndef SAMURAI_WITH_MPI // the cells across the periodic boundary may belong to other subdomains
+                                           ASSERT_TRUE(has_level_jump_across_boundary(mesh, 0));
+#endif
+                                           expect_tables_same_as_legacy_for_every_setting<2>(mesh);
+                                       });
+            with_periodic_ball_mesh<2>(periodic,
+                                       2,
+                                       6,
+                                       2,
+                                       [&](auto& mesh)
+                                       {
+                                           expect_tables_same_as_legacy_for_every_setting<4>(mesh);
+                                       });
+        }
+    }
+
     // A kernel that prepares its values gets each predicted value prepared on its own, from the tables as on the legacy traversal
     TEST(flux_tables_finer_level, prepared_kernel)
     {
@@ -361,7 +389,7 @@ namespace samurai
                              EXPECT_EQ(detail::flux_tables_fallback<odd_cfg>(mesh, -1, 0), FluxTablesFallback::none);
                          });
 
-        // a periodic direction
+        // a periodic direction runs on the tables, as the others
         with_periodic_mesh({true, false},
                            [&](auto& mesh)
                            {
@@ -373,8 +401,7 @@ namespace samurai
                                tables.finer_level_flux() = -1;
                                tables.use_flux_tables();
                                expect_same_as_legacy(evaluate(tables, input), evaluate(legacy, input));
-                               EXPECT_EQ(tables.flux_tables_report(0).reason, FluxTablesFallback::periodic_direction);
-                               EXPECT_TRUE(tables.flux_tables_report(1).used);
+                               expect_tables_used(tables);
                            });
 
         // a prediction of radius 2 reads 4 coarse cells across the interface: beyond a ghost width of 2

@@ -233,6 +233,8 @@ int main(int argc, char* argv[])
     xt::xtensor_fixed<double, xt::xshape<dim>> velocity = {0.5, 0.5};
     static constexpr std::size_t norder                 = 2;
     auto conv                                           = samurai::make_convection_nonlinear_osmp<decltype(u), norder>(dt);
+    // The flux reads the stencil values and the cell length only: it can be evaluated from the flux tables
+    conv.use_flux_tables();
 
     //--------------------//
     //   Time iteration   //

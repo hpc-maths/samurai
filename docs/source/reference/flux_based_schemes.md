@@ -189,8 +189,8 @@ The two scheme classes and the two paths give four combinations:
 
 | | Flux tables | Legacy traversal |
 | --- | --- | --- |
-| `FluxBasedScheme` | **Called per interface:** `FunctionFluxKernel<cfg>`, wrapping `cons_flux_function`. **Per interface:** copy of the `S` values into a `StencilValues`, one `std::function` call, copy of the flux out. **Direction:** made compile-time in `run_flux_rows`, then ignored by the function. **`prepare`:** none. **Restrictions:** conservative flux only, no parameter field, no periodic direction, fluxes at finer levels only where the legacy traversal computes them (an even stencil, or copied values) and with a prediction box within the ghosts, not requested by default, `data.cells` default-constructed (see the warning in {ref}`reference-flux-based-fallback`). | **Called per interface:** `applied_flux_function(d)`, a `std::function`. **Per interface:** the iterators give the stencil cells, their values are copied into a `StencilValues`, one `std::function` call, contributions added with `omp atomic`. **Direction:** not passed. **`prepare`:** none. **Restrictions:** none; this path handles non-conservative fluxes, fluxes at finer levels, periodic directions and parameter fields. |
-| `FluxKernelScheme` | **Called per interface:** the kernel itself, inlined in the loop. **Per interface:** one call on pointers into the input or the prepared buffer, no copy. **Direction:** made compile-time once per table, in `run_flux_rows`. **`prepare`:** once per stored cell, before the loop. **Restrictions:** those of the class (no parameter field, xtensor fields, both checked at compile time); no periodic direction; fluxes at finer levels only where the legacy traversal computes them (an even stencil, or copied values) and with a prediction box within the ghosts. | **Called per interface:** `KernelFluxFunction<cfg, Kernel, d>`, through the legacy adapter, a `FluxBasedScheme` built on the first fallback of the `Explicit`. **Per interface:** values copied into arrays, then `call_flux_kernel`. **Direction:** made compile-time once per direction and call, before the traversal. **`prepare`:** each stencil cell, at each interface. **Restrictions:** those of the class only (no parameter field, xtensor fields); handles fluxes at finer levels and periodic directions. |
+| `FluxBasedScheme` | **Called per interface:** `FunctionFluxKernel<cfg>`, wrapping `cons_flux_function`. **Per interface:** copy of the `S` values into a `StencilValues`, one `std::function` call, copy of the flux out. **Direction:** made compile-time in `run_flux_rows`, then ignored by the function. **`prepare`:** none. **Restrictions:** conservative flux only, no parameter field, fluxes at finer levels only where the legacy traversal computes them (an even stencil, or copied values) and with a prediction box within the ghosts, not requested by default, `data.cells` default-constructed (see the warning in {ref}`reference-flux-based-fallback`). | **Called per interface:** `applied_flux_function(d)`, a `std::function`. **Per interface:** the iterators give the stencil cells, their values are copied into a `StencilValues`, one `std::function` call, contributions added with `omp atomic`. **Direction:** not passed. **`prepare`:** none. **Restrictions:** none; this path handles non-conservative fluxes, fluxes at finer levels and parameter fields. |
+| `FluxKernelScheme` | **Called per interface:** the kernel itself, inlined in the loop. **Per interface:** one call on pointers into the input or the prepared buffer, no copy. **Direction:** made compile-time once per table, in `run_flux_rows`. **`prepare`:** once per stored cell, before the loop. **Restrictions:** those of the class (no parameter field, xtensor fields, both checked at compile time); fluxes at finer levels only where the legacy traversal computes them (an even stencil, or copied values) and with a prediction box within the ghosts. | **Called per interface:** `KernelFluxFunction<cfg, Kernel, d>`, through the legacy adapter, a `FluxBasedScheme` built on the first fallback of the `Explicit`. **Per interface:** values copied into arrays, then `call_flux_kernel`. **Direction:** made compile-time once per direction and call, before the traversal. **`prepare`:** each stencil cell, at each interface. **Restrictions:** those of the class only (no parameter field, xtensor fields); handles fluxes at finer levels. |
 
 `Explicit<FluxKernelScheme>` keeps its adapter in a `std::shared_ptr`.
 Before each use it copies into the adapter the direction and the stencil of `d` and the settings of the scheme (`copy_flux_settings`), so a change the user made between two calls is never missed.
@@ -318,6 +318,10 @@ The {doc}`entry tables reference <entry_tables>` gives the rules, including the 
 2. for each level $l$ below `jump_max_level`, the level jumps $l \mid l+1$ with the coarse cell on side 0, then on side 1, the flux being computed at $l+1$;
 3. unless `include_boundary` is 0 or the mesh is periodic in `d`, for each level of the mesh, the boundary interfaces in the direction `d` (the cell on side 0), then in the opposite direction (the cell on side 1).
 
+In a periodic direction, steps 1 and 2 also visit the interfaces through the periodic boundary, as the legacy traversal does: the iterators intersect the cells with their translates by the periodic shift, and with MPI with the meshes of the neighbours and their translates.
+Such an interface is visited twice, once from each side: one receiving cell is a cell of the subdomain, the other a periodic ghost, whose contribution the next ghost update overwrites.
+Each cell of the subdomain thus receives the flux of each of its interfaces once, and the stencil cells across the periodic boundary are periodic ghosts of the reference mesh, filled by `update_ghost_periodic`.
+
 For each interval of `n` interfaces given by an iterator, it emits one row of `n` interfaces when every stencil cell and every receiving cell is stored consecutively along the interval, and one row per interface otherwise (see {ref}`reference-flux-based-level-jumps`).
 It checks this by looking up, in the reference mesh of its level, the cell `n - 1` interfaces (or `flux_row_step(mode, n - 1)` receiving cells) after the first one, and comparing the storage indices.
 A cell that a row needs and that the reference mesh does not have makes `produce` throw `std::runtime_error("The flux table of a scheme needs a cell that is not in the mesh.")`.
@@ -394,7 +398,6 @@ does the scheme ask for the tables?  (use_flux_tables(), false by default for Fl
            parameter_field            cfg::has_parameter_field                                   (compile time)
            finer_level_flux           finer_level_flux() != 0 and no path computes it: an odd stencil size
                                       whose values are predicted (the legacy traversal throws too)
-           periodic_direction         mesh.periodicity()[d]
            stencil_too_large          cfg::stencil_size > mesh.cfg().max_stencil_size()
            prediction_beyond_ghosts   finer_level_flux() != 0 and the box of a prediction reaches beyond the
                                       ghost width: below -ghost_width or above ghost_width - 1 in d, beyond
@@ -418,9 +421,7 @@ A `FluxKernelScheme` is not concerned: a kernel never sees the cells.
 ```
 
 **Periodic directions.**
-A periodic direction runs the legacy traversal.
-The restriction dates from the first version of the tables and no technical reason for it is recorded: the recorder visits the periodic interfaces with the same iterators as the legacy traversal.
-The tables are not validated on periodic directions, so they stay off there; the other directions of a mesh periodic in one direction only still use the tables.
+A periodic direction runs on the tables: they record the interfaces through the periodic boundary as the legacy traversal visits them (see {ref}`reference-flux-based-recording`).
 
 ### Report
 
@@ -436,18 +437,18 @@ The tables are not validated on periodic directions, so they stay off there; the
 Three reports of one direction:
 
 ```text
-the tables are used        the direction is periodic        the scheme does not ask
-requested  = true          requested  = true                requested  = false
-applicable = true          applicable = false               applicable = true
-used       = true          used       = false               used       = false
-reason     = none          reason     = periodic_direction  reason     = not_requested
+the tables are used        a non-conservative flux              the scheme does not ask
+requested  = true          requested  = true                    requested  = false
+applicable = true          applicable = false                   applicable = true
+used       = true          used       = false                   used       = false
+reason     = none          reason     = non_conservative_flux   reason     = not_requested
 ```
 
 `not_requested` is neither an error nor an unexpected fallback: it is the default of a `FluxBasedScheme`, and `applicable` still says whether the tables could have run.
 With `warn_on_flux_tables_fallback()`, a direction that asks for the tables and falls back prints, the first time and again when its reason changes:
 
 ```text
-Warning: the scheme 'my_scheme' runs without flux tables in the direction 0: the mesh is periodic in this direction.
+Warning: the scheme 'my_scheme' runs without flux tables in the direction 0: the flux of this direction is a non-conservative function.
 ```
 
 With MPI, each rank keeps the report of its own scheme object, and every rank that falls back prints the warning.
@@ -886,17 +887,17 @@ A `FluxKernelScheme` has no `Assembly`.
 
 | File | What it checks |
 | --- | --- |
-| `tests/test_flux_tables.cpp` | the flux tables against the legacy traversal on meshes with level jumps in both orientations and both directions, boundaries, a domain with a hole, a stencil of 4 cells and 3D; `flux_row_step`; the key; the conditions of use; the tables kept by the mesh; the decision per direction and the report |
+| `tests/test_flux_tables.cpp` | the flux tables against the legacy traversal on meshes with level jumps in both orientations and both directions, boundaries, a domain with a hole, a stencil of 4 cells, 3D, and periodic directions in 1D, 2D and 3D on uniform meshes and on meshes with level jumps across the periodic boundary; `flux_row_step`; the key; the conditions of use; the tables kept by the mesh; the decision per direction and the report |
 | `tests/test_flux_tables_bc.cpp` | the tables, with a `std::function` and with a kernel, against the legacy traversal, on a vector field with Dirichlet and Neumann conditions on an adapted mesh, with and without the boundary fluxes |
 | `tests/test_flux_kernel_scheme.cpp` | the schemes with a kernel against the same flux as a `std::function`; the algebra, `make_operator_sum` and type erasure; `prepare`; the direction known at compile time; the fallbacks, the report and the warning; the settings shared with `FluxBasedScheme`; fluxes at the max level; the restrictions of a sum |
-| `tests/test_flux_tables_finer_level.cpp`, `_3d.cpp`, `_weno5.cpp` | the tables with fluxes at finer levels against the legacy traversal, at the max level and a fixed number of levels finer, in 1D, 2D and 3D, on scalar and vector fields, with level jumps, a domain with a hole and WENO5 with Dirichlet conditions; a kernel that prepares its values; copied values, odd stencils included; a uniform mesh, where every row has `delta_l` 0; the key, the box rows each row holds in the pool, the geometry of the boxes, the predictions built once per evaluation, the report and its reasons, the tables kept by the mesh |
+| `tests/test_flux_tables_finer_level.cpp`, `_3d.cpp`, `_weno5.cpp` | the tables with fluxes at finer levels against the legacy traversal, at the max level and a fixed number of levels finer, in 1D, 2D and 3D, on scalar and vector fields, with level jumps, periodic directions with level jumps across the periodic boundary, a domain with a hole and WENO5 with Dirichlet conditions; a kernel that prepares its values; copied values, odd stencils included; a uniform mesh, where every row has `delta_l` 0; the key, the box rows each row holds in the pool, the geometry of the boxes, the predictions built once per evaluation, the report and its reasons, the tables kept by the mesh |
 | `tests/test_flux_based_nonlin.cpp` | `NonLinear` schemes with an odd stencil size, and the fluxes at the max level |
 | `tests/test_flux_based_nonlin_prediction.cpp`, `_3d.cpp` | the stencil values that the legacy traversal predicts for the fluxes at finer levels, against `portion` (shared code in `tests/flux_based_nonlin_prediction.hpp`) |
-| `tests/flux_table_test_utils.hpp` | what the tests share: a non-linear flux as a function and as a kernel, the meshes with level jumps, `expect_same_as_legacy` |
+| `tests/mpi/test_flux_tables_periodic.cpp` | the flux tables against the legacy traversal in periodic directions with MPI neighbours, on 2, 3 and 4 processes, in 2D and 3D |
+| `tests/flux_table_test_utils.hpp` | what the tests share: a non-linear flux as a function and as a kernel, the meshes with level jumps, periodic or not, `expect_same_as_legacy` |
 | `benchmark/benchmark_flux_tables_finer_level.cpp` | the size and the recording time of the tables with fluxes at finer levels of a 3D mesh, for a stencil of 6 cells and prediction radii 0 to 2; one evaluation with a kernel or a `std::function`, from the tables or the traversal, at `finer_level_flux()` 0, 1 and -1; the rows of `delta_l` 0 against the plain rows on a uniform mesh |
 
 A comparison of the tables with the legacy traversal is bit for bit without OpenMP and to a round-off tolerance with OpenMP (`expect_same_as_legacy`); a comparison of a kernel with a `std::function` is to a relative tolerance.
-No test runs the tables on a periodic direction, since such a direction falls back.
 
 (reference-flux-based-limits)=
 
@@ -905,7 +906,6 @@ No test runs the tables on a periodic direction, since such a direction falls ba
 Each limit is also stated where its feature is described.
 
 - **Conservative non-linear schemes only.** The linear families and the non-conservative flux functions always run the legacy traversal, and so do the fluxes at finer levels with an odd stencil whose values are predicted or a prediction box beyond the ghosts ({ref}`reference-flux-based-fallback`).
-- **Periodic directions.** A periodic direction runs the legacy traversal; the tables are not validated there ({ref}`reference-flux-based-fallback`).
 - **Empty cells with a `std::function`.** A `FluxBasedScheme` that asks for the tables calls its flux function with default-constructed `data.cells`; nothing detects a flux function that reads them ({ref}`reference-flux-based-fallback`).
 - **One thread on the tables.** The table loop does not use OpenMP ({ref}`reference-flux-based-costs`).
 - **Algebra around an erased kernel.** Composing an erased kernel calls it per interface; erase after composing ({ref}`reference-flux-based-algebra`).

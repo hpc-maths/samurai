@@ -534,18 +534,6 @@ namespace samurai
                           auto plain     = make_test_scheme<Field, 2>();
                           expect_same_up_to_round_off(evaluate(converted, input), evaluate(plain, input));
                       });
-
-        // a periodic mesh
-        with_adapted_field<2>(true,
-                              [&](auto& u)
-                              {
-                                  auto& mesh  = u.mesh();
-                                  using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                                  auto input  = make_input<Field>(mesh, 0.35);
-                                  auto legacy = make_test_scheme<Field, 2>();
-                                  auto typed  = kernel_scheme<Field, 2>();
-                                  expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
-                              });
     }
 
     // Two schemes with a kernel are added only if they read the same cells
@@ -595,8 +583,8 @@ namespace samurai
                       });
     }
 
-    // The tables are decided per direction: a periodic direction runs the legacy traversal, the others the tables
-    TEST(flux_kernel_scheme, tables_per_direction)
+    // A periodic direction runs on the tables, as the others
+    TEST(flux_kernel_scheme, tables_in_a_periodic_direction)
     {
         with_periodic_mesh({true, false},
                            [&](auto& mesh)
@@ -607,33 +595,35 @@ namespace samurai
                                auto typed  = kernel_scheme<Field, 2>();
                                expect_same_up_to_round_off(evaluate(typed, input), evaluate(legacy, input));
 
-                               EXPECT_FALSE(typed.flux_tables_report(0).used);
-                               EXPECT_TRUE(typed.flux_tables_report(0).requested);
-                               EXPECT_FALSE(typed.flux_tables_report(0).applicable);
-                               EXPECT_EQ(typed.flux_tables_report(0).reason, FluxTablesFallback::periodic_direction);
-                               EXPECT_TRUE(typed.flux_tables_report(1).used);
-                               EXPECT_EQ(typed.flux_tables_report(1).reason, FluxTablesFallback::none);
+                               for (std::size_t d = 0; d < 2; ++d)
+                               {
+                                   EXPECT_TRUE(typed.flux_tables_report(d).used) << "direction " << d;
+                                   EXPECT_EQ(typed.flux_tables_report(d).reason, FluxTablesFallback::none) << "direction " << d;
+                               }
                            });
     }
 
     // The fallback is observable and can warn once
     TEST(flux_kernel_scheme, fallback_report_and_warning)
     {
-        with_periodic_mesh({true, true},
-                           [&](auto& mesh)
-                           {
-                               using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
-                               auto input  = make_input<Field>(mesh, 0.15);
+        // fluxes at finer levels whose prediction reads 2 coarse cells across the interface: beyond a ghost width of 1
+        {
+            auto config = mesh_config<2>().min_level(2).max_level(5).max_stencil_radius(1).disable_minimal_ghost_width().disable_args_parse();
+            auto mesh = mra::make_mesh(Box<double, 2>({0., 0.}, {1., 1.}), config);
+            ASSERT_EQ(mesh.cfg().ghost_width(), 1);
+            using Field = VectorField<decltype(mesh), double, 2>;
+            auto input  = make_input<Field>(mesh, 0.15);
 
-                               auto typed = kernel_scheme<Field, 2>();
-                               typed.warn_on_flux_tables_fallback();
-                               testing::internal::CaptureStderr();
-                               evaluate(typed, input);
-                               evaluate(typed, input);
-                               const std::string warning = testing::internal::GetCapturedStderr();
-                               expect_fallback_in_every_direction(typed, FluxTablesFallback::periodic_direction);
-                               EXPECT_EQ(count_fallback_warnings(warning), 2u) << warning; // once per direction
-                           });
+            auto typed               = kernel_scheme<Field, 2>();
+            typed.finer_level_flux() = -1;
+            typed.warn_on_flux_tables_fallback();
+            testing::internal::CaptureStderr();
+            evaluate(typed, input);
+            evaluate(typed, input);
+            const std::string warning = testing::internal::GetCapturedStderr();
+            expect_fallback_in_every_direction(typed, FluxTablesFallback::prediction_beyond_ghosts);
+            EXPECT_EQ(count_fallback_warnings(warning), 2u) << warning; // once per direction
+        }
 
         with_box_mesh(1,
                       [&](auto& mesh)
@@ -641,7 +631,7 @@ namespace samurai
                           using Field = VectorField<std::decay_t<decltype(mesh)>, double, 2>;
                           auto input  = make_input<Field>(mesh, 0.15);
 
-                          // no warning, and the tables used, on a mesh that is not periodic
+                          // no warning, and the tables used, without fluxes at finer levels
                           auto quiet = kernel_scheme<Field, 2>();
                           quiet.warn_on_flux_tables_fallback();
                           testing::internal::CaptureStderr();
