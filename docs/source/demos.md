@@ -123,6 +123,7 @@ These demos need no extra CMake option.
 | `finite-volume-level-set-mra` | The same problem on a multiresolution mesh. See {doc}`tutorial/level_set`. |
 | `finite-volume-level-set-from-scratch` | The same problem with the schemes written in the program. |
 | `finite-volume-linear-convection-obstacle` | 2D convection in a domain with a hole. See {doc}`howto/geometry`. |
+| `finite-volume-obstacle-check` | The same problem with global values printed at the end, to check that an MPI run reproduces the sequential one on a domain with a hole; `--no-hole` removes the hole. |
 
 Run commands, from `build/demos/FiniteVolume`:
 
@@ -140,6 +141,7 @@ Run commands, from `build/demos/FiniteVolume`:
 ./finite-volume-level-set-mra --Tf 0.1
 ./finite-volume-level-set-from-scratch --Tf 0.1
 ./finite-volume-linear-convection-obstacle --Tf 0.3 --nfiles 1
+./finite-volume-obstacle-check --Tf 0.3
 ```
 
 ### Implicit schemes (PETSc)
