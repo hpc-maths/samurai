@@ -224,11 +224,20 @@ Finally, `update_neighbour_subdomain()` exchanges complete subdomain pyramids, f
 ### Reusing a neighbourhood
 
 When `Mesh_base(ca, ref_mesh)` constructs an adapted mesh, it can reuse `ref_mesh`'s neighbourhood.
-One global `all_reduce` checks that every rank has the same maximum-level subdomain and ghost reach as before.
+One global `all_reduce` checks that every rank has the same maximum-level subdomain as `ref_mesh`, and the same periodicity and ghost reach as those `ref_mesh`'s neighbourhood was found with.
 If so, neighbour ranks, boxes, and subdomains are copied; their cell arrays are received during finalization.
 Otherwise, discovery runs again.
 
 The reach must be checked because coarsening can expose a coarser local level and increase the physical reach even when the maximum-level subdomain is unchanged.
+The periodicity and the reach are compared with the values recorded at discovery, not with those of `ref_mesh`'s current configuration.
+That configuration can change after discovery through `cfg()`, and in the self-aliased form `mesh = {cells, mesh}` it is also the configuration of the new mesh:
+
+```cpp
+mesh.cfg().periodic(true);
+mesh = {mesh[mesh_id_t::cells], mesh};
+```
+
+Comparing current values would then always find them equal, and the periodic mesh would keep a neighbourhood found without the wrap.
 In a ten-adaptation run of the example, with the disk moving by $1/128$ per adaptation after the third, 9 meshes were constructed and 5 reused their neighbourhood.
 
 (reference-mpi-scope)=

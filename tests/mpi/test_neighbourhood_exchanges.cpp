@@ -410,6 +410,24 @@ namespace samurai
         EXPECT_TRUE_ALL_RANKS(every_ghost_wraps);
     }
 
+    // A mesh whose stencil radius was enlarged after it was built, through its configuration, finds
+    // the farther ranks that the larger ghost reach brings in. On a uniform level-5 mesh the reach
+    // goes from 6 cells (radius 1) to 12 cells (radius 4): with more than two ranks, the rows two ranks
+    // apart become neighbours.
+    TEST_F(neighbourhood_exchanges, a_mesh_whose_stencil_radius_was_enlarged_afterwards_finds_the_farther_ranks)
+    {
+        constexpr std::size_t level = 5;
+        constexpr int radius        = 4;
+        auto config                 = mesh_config<dim>().min_level(level).max_level(level).disable_args_parse();
+        auto mesh                   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+        mesh.cfg().max_stencil_radius(radius);
+        mesh = {mesh[mesh_id_t::cells], mesh};
+
+        auto wide_config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(radius).disable_args_parse();
+        auto wide_mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), wide_config);
+        EXPECT_TRUE_ALL_RANKS(neighbourhood_summary(mesh) == neighbourhood_summary(wide_mesh));
+    }
+
     // The boxes, the plan and what the rank holds of its neighbours follow the mesh through a swap
     TEST_F(neighbourhood_exchanges, boxes_and_plan_follow_the_swap)
     {
