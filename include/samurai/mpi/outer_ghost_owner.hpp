@@ -17,16 +17,16 @@ namespace samurai
 {
     /**
      * The ghosts of `level` outside a domain that is not a box that each cartesian direction gives the
-     * value of (see outer_layers_given_by_directions), from the cells this rank knows: its own and
-     * those its neighbours sent. The boundary cells a ghost faces lie within the ghost width of it, so
-     * every rank that holds the ghost knows them. Computed once per level for all the neighbours;
-     * empty on a box, where each ghost lies beyond a single face.
+     * value of (see outer_layers_given_by_directions), from the cells and the reference this rank
+     * knows: its own and those its neighbours sent. The boundary cells a ghost faces and the stencil
+     * of its extrapolation lie within the ghost width of it, so every rank that holds the ghost knows
+     * them. Computed once per level for all the neighbours; empty on a box, where each ghost lies
+     * beyond a single face.
      */
     template <class Mesh>
     auto outer_layers_given(const Mesh& mesh, std::size_t level)
     {
-        using mesh_id_t = typename Mesh::mesh_id_t;
-        using lca_t     = typename Mesh::lca_type;
+        using lca_t = typename Mesh::lca_type;
 
         if (mesh.domain().is_box())
         {
@@ -37,11 +37,11 @@ namespace samurai
                                                 outer_ghost_layers(mesh, level),
                                                 [&](auto&& g)
                                                 {
-                                                    g(mesh[mesh_id_t::cells]);
+                                                    g(mesh);
 #ifdef SAMURAI_WITH_MPI
                                                     for (const auto& neighbour : mesh.mpi_neighbourhood())
                                                     {
-                                                        g(neighbour.mesh[mesh_id_t::cells]);
+                                                        g(neighbour.mesh);
                                                     }
 #endif
                                                 });

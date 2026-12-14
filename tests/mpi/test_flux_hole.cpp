@@ -218,13 +218,52 @@ namespace
         return gather_cell_values(flux);
     }
 
-    // The convection flux of a field whose B.C. fills fewer ghost layers than the ghost width, on the
-    // mesh of make_multilevel_mesh_with_a_hole, gathered on rank 0, cell by cell
+    // The square [0, 18) x [0, 16) at level 3 without the hole [4, 14) x [4, 9), five rows high, at the
+    // levels 3 and 4, every cell on the rank `owner(level, i, j)` gives. The cells are of level 3,
+    // except the two rows above the hole, split into level 4: the domain is nowhere thinner than the
+    // ghost width.
     template <class Owner>
-    std::map<key_t, double> multilevel_flux(Owner owner, int refined_row = 12)
+    Mesh make_mesh_with_a_refined_face(Owner owner)
     {
-        auto mesh = make_multilevel_mesh_with_a_hole(owner, refined_row);
-        auto u    = samurai::make_scalar_field<double>("u", mesh);
+        mpi::communicator world;
+        Mesh::cl_type cl;
+        auto add = [&](std::size_t l, int i, int j)
+        {
+            if (owner(l, i, j) == world.rank())
+            {
+                cl[l][{j}].add_interval({i, i + 1});
+            }
+        };
+        for (int j = 0; j < 16; ++j)
+        {
+            for (int i = 0; i < 18; ++i)
+            {
+                const bool in_hole = i >= 4 && i < 14 && j >= 4 && j < 9;
+                const bool refined = i >= 4 && i < 14 && j >= 9 && j < 11;
+                if (refined)
+                {
+                    for (int jj = 2 * j; jj < 2 * j + 2; ++jj)
+                    {
+                        add(4, 2 * i, jj);
+                        add(4, 2 * i + 1, jj);
+                    }
+                }
+                else if (!in_hole)
+                {
+                    add(3, i, j);
+                }
+            }
+        }
+        return samurai::mra::make_mesh(
+            cl,
+            samurai::mesh_config<dim>().min_level(3).max_level(4).max_stencil_radius(3).scaling_factor(1.).disable_args_parse());
+    }
+
+    // The convection flux of a field whose B.C. fills fewer ghost layers than the ghost width,
+    // gathered on rank 0, cell by cell
+    std::map<key_t, double> dirichlet_1_flux(Mesh mesh)
+    {
+        auto u = samurai::make_scalar_field<double>("u", mesh);
         fill(u);
         samurai::make_bc<samurai::Dirichlet<1>>(u, 0.);
         samurai::update_ghost_mr(u);
@@ -237,24 +276,29 @@ namespace
         return gather_cell_values(flux);
     }
 
-    // Whether the cell (i, j) of `l` lies outside the domain of make_multilevel_mesh_with_a_hole
-    bool outside_multilevel_domain(std::size_t l, int i, int j)
+    // Whether the cell (i, j) of `l` lies outside the square [0, width) x [0, height) of level 3
+    // without the hole [hole_x0, hole_x1) x [hole_y0, hole_y1)
+    bool outside_domain(std::size_t l, int i, int j, std::array<int, 6> square_and_hole)
     {
+        const auto [width, height, hole_x0, hole_x1, hole_y0, hole_y1] = square_and_hole;
+
         const int s               = 1 << (l - 3); // cells of level l per cell of level 3
-        const bool outside_square = i < 0 || i >= 12 * s || j < 0 || j >= 12 * s;
-        const bool in_hole        = i >= 4 * s && i < 8 * s && j >= 4 * s && j < 8 * s;
+        const bool outside_square = i < 0 || i >= width * s || j < 0 || j >= height * s;
+        const bool in_hole        = i >= hole_x0 * s && i < hole_x1 * s && j >= hole_y0 * s && j < hole_y1 * s;
         return outside_square || in_hole;
     }
 
+    // The domains of make_multilevel_mesh_with_a_hole and make_mesh_with_a_refined_face
+    constexpr std::array<int, 6> multilevel_domain   = {12, 12, 4, 8, 4, 8};
+    constexpr std::array<int, 6> refined_face_domain = {18, 16, 4, 14, 4, 9};
+
     // The values that each rank holds after the ghost update in the ghosts outside the domain that the
-    // flux of one of its cells reads, i.e. within the stencil radius of the cell along an axis, on the
-    // mesh of make_multilevel_mesh_with_a_hole, gathered on rank 0. A ghost read by several ranks
-    // appears once per rank.
-    template <class Owner>
-    std::multimap<key_t, double> multilevel_outer_ghosts_read_by_the_flux(Owner owner, int refined_row)
+    // flux of one of its cells reads, i.e. within the stencil radius of the cell along an axis, with
+    // the B.C. of dirichlet_1_flux, gathered on rank 0. A ghost read by several ranks appears once per
+    // rank.
+    std::multimap<key_t, double> outer_ghosts_read_by_the_flux(Mesh mesh, std::array<int, 6> domain)
     {
-        auto mesh = make_multilevel_mesh_with_a_hole(owner, refined_row);
-        auto u    = samurai::make_scalar_field<double>("u", mesh);
+        auto u = samurai::make_scalar_field<double>("u", mesh);
         fill(u);
         samurai::make_bc<samurai::Dirichlet<1>>(u, 0.);
         samurai::update_ghost_mr(u);
@@ -273,7 +317,7 @@ namespace
                                                 std::pair{i,     j + k}
                                        })
                                        {
-                                           if (k != 0 && outside_multilevel_domain(cell.level, gi, gj))
+                                           if (k != 0 && outside_domain(cell.level, gi, gj, domain))
                                            {
                                                local.push_back(static_cast<double>(cell.level));
                                                local.push_back(gi);
@@ -433,8 +477,8 @@ TEST_F(flux_hole, flux_on_a_domain_builder_mesh_is_the_sequential_one)
 // children of (7, 13).
 TEST_F(flux_hole, flux_with_a_corner_ghost_predicted_from_another_rank_is_the_sequential_one)
 {
-    auto oracle = multilevel_flux(all_cells_on_rank_0);
-    auto test   = multilevel_flux(above_the_hole_on_rank_1);
+    auto oracle = dirichlet_1_flux(make_multilevel_mesh_with_a_hole(all_cells_on_rank_0));
+    auto test   = dirichlet_1_flux(make_multilevel_mesh_with_a_hole(above_the_hole_on_rank_1));
     expect_same_flux(oracle, test);
 }
 
@@ -447,7 +491,47 @@ TEST_F(flux_hole, flux_with_a_corner_ghost_predicted_from_another_rank_is_the_se
 TEST_F(flux_hole, outer_ghost_written_by_one_direction_only_is_the_sequential_one)
 {
     constexpr int refined_row = 14;
-    expect_same_ghosts(multilevel_outer_ghosts_read_by_the_flux(all_cells_on_rank_0, refined_row),
-                       multilevel_outer_ghosts_read_by_the_flux(above_the_hole_on_rank_1, refined_row));
-    expect_same_flux(multilevel_flux(all_cells_on_rank_0, refined_row), multilevel_flux(above_the_hole_on_rank_1, refined_row));
+    expect_same_ghosts(
+        outer_ghosts_read_by_the_flux(make_multilevel_mesh_with_a_hole(all_cells_on_rank_0, refined_row), multilevel_domain),
+        outer_ghosts_read_by_the_flux(make_multilevel_mesh_with_a_hole(above_the_hole_on_rank_1, refined_row), multilevel_domain));
+    expect_same_flux(dirichlet_1_flux(make_multilevel_mesh_with_a_hole(all_cells_on_rank_0, refined_row)),
+                     dirichlet_1_flux(make_multilevel_mesh_with_a_hole(above_the_hole_on_rank_1, refined_row)));
+}
+
+// The two rows above a hole five rows high split into level 4, the cells above the hole on rank 1
+// (see make_mesh_with_a_refined_face). The ghosts (7, 6) to (10, 6) of level 3 lie in the third layer
+// above the boundary cells (x, 3) under the hole and in the third layer below the ghosts (x, 9) of
+// level 3 that cover the refined cells. The direction -y comes last, but does not write them: the
+// extrapolation from these ghosts needs the whole stencil, and (x, 7) is not in the mesh, out of
+// reach of the cells of level 3. The direction +y gives their value, on the rank of the cells under
+// the hole, and the flux in y of these cells reads it.
+TEST_F(flux_hole, outer_ghost_beyond_an_incomplete_extrapolation_stencil_is_the_sequential_one)
+{
+    // the cells above the hole on rank 1, and when there are enough ranks, those left of the hole on
+    // rank 2 and those right of it on rank 3
+    auto above_on_rank_1 = [](std::size_t l, int i, int j)
+    {
+        const int size = mpi::communicator().size();
+        // the centre of the cell, in cells of level 3
+        const double scale = 1. / static_cast<double>(1 << (l - 3));
+        const double x     = (i + 0.5) * scale;
+        const double y     = (j + 0.5) * scale;
+        if (y > 9)
+        {
+            return 1;
+        }
+        if (size > 2 && x < 4)
+        {
+            return 2;
+        }
+        if (size > 3 && x > 14)
+        {
+            return 3;
+        }
+        return 0;
+    };
+    expect_same_ghosts(outer_ghosts_read_by_the_flux(make_mesh_with_a_refined_face(all_cells_on_rank_0), refined_face_domain),
+                       outer_ghosts_read_by_the_flux(make_mesh_with_a_refined_face(above_on_rank_1), refined_face_domain));
+    expect_same_flux(dirichlet_1_flux(make_mesh_with_a_refined_face(all_cells_on_rank_0)),
+                     dirichlet_1_flux(make_mesh_with_a_refined_face(above_on_rank_1)));
 }

@@ -39,7 +39,7 @@ namespace samurai
             const auto& mesh = field.mesh();
             if (!mesh.domain().is_box())
             {
-                return static_cast<std::size_t>(mesh.ghost_width() + 1) / 2;
+                return outer_half_ghost_width(mesh);
             }
             return (bc_ghost_layers(field) + 1) / 2;
         }
@@ -136,7 +136,7 @@ namespace samurai
     {
         const auto bc_ghosts     = detail::bc_prediction_table<Field::dim>();
         const auto outer_width   = detail::prediction_outer_width(field);
-        const auto parent_layers = outer_width == 0 ? detail::bc_ghost_layers(field) : (outer_width + 1) / 2;
+        const auto parent_layers = outer_width == 0 ? detail::bc_ghost_layers(field) : detail::outer_half_ghost_width(field.mesh());
         for_each_entry(field.mesh(),
                        bc_ghosts(pred_level, direction, parent_layers, outer_width),
                        [&](const auto& parent_and_ghost)

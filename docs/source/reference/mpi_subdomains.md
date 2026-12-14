@@ -350,9 +350,11 @@ Interface cells lie inside the global domain and belong to a neighbouring rank. 
 The computing rank computes the value and sends it to the ranks that store the ghost.
 
 On a domain that is not a box, a ghost at a re-entrant corner (the corner of a hole) lies within the ghost width of the faces of several directions.
-In one process, `update_outer_ghosts` handles the directions in the order +x, -x, +y, -y (+z, -z), and a direction writes the ghost only when its boundary cell is fine enough: at the iteration of the ghost's level when that cell is of the same level or finer (boundary condition, extrapolation, projection of the boundary condition), and at the iteration of the level below when it is one level coarser (prediction).
+In one process, `update_outer_ghosts` handles the directions in the order +x, -x, +y, -y (+z, -z), and a direction writes the ghost only when its write tables select it.
+At the iteration of the ghost's level, the boundary condition and the extrapolation beyond its layers write it when it faces a boundary cell of that level, the projection of the boundary condition when it faces a finer boundary cell, and the extrapolation from an inner ghost that covers finer boundary cells only when the whole extrapolation stencil is in the reference.
+At the iteration of the level below, the prediction writes it when its parent faces a boundary cell one level coarser.
 The direction that writes the ghost last gives its value, and its computing rank is the rank of the boundary cell of that direction; a ghost no direction writes goes to the last direction whose outer layer holds it.
-`outer_layers_given_by_directions` computes these ghosts from the cells, those of the rank and those its neighbours sent, so that the rule depends on the mesh only, not on the boundary conditions of the field.
+`outer_layers_given_by_directions` computes these ghosts with the selections of the write tables (`detail::outer_layer_written_in_direction`), from the cells and the reference of the rank and those its neighbours sent, so that the rule depends on the mesh only, not on the boundary conditions of the field.
 
 For an AMR mesh, `update_ghost` performs no subdomain exchange.
 
