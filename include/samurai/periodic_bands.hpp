@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 
 #include <xtensor/containers/xfixed.hpp>
@@ -16,6 +17,12 @@ namespace samurai::detail
     // The cells of `level` within the ghost width of the lower (min) and
     // upper (max) faces of the domain in the direction d, below the face
     // (_m) and above it (_p), and the translation from one face to the other.
+    //
+    // Across the other directions, the bands only span the reference cells
+    // of `mesh` at `level`, not the whole domain: the domain is global and
+    // grows with the number of ranks. A ghost and its image share their
+    // coordinates across these directions, so for_each_pair finds every pair
+    // as long as `ghosts` or `images` is the reference cells of `mesh`.
     template <class Mesh>
     struct PeriodicBands
     {
@@ -46,6 +53,26 @@ namespace samurai::detail
                 max_corner[k] = (max_indices[k] >> delta_l) + ghost_width;
             }
             shift = mesh.periodic_shift(level, d);
+
+            const auto& cells = mesh[Mesh::mesh_id_t::reference][level];
+            if (cells.empty())
+            {
+                return;
+            }
+            const auto cells_min = cells.min_indices();
+            const auto cells_max = cells.max_indices();
+            for (std::size_t k = 0; k < dim; ++k)
+            {
+                if (k != d)
+                {
+                    min_corner[k] = std::max(min_corner[k], cells_min[k]);
+                    max_corner[k] = std::min(max_corner[k], cells_max[k]);
+                    if (min_corner[k] >= max_corner[k])
+                    {
+                        return;
+                    }
+                }
+            }
 
             auto band = [&](value_t start)
             {
