@@ -25,6 +25,7 @@
 #include "mesh_config.hpp"
 #include "mpi/exchange_plan.hpp"
 #include "mpi/level_bounding_boxes.hpp"
+#include "mpi/neighbour_exchange.hpp"
 #include "mpi/neighbourhood_scope.hpp"
 #include "mpi/outer_ghost_owner.hpp"
 #include "petsc/cell_ownership.hpp"
@@ -1494,29 +1495,20 @@ namespace samurai
             return;
         }
         // send/recv the meshes of the neighbouring subdomains
-        mpi::communicator world;
-        std::vector<mpi::request> req;
-
-        boost::mpi::packed_oarchive::buffer_type buffer;
-        boost::mpi::packed_oarchive oa(world, buffer);
-        oa << derived_cast();
-
-        std::transform(m_mpi_neighbourhood.cbegin(),
-                       m_mpi_neighbourhood.cend(),
-                       std::back_inserter(req),
-                       [&](const auto& neighbour)
-                       {
-                           return world.isend(neighbour.rank, neighbour.rank, buffer);
-                       });
-
-        for (auto& neighbour : m_mpi_neighbourhood)
-        {
-            world.recv(neighbour.rank, world.rank(), neighbour.mesh);
-            neighbour.mesh.m_domain = m_domain;  // the same on every rank, so not sent
-            neighbour.mesh.clear_entry_tables(); // the cells were received in place
-        }
-
-        mpi::wait_all(req.begin(), req.end());
+        exchange_same_with_neighbours(
+            m_mpi_neighbourhood,
+            NeighbourMessageTag::receiver_rank(),
+            [&](auto& oa)
+            {
+                oa << derived_cast();
+            },
+            [&](auto& ia, std::size_t k)
+            {
+                auto& neighbour = m_mpi_neighbourhood[k];
+                ia >> neighbour.mesh;
+                neighbour.mesh.m_domain = m_domain;  // the same on every rank, so not sent
+                neighbour.mesh.clear_entry_tables(); // the cells were received in place
+            });
         m_neighbour_meshes = NeighbourMeshExtent::full;
 
 #ifdef SAMURAI_WITH_PETSC
@@ -1541,34 +1533,25 @@ namespace samurai
         {
             return;
         }
-        // send/recv the meshes of the neighbouring subdomains
-        mpi::communicator world;
-        std::vector<mpi::request> req;
-
-        boost::mpi::packed_oarchive::buffer_type buffer;
-        boost::mpi::packed_oarchive oa(world, buffer);
-        oa << derived_cast().m_subdomain;
-
-        std::transform(m_mpi_neighbourhood.cbegin(),
-                       m_mpi_neighbourhood.cend(),
-                       std::back_inserter(req),
-                       [&](const auto& neighbour)
-                       {
-                           return world.isend(neighbour.rank, neighbour.rank, buffer);
-                       });
-
-        for (auto& neighbour : m_mpi_neighbourhood)
-        {
-            world.recv(neighbour.rank, world.rank(), neighbour.mesh.m_subdomain);
-            neighbour.boxes         = level_bounding_boxes(neighbour.mesh.m_subdomain);
-            neighbour.mesh.m_domain = m_domain;
-            neighbour.mesh.clear_entry_tables(); // the subdomain was received in place
+        // send/recv the subdomains of the neighbours
+        exchange_same_with_neighbours(
+            m_mpi_neighbourhood,
+            NeighbourMessageTag::receiver_rank(),
+            [&](auto& oa)
+            {
+                oa << derived_cast().m_subdomain;
+            },
+            [&](auto& ia, std::size_t k)
+            {
+                auto& neighbour = m_mpi_neighbourhood[k];
+                ia >> neighbour.mesh.m_subdomain;
+                neighbour.boxes         = level_bounding_boxes(neighbour.mesh.m_subdomain);
+                neighbour.mesh.m_domain = m_domain;
+                neighbour.mesh.clear_entry_tables(); // the subdomain was received in place
 #ifdef SAMURAI_WITH_PETSC
-            neighbour.mesh.compute_gravity_center();
+                neighbour.mesh.compute_gravity_center();
 #endif
-        }
-
-        mpi::wait_all(req.begin(), req.end());
+            });
 #endif
         check_neighbour_geometry_kept();
     }
@@ -1632,16 +1615,11 @@ namespace samurai
         {
             return;
         }
-        mpi::communicator world;
         const auto scope = neighbourhood_scope();
 
-        std::vector<boost::mpi::packed_oarchive::buffer_type> buffers(m_mpi_neighbourhood.size());
-        std::vector<mpi::request> req;
-        req.reserve(m_mpi_neighbourhood.size());
-        for (std::size_t k = 0; k < m_mpi_neighbourhood.size(); ++k)
+        auto write = [&](auto& oa, std::size_t k)
         {
             const auto& neighbour = m_mpi_neighbourhood[k];
-            boost::mpi::packed_oarchive oa(world, buffers[k]);
             oa << included;
             for (std::size_t id = 0; id < mesh_t::size; ++id)
             {
@@ -1670,14 +1648,11 @@ namespace samurai
             {
                 oa << m_config;
             }
-            req.push_back(world.isend(neighbour.rank, neighbour.rank, buffers[k]));
-        }
+        };
 
-        for (auto& neighbour : m_mpi_neighbourhood)
+        auto read = [&](auto& ia, std::size_t k)
         {
-            boost::mpi::packed_oarchive::buffer_type received;
-            world.recv(neighbour.rank, world.rank(), received);
-            boost::mpi::packed_iarchive ia(world, received);
+            auto& neighbour  = m_mpi_neighbourhood[k];
             std::size_t sent = 0;
             ia >> sent;
             for (std::size_t id = 0; id < mesh_t::size; ++id)
@@ -1692,9 +1667,9 @@ namespace samurai
                 ia >> neighbour.mesh.m_config;
             }
             neighbour.mesh.clear_entry_tables(); // the cells were received in place
-        }
+        };
 
-        mpi::wait_all(req.begin(), req.end());
+        exchange_with_neighbours(m_mpi_neighbourhood, NeighbourMessageTag::receiver_rank(), write, read);
         m_neighbour_meshes = NeighbourMeshExtent::halo;
 #endif
     }
@@ -1734,28 +1709,19 @@ namespace samurai
             check_neighbour_geometry_kept();
             return;
         }
-        mpi::communicator world;
-        std::vector<mpi::request> req;
-
-        boost::mpi::packed_oarchive::buffer_type buffer;
-        boost::mpi::packed_oarchive oa(world, buffer);
-        oa << derived_cast()[mesh_id];
-
-        std::transform(m_mpi_neighbourhood.cbegin(),
-                       m_mpi_neighbourhood.cend(),
-                       std::back_inserter(req),
-                       [&](const auto& neighbour)
-                       {
-                           return world.isend(neighbour.rank, neighbour.rank, buffer);
-                       });
-
-        for (auto& neighbour : m_mpi_neighbourhood)
-        {
-            world.recv(neighbour.rank, world.rank(), neighbour.mesh[mesh_id]);
-            neighbour.mesh.clear_entry_tables(); // the cells were received in place
-        }
-
-        mpi::wait_all(req.begin(), req.end());
+        exchange_same_with_neighbours(
+            m_mpi_neighbourhood,
+            NeighbourMessageTag::receiver_rank(),
+            [&](auto& oa)
+            {
+                oa << derived_cast()[mesh_id];
+            },
+            [&](auto& ia, std::size_t k)
+            {
+                auto& neighbour = m_mpi_neighbourhood[k];
+                ia >> neighbour.mesh[mesh_id];
+                neighbour.mesh.clear_entry_tables(); // the cells were received in place
+            });
 #endif // SAMURAI_WITH_MPI
         check_neighbour_geometry_kept();
     }
