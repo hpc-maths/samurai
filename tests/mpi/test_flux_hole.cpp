@@ -44,7 +44,7 @@ namespace
     constexpr std::size_t level = 4;
     using Mesh                  = samurai::MRMesh<samurai::mesh_config<dim>>;
     using mesh_id_t             = Mesh::mesh_id_t;
-    using key_t                 = std::array<int, 2>;
+    using key_t                 = std::array<int, 3>; // level, i, j
 
     // The cells [0, 16) x [0, 16) without the hole [4, 12) x [4, 12), split by rows between the
     // ranks before the load balancing puts them where the test wants them.
@@ -84,6 +84,59 @@ namespace
             samurai::mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(3).scaling_factor(1.).disable_args_parse());
     }
 
+    // The square [0, 12)^2 at level 3 without the hole [4, 8)^2, at the levels 3 to 5, every cell on
+    // the rank `owner(level, i, j)` gives. The cells are of level 3, except the column x = 3 left of
+    // the hole, split into level 4, and its cell (7, 12) of level 4, split into level 5. The boundary
+    // cell (4, 8) of level 3 above the hole faces the top left corner of the hole; the cell (7, 13) of
+    // level 4 left of the hole is three rows of level 4 below it. The hole is two cells of level 3
+    // from the sides of the square, so that the domain is nowhere thinner than the ghost width.
+    template <class Owner>
+    Mesh make_multilevel_mesh_with_a_hole(Owner owner)
+    {
+        mpi::communicator world;
+        Mesh::cl_type cl;
+        auto add = [&](std::size_t l, int i, int j)
+        {
+            if (owner(l, i, j) == world.rank())
+            {
+                cl[l][{j}].add_interval({i, i + 1});
+            }
+        };
+        for (int j = 0; j < 12; ++j)
+        {
+            for (int i = 0; i < 12; ++i)
+            {
+                const bool in_hole = i >= 4 && i < 8 && j >= 4 && j < 8;
+                const bool refined = i == 3 && j >= 4 && j < 8;
+                if (!in_hole && !refined)
+                {
+                    add(3, i, j);
+                }
+            }
+        }
+        for (int j = 8; j < 16; ++j)
+        {
+            for (int i = 6; i < 8; ++i)
+            {
+                if (i == 7 && j == 12)
+                {
+                    for (int jj = 2 * j; jj < 2 * j + 2; ++jj)
+                    {
+                        add(5, 2 * i, jj);
+                        add(5, 2 * i + 1, jj);
+                    }
+                }
+                else
+                {
+                    add(4, i, j);
+                }
+            }
+        }
+        return samurai::mra::make_mesh(
+            cl,
+            samurai::mesh_config<dim>().min_level(3).max_level(5).max_stencil_radius(3).scaling_factor(1.).disable_args_parse());
+    }
+
     // A field that differs from cell to cell, so that two B.C. give two values in the corner ghosts
     double cell_value(int i, int j)
     {
@@ -99,6 +152,44 @@ namespace
                                {
                                    u[cell] = cell_value(cell.indices[0], cell.indices[1]);
                                });
+    }
+
+    // The values of `field` in the cells of its mesh, gathered on rank 0, cell by cell
+    template <class Field>
+    std::map<key_t, double> gather_cell_values(const Field& field)
+    {
+        const auto& mesh = field.mesh();
+        std::vector<double> local;
+        samurai::for_each_cell(mesh[mesh_id_t::cells],
+                               [&](const auto& cell)
+                               {
+                                   local.push_back(static_cast<double>(cell.level));
+                                   local.push_back(cell.indices[0]);
+                                   local.push_back(cell.indices[1]);
+                                   local.push_back(field[cell]);
+                               });
+        mpi::communicator world;
+        std::vector<std::vector<double>> all;
+        mpi::gather(world, local, all, 0);
+
+        // a cell held by two ranks would appear twice: it is dropped, and the comparison fails
+        std::map<key_t, double> values;
+        std::map<key_t, int> holders;
+        for (const auto& chunk : all)
+        {
+            for (std::size_t k = 0; k < chunk.size(); k += 4)
+            {
+                const key_t key{static_cast<int>(chunk[k]), static_cast<int>(chunk[k + 1]), static_cast<int>(chunk[k + 2])};
+                values[key] = chunk[k + 3];
+                ++holders[key];
+            }
+        }
+        std::erase_if(values,
+                      [&](const auto& entry)
+                      {
+                          return holders[entry.first] != 1;
+                      });
+        return values;
     }
 
     // The convection flux of the field once the cells are where `strategy` puts them, gathered on
@@ -123,36 +214,26 @@ namespace
         auto flux                                   = samurai::make_scalar_field<double>("flux", mesh);
         flux                                        = conv(u);
 
-        std::vector<double> local;
-        samurai::for_each_cell(mesh[mesh_id_t::cells],
-                               [&](const auto& cell)
-                               {
-                                   local.push_back(cell.indices[0]);
-                                   local.push_back(cell.indices[1]);
-                                   local.push_back(flux[cell]);
-                               });
-        mpi::communicator world;
-        std::vector<std::vector<double>> all;
-        mpi::gather(world, local, all, 0);
+        return gather_cell_values(flux);
+    }
 
-        // a cell held by two ranks would appear twice: it is dropped, and the comparison fails
-        std::map<key_t, double> values;
-        std::map<key_t, int> holders;
-        for (const auto& chunk : all)
-        {
-            for (std::size_t k = 0; k < chunk.size(); k += 3)
-            {
-                const key_t key{static_cast<int>(chunk[k]), static_cast<int>(chunk[k + 1])};
-                values[key] = chunk[k + 2];
-                ++holders[key];
-            }
-        }
-        std::erase_if(values,
-                      [&](const auto& entry)
-                      {
-                          return holders[entry.first] != 1;
-                      });
-        return values;
+    // The convection flux of a field whose B.C. fills fewer ghost layers than the ghost width, on the
+    // mesh of make_multilevel_mesh_with_a_hole, gathered on rank 0, cell by cell
+    template <class Owner>
+    std::map<key_t, double> multilevel_flux(Owner owner)
+    {
+        auto mesh = make_multilevel_mesh_with_a_hole(owner);
+        auto u    = samurai::make_scalar_field<double>("u", mesh);
+        fill(u);
+        samurai::make_bc<samurai::Dirichlet<1>>(u, 0.);
+        samurai::update_ghost_mr(u);
+
+        const samurai::VelocityVector<dim> velocity = {1., -1.};
+        auto conv                                   = samurai::make_convection_weno5<decltype(u)>(velocity);
+        auto flux                                   = samurai::make_scalar_field<double>("flux", mesh);
+        flux                                        = conv(u);
+
+        return gather_cell_values(flux);
     }
 
     void expect_same_flux(const std::map<key_t, double>& oracle, const std::map<key_t, double>& test)
@@ -167,8 +248,8 @@ namespace
                 auto it = test.find(key);
                 if (it == test.end() || std::abs(it->second - value) > 1e-12 * std::max(1., std::abs(value)))
                 {
-                    std::cerr << "cell (" << key[0] << ", " << key[1] << "): flux " << (it == test.end() ? 0. : it->second)
-                              << " instead of " << value << std::endl;
+                    std::cerr << "cell (" << key[1] << ", " << key[2] << ") of level " << key[0] << ": flux "
+                              << (it == test.end() ? 0. : it->second) << " instead of " << value << std::endl;
                     same = false;
                 }
             }
@@ -220,5 +301,45 @@ TEST_F(flux_hole, flux_on_a_domain_builder_mesh_is_the_sequential_one)
 {
     auto oracle = flux_after(all_on_rank_0);
     auto test   = flux_after(stay_in_place, &make_mesh_from_a_domain_builder);
+    expect_same_flux(oracle, test);
+}
+
+// Levels 3 to 5, a B.C. of one layer for a ghost width of three, and the cells above the hole on
+// rank 1 (see make_multilevel_mesh_with_a_hole). The ghost (8, 13) of level 4 right of the cell
+// (7, 13) lies beyond the left face of the hole and three rows below its top face: the direction -y
+// fills it last, by the prediction of its parent (4, 6) of level 3, in the second layer below the
+// boundary cell (4, 8) of rank 1. When it is predicted, this parent must hold the extrapolation in
+// -y, not the value the B.C. in x left there, which only the rank of the cell (7, 13) computes. The
+// flux in y of the cells of level 5 below (7, 13) reads the ghost through the prediction of the
+// children of (7, 13).
+TEST_F(flux_hole, flux_with_a_corner_ghost_predicted_from_another_rank_is_the_sequential_one)
+{
+    auto oracle = multilevel_flux(
+        [](std::size_t, int, int)
+        {
+            return 0;
+        });
+    auto test = multilevel_flux(
+        [](std::size_t l, int i, int j)
+        {
+            const int size = mpi::communicator().size();
+            // the centre of the cell, in cells of level 3
+            const double scale = 1. / static_cast<double>(1 << (l - 3));
+            const double x     = (i + 0.5) * scale;
+            const double y     = (j + 0.5) * scale;
+            if (y > 8)
+            {
+                return 1;
+            }
+            if (size > 2 && y < 4)
+            {
+                return 2;
+            }
+            if (size > 3 && x > 8)
+            {
+                return 3;
+            }
+            return 0;
+        });
     expect_same_flux(oracle, test);
 }

@@ -250,9 +250,10 @@ namespace samurai
         }
         project_outer_corners_below(level, field);
 
-        // Direction after direction, apply the B.C. at the same level as the
-        // cells, project and predict them to the levels around, and fill the
-        // ghost layers beyond those of the B.C. by polynomial extrapolation.
+        // Direction after direction, project the B.C. from the level above,
+        // apply it at the same level as the cells, fill the ghost layers
+        // beyond those of the B.C. by polynomial extrapolation, and predict
+        // them to the level above.
         // At a re-entrant corner, where the outer layers of several directions
         // overlap, the last direction gives the value of the ghost whatever
         // the B.C.: it is the rule that tells which rank fills such a ghost
@@ -272,16 +273,20 @@ namespace samurai
                         // Apply the B.C. at the same level as the cells
                         apply_field_bc(level, direction, field);
                     }
-                    if (level < mesh.max_level() && level >= mesh.min_level())
-                    {
-                        // Predict the B.C. to level+1 (prediction of order 0, which is the same as a projection)
-                        predict_bc(level + 1, direction, field);
-                    }
                     if (level >= mesh.min_level())
                     {
                         // If the B.C. doesn't fill all the ghost layers, we use polynomial extrapolation
                         // to fill the remaining layers
                         update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
+                    }
+                    if (level < mesh.max_level() && level >= mesh.min_level())
+                    {
+                        // Predict the B.C. to level+1 (prediction of order 0, which is the same as a projection).
+                        // After the extrapolation: outside a domain that is not a box, the parents lie in half
+                        // the ghost width, beyond the layers of the B.C. when it fills fewer, and must hold the
+                        // value of this direction, not the one an earlier direction left at a re-entrant corner,
+                        // which another rank computes under MPI.
+                        predict_bc(level + 1, direction, field);
                     }
                 }
             });
