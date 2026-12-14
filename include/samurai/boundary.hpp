@@ -432,10 +432,10 @@ namespace samurai
                 using mesh_id_t = typename Mesh::mesh_id_t;
                 using lcl_t     = typename Mesh::lcl_type;
 
-                lcl_t cells(level, mesh.origin_point(), mesh.scaling_factor());
-                lcl_t coarser_cells(level > 0 ? level - 1 : 0, mesh.origin_point(), mesh.scaling_factor());
-                lcl_t union_cells(level, mesh.origin_point(), mesh.scaling_factor());
-                lcl_t reference(level, mesh.origin_point(), mesh.scaling_factor());
+                lcl_t gathered_cells(level, mesh.origin_point(), mesh.scaling_factor());
+                lcl_t gathered_coarser_cells(level > 0 ? level - 1 : 0, mesh.origin_point(), mesh.scaling_factor());
+                lcl_t gathered_union_cells(level, mesh.origin_point(), mesh.scaling_factor());
+                lcl_t gathered_reference(level, mesh.origin_point(), mesh.scaling_factor());
                 auto add = [](lcl_t& lcl, auto&& set)
                 {
                     set(
@@ -447,21 +447,21 @@ namespace samurai
                 for_each_mesh(
                     [&](const auto& m)
                     {
-                        add(cells, self(m[mesh_id_t::cells][level]));
+                        add(gathered_cells, self(m[mesh_id_t::cells][level]));
                         if (level > 0)
                         {
-                            add(coarser_cells, self(m[mesh_id_t::cells][level - 1]));
+                            add(gathered_coarser_cells, self(m[mesh_id_t::cells][level - 1]));
                         }
                         for (std::size_t l = level + 1; l <= mesh.max_level(); ++l)
                         {
-                            add(union_cells, self(m[mesh_id_t::cells][l]).on(level));
+                            add(gathered_union_cells, self(m[mesh_id_t::cells][l]).on(level));
                         }
-                        add(reference, self(m[mesh_id_t::reference][level]));
+                        add(gathered_reference, self(m[mesh_id_t::reference][level]));
                     });
-                m_cells         = lca_t(cells);
-                m_coarser_cells = lca_t(coarser_cells);
-                m_union         = lca_t(union_cells);
-                m_reference     = lca_t(reference);
+                m_cells         = lca_t(gathered_cells);
+                m_coarser_cells = lca_t(gathered_coarser_cells);
+                m_union         = lca_t(gathered_union_cells);
+                m_reference     = lca_t(gathered_reference);
             }
 
             const lca_t& cells(std::size_t level) const
