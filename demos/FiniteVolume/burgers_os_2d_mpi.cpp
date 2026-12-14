@@ -210,15 +210,12 @@ int main(int argc, char* argv[])
     auto middle = xt::eval(0.5 * (box.min_corner() + box.max_corner()));
     middle += 0.25;
 
-    // Initial solution
-    auto initial_solution = [&](const auto& cell)
+    // Initial solution, as a function of a point: the field holds its cell averages
+    auto initial_solution = [&](const auto& x)
     {
         double coef      = 0.5;
         double stiffness = 50.;
-        u[cell]          = coef
-                * std::exp(-stiffness
-                           * ((cell.center(0) - middle(0)) * (cell.center(0) - middle(0))
-                              + (cell.center(1) - middle(1)) * (cell.center(1) - middle(1))));
+        return coef * std::exp(-stiffness * ((x[0] - middle(0)) * (x[0] - middle(0)) + (x[1] - middle(1)) * (x[1] - middle(1))));
     };
 
     auto MRadaptation = samurai::make_MRAdapt(u);

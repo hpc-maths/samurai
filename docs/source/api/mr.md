@@ -8,7 +8,7 @@ For how to adapt a mesh in a time loop, see the {doc}`adaptation how-to <../howt
 
 ## Adaptation criterion
 
-`samurai::mra_config` stores four values, set with chained setters and read with the getters of the same name:
+`samurai::mra_config` stores five values, set with chained setters and read with the getters of the same name:
 
 | Setter | Default | Command-line option |
 | --- | --- | --- |
@@ -16,6 +16,7 @@ For how to adapt a mesh in a time loop, see the {doc}`adaptation how-to <../howt
 | `regularity(double)` | `1` | `--mr-reg` |
 | `relative_detail(bool)` | `false` | `--mr-rel-detail` |
 | `max_iterations(std::size_t)` | unbounded | none |
+| `initial_refinement_margin(double)` | `4` | none |
 
 Each call of the adaptation calls `parse_args()` on the configuration, so the command-line options replace the values set in the code.
 `max_iterations` has no command-line option, so that it cannot also limit the initial adaptation.
@@ -45,7 +46,8 @@ The adaptation calls them when the program runs with `--refine-boundary`, the se
 A call to the `samurai::Adapt` object repeats the tagging and the mesh update up to `min(max_iterations, max_level - min_level)` times, and stops as soon as the mesh no longer changes.
 The fields passed after the configuration follow the new mesh without driving the adaptation.
 The overload that takes `eps` and `regularity` as numbers is deprecated.
-`adapt_to_initial_condition` builds the adapted mesh of an initial condition from a coarse mesh: it alternates the evaluation of the initial condition on the cells and passes that only refine, then coarsens with a call of the adaptation.
+`adapt_to_initial_condition` builds the adapted mesh of an initial condition, given as a function of a point, from a coarse mesh: passes that only refine, then passes that coarsen one level at a time from the finest, with the cell averages of the initial condition computed again after each change.
+The cells and the values do not depend on the start level.
 
 ```{doxygenclass} samurai::Adapt
 :members:

@@ -1,6 +1,9 @@
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -376,29 +379,45 @@ namespace samurai
     namespace
     {
         constexpr std::size_t initial_min_level = 2;
-        constexpr std::size_t initial_max_level = 7;
 
-        // A Gaussian bump in [0, 1]^dim, off the centre so that it is not aligned with the coarse cells.
+        // The functions on which a start from a coarse mesh and a start from the max level are compared.
         template <std::size_t dim>
-        double initial_bump(const auto& cell)
+        double sq_dist(const auto& x, const std::array<double, 3>& c)
         {
-            const auto x = cell.center();
-            double r2    = 0.;
+            double r2 = 0.;
             for (std::size_t d = 0; d < dim; ++d)
             {
-                r2 += (x[d] - 0.4) * (x[d] - 0.4);
+                r2 += (x[d] - c[d]) * (x[d] - c[d]);
             }
-            return std::exp(-50. * r2);
+            return r2;
         }
 
-        // In 3D, the uniform mesh at level 7 would make the test slow.
         template <std::size_t dim>
-        auto initial_mesh_config()
+        double bump(const auto& x)
         {
-            return mesh_config<dim>()
-                .min_level(initial_min_level)
-                .max_level(dim == 3 ? initial_max_level - 2 : initial_max_level)
-                .disable_args_parse();
+            return std::exp(-50. * sq_dist<dim>(x, {0.4, 0.4, 0.45}));
+        }
+
+        template <std::size_t dim>
+        double sharp_bump(const auto& x)
+        {
+            return std::exp(-500. * sq_dist<dim>(x, {0.4, 0.45, 0.5}));
+        }
+
+        template <std::size_t dim>
+        double front(const auto& x)
+        {
+            return std::tanh((std::sqrt(sq_dist<dim>(x, {0.4, 0.45, 0.5})) - 0.25) / 0.01);
+        }
+
+        // The max level of the comparisons, so that the uniform mesh of the start at the max level stays small.
+        template <std::size_t dim>
+        constexpr std::size_t initial_max_level = dim == 1 ? 14 : (dim == 2 ? 9 : 6);
+
+        template <std::size_t dim>
+        auto initial_mesh_config(std::size_t start_level)
+        {
+            return mesh_config<dim>().min_level(initial_min_level).max_level(initial_max_level<dim>).start_level(start_level).disable_args_parse();
         }
 
         template <std::size_t dim, class Config>
@@ -420,6 +439,18 @@ namespace samurai
                           });
             return std::make_pair(u.mesh()[mesh_id_t::cells], values);
         }
+
+        // The cells and the values of the adaptation to `f` from a mesh uniform at `start_level`.
+        template <std::size_t dim, class Function>
+        auto adapt_from(std::size_t start_level, Function&& f, double eps)
+        {
+            auto mesh       = unit_box_mesh<dim>(initial_mesh_config<dim>(start_level));
+            auto u          = make_scalar_field<double>("u", mesh);
+            auto adapt      = make_MRAdapt(u);
+            auto mra_config = samurai::mra_config().epsilon(eps);
+            adapt.adapt_to_initial_condition(mra_config, f);
+            return cells_and_values(u);
+        }
     }
 
     // A mesh built at its start level holds all its cells at that level, for a multiresolution mesh too.
@@ -427,150 +458,112 @@ namespace samurai
     {
         static constexpr std::size_t dim = TypeParam::value;
 
-        auto mesh       = unit_box_mesh<dim>(initial_mesh_config<dim>().start_level(3));
+        auto mesh       = unit_box_mesh<dim>(initial_mesh_config<dim>(3));
         using mesh_id_t = typename decltype(mesh)::mesh_id_t;
         EXPECT_EQ(test::global_sum(mesh[mesh_id_t::cells][3].nb_cells()), std::size_t(1) << (3 * dim));
         EXPECT_EQ(test::global_sum(mesh.nb_cells(mesh_id_t::cells)), std::size_t(1) << (3 * dim));
     }
 
-    // From a mesh uniform at the max level, the adaptation to an initial condition is the usual route:
-    // set the field, then adapt. Both give the same cells and the same values.
-    TYPED_TEST(adapt_test, initial_condition_from_max_level_is_the_usual_route)
+    // From a coarse mesh and from a mesh uniform at the max level, the adaptation to an initial condition
+    // gives the same cells and the same values, bit for bit.
+    TYPED_TEST(adapt_test, initial_condition_does_not_depend_on_the_start_level)
     {
         static constexpr std::size_t dim = TypeParam::value;
-        const auto config                = initial_mesh_config<dim>();
-        auto mra_config                  = samurai::mra_config().epsilon(1e-3);
+        constexpr std::size_t max_level  = initial_max_level<dim>;
 
-        auto usual_mesh = unit_box_mesh<dim>(config);
-        auto usual_u    = make_scalar_field<double>("u", usual_mesh);
-        for_each_cell(usual_mesh,
-                      [&](const auto& cell)
-                      {
-                          usual_u[cell] = initial_bump<dim>(cell);
-                      });
-        auto usual_adapt = make_MRAdapt(usual_u);
-        usual_adapt(mra_config);
-
-        auto mesh  = unit_box_mesh<dim>(config);
-        auto u     = make_scalar_field<double>("u", mesh);
-        auto adapt = make_MRAdapt(u);
-        adapt.adapt_to_initial_condition(mra_config,
-                                         [&](const auto& cell)
-                                         {
-                                             u[cell] = initial_bump<dim>(cell);
-                                         });
-
-        EXPECT_TRUE(cells_and_values(u) == cells_and_values(usual_u));
+        auto check = [](const char* name, auto&& f)
+        {
+            for (double eps : {1e-3, 1e-4})
+            {
+                const auto from_max_level = adapt_from<dim>(max_level, f, eps);
+                const auto from_coarse    = adapt_from<dim>(initial_min_level, f, eps);
+                EXPECT_TRUE(from_coarse.first == from_max_level.first) << name << ", eps = " << eps << ": the cells differ";
+                EXPECT_TRUE(from_coarse.second == from_max_level.second) << name << ", eps = " << eps << ": the values differ";
+            }
+        };
+        check("bump",
+              [](const auto& x)
+              {
+                  return bump<dim>(x);
+              });
+        check("front",
+              [](const auto& x)
+              {
+                  return front<dim>(x);
+              });
+        if constexpr (dim == 2)
+        {
+            check("sharp bump",
+                  [](const auto& x)
+                  {
+                      return sharp_bump<dim>(x);
+                  });
+        }
     }
 
-    // From a coarse mesh, the levels rise one at a time: the mesh never holds many more cells than the
-    // adapted mesh, the cells at the max level hold the initial condition itself and not values predicted
-    // from coarser cells, and the solution is as accurate as with the usual route from the max level.
-    TEST(adapt_to_initial_condition, from_a_coarse_mesh)
+    // From a coarse mesh, the field holds the cell averages of the initial condition, a vector field
+    // too, and the fields passed after it follow the mesh. The mesh stays below a third of the uniform
+    // mesh at the max level.
+    TEST(adapt_to_initial_condition, cell_averages)
     {
         static constexpr std::size_t dim = 2;
-        auto mra_config                  = samurai::mra_config().epsilon(1e-3);
+        constexpr std::size_t max_level  = initial_max_level<dim>;
 
-        auto usual_mesh = unit_box_mesh<dim>(initial_mesh_config<dim>());
-        auto usual_u    = make_scalar_field<double>("u", usual_mesh);
-        for_each_cell(usual_mesh,
-                      [&](const auto& cell)
-                      {
-                          usual_u[cell] = initial_bump<dim>(cell);
-                      });
-        auto usual_adapt = make_MRAdapt(usual_u);
-        usual_adapt(mra_config);
-
-        auto mesh       = unit_box_mesh<dim>(initial_mesh_config<dim>().start_level(initial_min_level));
+        auto mesh       = unit_box_mesh<dim>(initial_mesh_config<dim>(initial_min_level));
         using mesh_id_t = typename decltype(mesh)::mesh_id_t;
-        auto u          = make_scalar_field<double>("u", mesh);
+        auto u          = make_vector_field<double, 2>("u", mesh);
         auto v          = make_scalar_field<double>("v", mesh); // follows the mesh only
         v.fill(1.);
-        auto adapt                  = make_MRAdapt(u);
-        std::size_t peak_cells      = 0;
-        std::size_t max_level_calls = 0;
-        adapt.adapt_to_initial_condition(
-            mra_config,
-            [&](const auto& cell)
-            {
-                peak_cells = std::max(peak_cells, mesh.nb_cells(mesh_id_t::cells));
-                max_level_calls += (cell.level == initial_max_level) ? 1 : 0;
-                u[cell] = initial_bump<dim>(cell);
-            },
-            v);
 
-        const std::size_t nb_cells = mesh.nb_cells(mesh_id_t::cells);
-        EXPECT_GT(mesh[mesh_id_t::cells][initial_max_level].nb_cells(), 0);
-        EXPECT_LE(peak_cells, nb_cells + nb_cells / 10);
-        EXPECT_LT(max_level_calls, (std::size_t(1) << (initial_max_level * dim)) / 4);
-        EXPECT_EQ(u.array().size(), mesh.nb_cells());
+        std::size_t peak_cells = 0;
+        auto f                 = [&](const auto& x)
+        {
+            peak_cells = std::max(peak_cells, mesh.nb_cells(mesh_id_t::cells));
+            return xt::xtensor_fixed<double, xt::xshape<2>>{bump<dim>(x), 2. * sharp_bump<dim>(x)};
+        };
+        auto adapt      = make_MRAdapt(u);
+        auto mra_config = samurai::mra_config().epsilon(1e-3);
+        adapt.adapt_to_initial_condition(mra_config, f, GaussLegendre<3>{}, v);
+
+        EXPECT_GT(mesh[mesh_id_t::cells][max_level].nb_cells(), 0);
+        EXPECT_LT(peak_cells, (std::size_t(1) << (max_level * dim)) / 3);
+        EXPECT_EQ(u.array().size(), mesh.nb_cells() * 2);
         EXPECT_EQ(v.array().size(), mesh.nb_cells());
 
+        const GaussLegendre<3> gl;
         bool exact = true;
-        for_each_cell(mesh[mesh_id_t::cells][initial_max_level],
+        for_each_cell(mesh,
                       [&](const auto& cell)
                       {
-                          exact = exact && u[cell] == initial_bump<dim>(cell);
+                          const auto average = xt::eval(gl.quadrature<2>(cell, f) / std::pow(cell.length, 2.));
+                          exact              = exact && u[cell](0) == average(0) && u[cell](1) == average(1);
                       });
         EXPECT_TRUE(exact);
-
-        // The error against the initial condition at the centres of the cells of the max level, with the
-        // value of a cell constant on it.
-        auto l1_error = [](const auto& field)
-        {
-            const double dx = 1. / static_cast<double>(1 << initial_max_level);
-            double error    = 0.;
-            for_each_cell(
-                field.mesh(),
-                [&](const auto& cell)
-                {
-                    const std::size_t ratio = std::size_t(1) << (initial_max_level - cell.level);
-                    for (std::size_t j = 0; j < ratio; ++j)
-                    {
-                        for (std::size_t i = 0; i < ratio; ++i)
-                        {
-                            const double x = (static_cast<double>(cell.indices[0] * static_cast<int>(ratio) + static_cast<int>(i)) + 0.5)
-                                           * dx;
-                            const double y = (static_cast<double>(cell.indices[1] * static_cast<int>(ratio) + static_cast<int>(j)) + 0.5)
-                                           * dx;
-                            const double r2 = (x - 0.4) * (x - 0.4) + (y - 0.4) * (y - 0.4);
-                            error += std::abs(field[cell] - std::exp(-50. * r2));
-                        }
-                    }
-                });
-            return error * dx * dx;
-        };
-        EXPECT_LE(l1_error(u), 1.1 * l1_error(usual_u));
     }
 
     // With --refine-boundary, the cells along the boundary of the domain reach the max level from a coarse
-    // mesh, where the usual route keeps them.
+    // mesh, and the result does not depend on the start level.
     TEST(adapt_to_initial_condition, refine_boundary)
     {
         static constexpr std::size_t dim = 2;
+        constexpr std::size_t max_level  = initial_max_level<dim>;
         const bool refine_boundary       = args::refine_boundary;
         args::refine_boundary            = true;
 
-        auto mesh       = unit_box_mesh<dim>(initial_mesh_config<dim>().start_level(initial_min_level));
-        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+        auto f = [](const auto& x)
+        {
+            return bump<dim>(x);
+        };
+        const auto from_max_level = adapt_from<dim>(max_level, f, 1e-3);
+
+        auto mesh       = unit_box_mesh<dim>(initial_mesh_config<dim>(initial_min_level));
         auto u          = make_scalar_field<double>("u", mesh);
         auto adapt      = make_MRAdapt(u);
         auto mra_config = samurai::mra_config().epsilon(1e-3);
-        adapt.adapt_to_initial_condition(mra_config,
-                                         [&](const auto& cell)
-                                         {
-                                             u[cell] = initial_bump<dim>(cell);
-                                         });
-        auto usual_mesh = unit_box_mesh<dim>(initial_mesh_config<dim>());
-        auto usual_u    = make_scalar_field<double>("u", usual_mesh);
-        for_each_cell(usual_mesh,
-                      [&](const auto& cell)
-                      {
-                          usual_u[cell] = initial_bump<dim>(cell);
-                      });
-        auto usual_adapt = make_MRAdapt(usual_u);
-        usual_adapt(mra_config);
+        adapt.adapt_to_initial_condition(mra_config, f);
         args::refine_boundary = refine_boundary;
+
+        EXPECT_TRUE(cells_and_values(u) == from_max_level);
 
         const auto radius = static_cast<std::size_t>(mesh.max_stencil_radius());
         DirectionVector<dim> direction;
@@ -580,34 +573,19 @@ namespace samurai
             for (int side : {-1, 1})
             {
                 direction(d) = side;
-                // The layer of the max level is full, and no coarser cell lies in the layer of its level.
+                // The layer of the max level is full.
                 std::size_t layer_cells = 0;
-                auto max_level_layer    = domain_boundary_layer(mesh, initial_max_level, direction, radius);
+                auto max_level_layer    = domain_boundary_layer(mesh, max_level, direction, radius);
                 for_each_cell(mesh,
                               max_level_layer,
                               [&](const auto&)
                               {
                                   ++layer_cells;
                               });
-                EXPECT_EQ(layer_cells, radius << initial_max_level);
-                for (std::size_t level = initial_min_level; level < initial_max_level; ++level)
-                {
-                    auto layer = domain_boundary_layer(mesh, level, direction, radius);
-                    for_each_cell(mesh,
-                                  layer,
-                                  [&](const auto& cell)
-                                  {
-                                      ADD_FAILURE() << "cell at level " << cell.level << " on the boundary";
-                                  });
-                }
+                EXPECT_EQ(layer_cells, radius << max_level);
                 direction(d) = 0;
             }
         }
-        // The usual route keeps the boundary layer of the max level and coarsens from there: both meshes
-        // have about the same size.
-        const auto nb_cells       = static_cast<double>(mesh.nb_cells(mesh_id_t::cells));
-        const auto usual_nb_cells = static_cast<double>(usual_mesh.nb_cells(mesh_id_t::cells));
-        EXPECT_NEAR(nb_cells, usual_nb_cells, 0.1 * usual_nb_cells);
     }
 
     // A cell at level 0 has no detail: the passes could never refine it.
@@ -617,11 +595,12 @@ namespace samurai
         auto u     = make_scalar_field<double>("u", mesh);
         auto adapt = make_MRAdapt(u);
         auto mra_config = samurai::mra_config();
-        auto set_u      = [&](const auto& cell)
+        auto f          = [](const auto& x)
         {
-            u[cell] = initial_bump<1>(cell);
+            return bump<1>(x);
         };
-        EXPECT_THROW(adapt.adapt_to_initial_condition(mra_config, set_u), std::invalid_argument);
+        EXPECT_THROW(adapt.adapt_to_initial_condition(mra_config, f), std::invalid_argument);
+        EXPECT_THROW(mra_config.initial_refinement_margin(-1.), std::invalid_argument);
     }
 
     // With equal min and max levels, the mesh cannot change: the field is set and nothing else happens.
@@ -632,16 +611,16 @@ namespace samurai
         auto u          = make_scalar_field<double>("u", mesh);
         auto adapt      = make_MRAdapt(u);
         auto mra_config = samurai::mra_config();
-        adapt.adapt_to_initial_condition(mra_config,
-                                         [&](const auto& cell)
-                                         {
-                                             u[cell] = initial_bump<1>(cell);
-                                         });
+        auto f          = [](const auto& x)
+        {
+            return bump<1>(x);
+        };
+        adapt.adapt_to_initial_condition(mra_config, f, GaussLegendre<1>{});
         EXPECT_EQ(mesh.nb_cells(mesh_id_t::cells), 16);
         for_each_cell(mesh,
                       [&](const auto& cell)
                       {
-                          EXPECT_EQ(u[cell], initial_bump<1>(cell));
+                          EXPECT_EQ(u[cell], f(cell.center()));
                       });
     }
 }

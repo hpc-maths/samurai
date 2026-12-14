@@ -48,7 +48,7 @@ Near a non-periodic boundary, the adaptation reads the ghosts outside the domain
 ## Adapt to the initial condition from a coarse mesh
 
 The mesh uniform at the maximum level is the largest mesh of the simulation: with a high maximum level, it may not fit in memory.
-To skip it, build the mesh at a coarse level and give the adaptation the initial condition as a function of the cell:
+To skip it, build the mesh at a coarse level and give the adaptation the initial condition as a function of a point:
 
 ```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
   :language: c++
@@ -58,18 +58,18 @@ To skip it, build the mesh at a coarse level and give the adaptation the initial
 ```
 
 1. Set `start_level` on the mesh configuration: `samurai::mra::make_mesh` puts every cell at that level instead of the maximum level.
-   The start level must resolve the geometry of the domain, because the domain is built at that level.
-   It must also show the initial condition: the passes refine a cell only where its detail is large, and a feature that spans less than a few cells of the start level can give no detail, so the mesh is never refined there.
-   The start level must be at least 1, because a cell at level 0 has no detail: the call throws `std::invalid_argument` otherwise.
-2. Write the initial condition as a callable that takes a cell and sets the fields at that cell.
+   The start level must resolve the geometry of the domain, because the domain is built at that level, and it must be at least 1: a cell at level 0 has no detail, and the call throws `std::invalid_argument`.
+2. Write the initial condition as a callable that takes a point (`x[0]`, `x[1]`, ...) and returns the value there: a number for a scalar field, or one value per component for a vector field.
 3. Call `adapt_to_initial_condition` on the adaptation, with the configuration and the callable.
 
-The call alternates two steps until the mesh stops changing: it sets the fields on every cell of the mesh with your callable, then refines by one level the cells whose detail asks for it.
-Each pass evaluates the callable again, so the fine cells hold the initial condition and not values predicted from their parents.
-The threshold of each level is the one of the maximum level of the mesh from the first pass on.
-Last, it coarsens the mesh with the usual adaptation, as `MRadaptation(mra_config)` does: a cell that it merges holds the mean of its children.
+The field holds the average of the initial condition over each cell, computed by a Gauss-Legendre quadrature at the level of the cell.
+The call gives the same cells and the same values, bit for bit, whatever the start level: a start at the maximum level gives the mesh that a coarse start avoids building.
+It runs in two phases:
 
-The mesh never holds many more cells than the adapted mesh.
+- *Refinement*: each pass computes the cell averages, then refines by one level every cell whose detail is above a lowered threshold, and coarsens no cell. The passes stop when one refines nothing.
+- *Coarsening*: from the maximum level down, passes coarsen the cells of one level at a time, with the thresholds of `MRadaptation(mra_config)`, and compute the cell averages again after each change.
+
+No value is ever predicted from another level.
 Run the example, which builds the mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
 
 ```bash
@@ -80,17 +80,16 @@ Run the example, which builds the mesh at level 3 and adapts it up to level 10 w
   :language: text
 ```
 
-The largest mesh of the adaptation holds about 45,000 cells, where the uniform mesh at level 10 would hold $1024 \times 1024$, about a million.
+The largest mesh holds about 180,000 cells, at the end of the refinement, where the uniform mesh at level 10 holds $1024 \times 1024$, about a million.
+With `--start-level 10`, the same program builds that uniform mesh and prints the same adapted mesh.
 
 Keep these points in mind:
 
-- The callable is called on every cell at each pass, so it must set every field that you pass to `make_MRAdapt`.
-  Pass the other fields it sets after the callable, as for `MRadaptation(mra_config, v)`, so that they follow the mesh.
-- A detail is seen only once the parent of the cell is refined: the refinement relies on the detail of the parent to predict the detail of its children.
-  The mesh can therefore differ slightly from the one of the route from the maximum level, which sees every detail of the finest level.
-  Without `start_level`, the mesh starts at the maximum level, and the call gives the same mesh and the same values as setting the field and calling `MRadaptation(mra_config)`.
-- `max_iterations` bounds the coarsening only: the refinement passes stop when one of them refines no cell.
-- With `--refine-boundary`, the refinement passes bring the cells along the boundary of the domain to the maximum level.
+- The field passed to `make_MRAdapt` must be the only one that drives the adaptation. Pass the other fields after the callable, as for `MRadaptation(mra_config, v)`: they follow the mesh by prediction.
+- The refinement refines a cell whose detail exceeds $2^{\text{regularity} - d - m} \, \epsilon_\ell$, with $m$ set by `initial_refinement_margin(m)` (4 by default). A larger margin refines more cells before the coarsening, which removes them, so the mesh is larger during the refinement. Too small a margin can miss a cell that the coarsening would keep, and the result then depends on the start level.
+- The default quadrature is exact for polynomials of degree $2(2s+1)+1$, with $s$ the prediction stencil radius: 4 points per direction for $s = 1$. To choose another one, pass a `samurai::GaussLegendre<degree>` object after the callable: `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<5>{})`.
+- `max_iterations` is not read: each phase runs until the mesh stops changing. The mesh can therefore differ slightly from the one of `MRadaptation(mra_config)` from the same uniform mesh, which stops after `max_level - min_level` passes and predicts the values of the cells it refines.
+- With `--refine-boundary`, the refinement brings the cells along the boundary of the domain to the maximum level.
 
 ## Create the adaptation
 
@@ -127,6 +126,7 @@ Describe the adaptation criterion with a `samurai::mra_config` object and chain 
 | `regularity(double)` | `1` | Assumed smoothness of the solution. A larger value raises the threshold for refining and gives a coarser mesh. |
 | `relative_detail(bool)` | `false` | Divides the details of each component by the maximum of its absolute value over the cells, so that one threshold fits components of different magnitudes. |
 | `max_iterations(std::size_t)` | unbounded | Upper bound on the number of iterations of one call. The value 0 is rejected. |
+| `initial_refinement_margin(double)` | `4` | Margin of the refinement of `adapt_to_initial_condition`, as a power of 2. A negative value is rejected. |
 
 ```{definition} detail
 :label: def-detail
