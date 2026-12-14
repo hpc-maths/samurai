@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.36.0](https://github.com/hpc-maths/samurai/compare/v0.35.0...v0.36.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **mesh:** fill the ghosts with entry tables ([#837](https://github.com/hpc-maths/samurai/issues/837))
+* **storage:** store a single-component VectorField like the others ([#825](https://github.com/hpc-maths/samurai/issues/825))
+
+### Features
+
+* **mr:** bound the number of adaptation iterations to adapt once per time step ([#839](https://github.com/hpc-maths/samurai/issues/839)) ([9948a53](https://github.com/hpc-maths/samurai/commit/9948a53d5ba1457e6425e44f8d0a14771f3b1332))
+* **tables:** run a kernel on the cells of a set expression with entry tables ([#836](https://github.com/hpc-maths/samurai/issues/836)) ([7030ddf](https://github.com/hpc-maths/samurai/commit/7030ddf595abdcea0c23ca67e34f879b2bf33512))
+
+
+### Bug Fixes
+
+* **bc:** keep the cells across a thin part of the domain out of the outer ghosts ([#856](https://github.com/hpc-maths/samurai/issues/856)) ([2c56054](https://github.com/hpc-maths/samurai/commit/2c56054785d1b6f93528c8feba1b448eaac2deee))
+* **mesh:** end() of an empty level cell array, and swap the gravity centre ([#838](https://github.com/hpc-maths/samurai/issues/838)) ([255eaad](https://github.com/hpc-maths/samurai/commit/255eaadc4269be3d2401104fe86b12acebf742b1))
+* **mpi:** fill the outer ghosts below the min level that the adaptation reads ([#852](https://github.com/hpc-maths/samurai/issues/852)) ([6d506e9](https://github.com/hpc-maths/samurai/commit/6d506e95d8004539e4a929ac34331dc5a4dfb071))
+* **mpi:** keep the cells of the domain out of the exchanged out-of-domain ghosts ([#853](https://github.com/hpc-maths/samurai/issues/853)) ([f492930](https://github.com/hpc-maths/samurai/commit/f492930c0752cc7e429006d806577bade312312a))
+* **storage:** compile the Eigen field container and store its cells as AoS ([#835](https://github.com/hpc-maths/samurai/issues/835)) ([17c0d2d](https://github.com/hpc-maths/samurai/commit/17c0d2da3a188cde9f9f93f1d58ab2e5a1546acd))
+
+
+### Code Refactoring
+
+* **mesh:** fill the ghosts with entry tables ([#837](https://github.com/hpc-maths/samurai/issues/837)) ([fd7d901](https://github.com/hpc-maths/samurai/commit/fd7d901922f30ff4274fd8f43618be8d007b1e14))
+* **mesh:** share one immutable domain between meshes ([#848](https://github.com/hpc-maths/samurai/issues/848)) ([3cdec61](https://github.com/hpc-maths/samurai/commit/3cdec6187459af7a1c28749075a6661b8ed3018b))
+* **storage:** store a single-component VectorField like the others ([#825](https://github.com/hpc-maths/samurai/issues/825)) ([8cdfb0a](https://github.com/hpc-maths/samurai/commit/8cdfb0af8ee15969bae203bfa5a6ff73a74d0a3e))
+
+
+### Performance
+
+* **field:** assign field expressions over the whole storage ([#843](https://github.com/hpc-maths/samurai/issues/843)) ([cca2975](https://github.com/hpc-maths/samurai/commit/cca2975f98907934ed3f65f29908bc84d1803782))
+* **fv:** compute the fluxes at finer levels with separable 1D matrices, with and without flux tables ([#820](https://github.com/hpc-maths/samurai/issues/820)) ([4d0384b](https://github.com/hpc-maths/samurai/commit/4d0384b62c3eebefb94d440091a5e80e3120b20b))
+* **fv:** evaluate flux-based schemes from flux tables and typed flux kernels ([#840](https://github.com/hpc-maths/samurai/issues/840)) ([d2ae8aa](https://github.com/hpc-maths/samurai/commit/d2ae8aac961b49d4cf107e49f7ae78c791809e8d))
+* **fv:** evaluate periodic directions from the flux tables ([#858](https://github.com/hpc-maths/samurai/issues/858)) ([07883a4](https://github.com/hpc-maths/samurai/commit/07883a4d7fc389e48c5ce363d9f9dd544ce155c0))
+* **mpi:** restrict mesh, graduation and ghost exchanges to the neighbourhood ([#841](https://github.com/hpc-maths/samurai/issues/841)) ([6d33893](https://github.com/hpc-maths/samurai/commit/6d338938072e6c14b1bbb1c73064e30256626f4e))
+* **mpi:** restrict the neighbourhood scope of periodic meshes ([#859](https://github.com/hpc-maths/samurai/issues/859)) ([bfa33b1](https://github.com/hpc-maths/samurai/commit/bfa33b16ea09df2395ea7d5464a37ca76e201788))
+
+
+### CI/CD
+
+* build with 2 jobs under gcc so the heaviest test files fit in the runner memory ([#849](https://github.com/hpc-maths/samurai/issues/849)) ([930dddf](https://github.com/hpc-maths/samurai/commit/930dddfc8e147fbaa7dde8cfc4984d17bd332f85))
+* **deps:** bump amannn/action-semantic-pull-request from 6.1.2 to 6.1.4 in the github-actions group ([#834](https://github.com/hpc-maths/samurai/issues/834)) ([7f5392c](https://github.com/hpc-maths/samurai/commit/7f5392c6f99b8f9597f9877f068025111382ebaf))
+* **deps:** bump googleapis/release-please-action from 5.0.0 to 5.0.2 in the github-actions group ([#855](https://github.com/hpc-maths/samurai/issues/855)) ([e41b3c8](https://github.com/hpc-maths/samurai/commit/e41b3c86d0d523b3102038d4a1c55a9afbece31b))
+* drop the yaml pin and name the hdf5 variant of the macOS PETSc install ([#846](https://github.com/hpc-maths/samurai/issues/846)) ([b479362](https://github.com/hpc-maths/samurai/commit/b4793624cb0428157afb0d6c890035febef11a7d))
+* run the PR title check on pull_request ([#847](https://github.com/hpc-maths/samurai/issues/847)) ([e20a2e0](https://github.com/hpc-maths/samurai/commit/e20a2e081b93929e50ada2fef57baba1361c17cd))
+
 ## [0.35.0](https://github.com/hpc-maths/samurai/compare/v0.34.0...v0.35.0) (2026-11-24)
 
 
