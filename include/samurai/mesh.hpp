@@ -683,10 +683,12 @@ namespace samurai
             bool added_owned = false;
             for (std::size_t level = ref.min_level(); level <= max_level(); ++level)
             {
+                const auto given = outer_layers_given(*this, level);
                 for (const auto& neighbour : m_mpi_neighbourhood)
                 {
                     for_each_owned_outer_ghosts(*this,
                                                 level,
+                                                given,
                                                 subdomain(level),
                                                 neighbour.mesh[mesh_id_t::reference][level],
                                                 [&](auto&& owned_ghosts)

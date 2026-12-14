@@ -204,8 +204,9 @@ namespace samurai
         /// The out-of-domain ghosts of `level` that this rank fills for `neighbour` (to_send) or that
         /// `neighbour` fills for this rank (!to_send): those both ranks hold and whose computing rank is
         /// the sender (see for_each_owned_outer_ghosts).
-        template <bool to_send, class Mesh>
-        auto exchanged_out_of_domain_ghosts(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
+        template <bool to_send, class Mesh, class Given>
+        auto
+        exchanged_out_of_domain_ghosts(std::size_t level, const Mesh& mesh, const Given& given, const typename Mesh::mpi_subdomain_t& neighbour)
         {
             using mesh_id_t  = typename Mesh::mesh_id_t;
             using lca_t      = typename Mesh::lca_type;
@@ -218,6 +219,7 @@ namespace samurai
             ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
             for_each_owned_outer_ghosts(mesh,
                                         level,
+                                        given,
                                         sender.subdomain(level),
                                         held,
                                         [&](auto&& owned_ghosts)
@@ -244,19 +246,34 @@ namespace samurai
     /// The out-of-domain ghosts of `level` that this rank fills for `neighbour`: the ghosts outside the
     /// domain, of the faces and of the edges and corners, that both ranks hold and whose computing
     /// rank is this one, the rank whose subdomain holds the boundary cell that the boundary
-    /// conditions fill them from.
+    /// conditions fill them from. `given` is outer_layers_given(mesh, level), computed once for all
+    /// the neighbours.
+    template <class Mesh, class Given>
+    auto
+    out_of_domain_ghosts_sent_to(std::size_t level, const Mesh& mesh, const Given& given, const typename Mesh::mpi_subdomain_t& neighbour)
+    {
+        return detail::exchanged_out_of_domain_ghosts<true>(level, mesh, given, neighbour);
+    }
+
     template <class Mesh>
     auto out_of_domain_ghosts_sent_to(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return detail::exchanged_out_of_domain_ghosts<true>(level, mesh, neighbour);
+        return out_of_domain_ghosts_sent_to(level, mesh, outer_layers_given(mesh, level), neighbour);
     }
 
     /// The out-of-domain ghosts of `level` that `neighbour` fills for this rank: those whose computing
     /// rank is `neighbour` (see out_of_domain_ghosts_sent_to).
+    template <class Mesh, class Given>
+    auto
+    out_of_domain_ghosts_received_from(std::size_t level, const Mesh& mesh, const Given& given, const typename Mesh::mpi_subdomain_t& neighbour)
+    {
+        return detail::exchanged_out_of_domain_ghosts<false>(level, mesh, given, neighbour);
+    }
+
     template <class Mesh>
     auto out_of_domain_ghosts_received_from(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return detail::exchanged_out_of_domain_ghosts<false>(level, mesh, neighbour);
+        return out_of_domain_ghosts_received_from(level, mesh, outer_layers_given(mesh, level), neighbour);
     }
 
     namespace detail
@@ -395,6 +412,7 @@ namespace samurai
         for (std::size_t level = 0; level <= mesh.max_level(); ++level)
         {
             const auto& mine = mesh[mesh_id_t::reference][level];
+            const auto given = outer_layers_given(mesh, level);
             for (std::size_t k = 0; k < neighbourhood.size(); ++k)
             {
                 const auto& neighbour = neighbourhood[k];
@@ -408,9 +426,9 @@ namespace samurai
                 exchange.neighbour                     = k;
                 exchange.rank                          = neighbour.rank;
                 exchange.received_interface            = record(intersection(theirs, mine, neighbour.mesh.subdomain(level)), level);
-                exchange.received_out_of_domain_ghosts = record_cells(out_of_domain_ghosts_received_from(level, mesh, neighbour));
+                exchange.received_out_of_domain_ghosts = record_cells(out_of_domain_ghosts_received_from(level, mesh, given, neighbour));
                 exchange.sent_interface                = record(intersection(mine, theirs, mesh.subdomain(level)), level);
-                exchange.sent_out_of_domain_ghosts     = record_cells(out_of_domain_ghosts_sent_to(level, mesh, neighbour));
+                exchange.sent_out_of_domain_ghosts     = record_cells(out_of_domain_ghosts_sent_to(level, mesh, given, neighbour));
                 for (std::size_t d = 0; d < Mesh::dim; ++d)
                 {
                     if (!mesh.is_periodic(d))

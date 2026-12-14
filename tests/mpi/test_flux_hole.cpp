@@ -14,6 +14,7 @@
 // sequential result. Any other partition must reproduce it cell by cell.
 
 #include <map>
+#include <utility>
 
 #include <boost/serialization/vector.hpp>
 #include <gtest/gtest.h>
@@ -86,12 +87,12 @@ namespace
 
     // The square [0, 12)^2 at level 3 without the hole [4, 8)^2, at the levels 3 to 5, every cell on
     // the rank `owner(level, i, j)` gives. The cells are of level 3, except the column x = 3 left of
-    // the hole, split into level 4, and its cell (7, 12) of level 4, split into level 5. The boundary
-    // cell (4, 8) of level 3 above the hole faces the top left corner of the hole; the cell (7, 13) of
-    // level 4 left of the hole is three rows of level 4 below it. The hole is two cells of level 3
-    // from the sides of the square, so that the domain is nowhere thinner than the ghost width.
+    // the hole, split into level 4, and its cell (7, refined_row) of level 4, split into level 5. The
+    // boundary cell (4, 8) of level 3 above the hole faces the top left corner of the hole; the cell
+    // (7, 13) of level 4 left of the hole is three rows of level 4 below it. The hole is two cells of
+    // level 3 from the sides of the square, so that the domain is nowhere thinner than the ghost width.
     template <class Owner>
-    Mesh make_multilevel_mesh_with_a_hole(Owner owner)
+    Mesh make_multilevel_mesh_with_a_hole(Owner owner, int refined_row = 12)
     {
         mpi::communicator world;
         Mesh::cl_type cl;
@@ -118,7 +119,7 @@ namespace
         {
             for (int i = 6; i < 8; ++i)
             {
-                if (i == 7 && j == 12)
+                if (i == 7 && j == refined_row)
                 {
                     for (int jj = 2 * j; jj < 2 * j + 2; ++jj)
                     {
@@ -220,9 +221,9 @@ namespace
     // The convection flux of a field whose B.C. fills fewer ghost layers than the ghost width, on the
     // mesh of make_multilevel_mesh_with_a_hole, gathered on rank 0, cell by cell
     template <class Owner>
-    std::map<key_t, double> multilevel_flux(Owner owner)
+    std::map<key_t, double> multilevel_flux(Owner owner, int refined_row = 12)
     {
-        auto mesh = make_multilevel_mesh_with_a_hole(owner);
+        auto mesh = make_multilevel_mesh_with_a_hole(owner, refined_row);
         auto u    = samurai::make_scalar_field<double>("u", mesh);
         fill(u);
         samurai::make_bc<samurai::Dirichlet<1>>(u, 0.);
@@ -234,6 +235,94 @@ namespace
         flux                                        = conv(u);
 
         return gather_cell_values(flux);
+    }
+
+    // Whether the cell (i, j) of `l` lies outside the domain of make_multilevel_mesh_with_a_hole
+    bool outside_multilevel_domain(std::size_t l, int i, int j)
+    {
+        const int s               = 1 << (l - 3); // cells of level l per cell of level 3
+        const bool outside_square = i < 0 || i >= 12 * s || j < 0 || j >= 12 * s;
+        const bool in_hole        = i >= 4 * s && i < 8 * s && j >= 4 * s && j < 8 * s;
+        return outside_square || in_hole;
+    }
+
+    // The values that each rank holds after the ghost update in the ghosts outside the domain that the
+    // flux of one of its cells reads, i.e. within the stencil radius of the cell along an axis, on the
+    // mesh of make_multilevel_mesh_with_a_hole, gathered on rank 0. A ghost read by several ranks
+    // appears once per rank.
+    template <class Owner>
+    std::multimap<key_t, double> multilevel_outer_ghosts_read_by_the_flux(Owner owner, int refined_row)
+    {
+        auto mesh = make_multilevel_mesh_with_a_hole(owner, refined_row);
+        auto u    = samurai::make_scalar_field<double>("u", mesh);
+        fill(u);
+        samurai::make_bc<samurai::Dirichlet<1>>(u, 0.);
+        samurai::update_ghost_mr(u);
+
+        constexpr int radius = 3;
+        std::vector<double> local;
+        samurai::for_each_cell(mesh[mesh_id_t::cells],
+                               [&](const auto& cell)
+                               {
+                                   const int i = cell.indices[0];
+                                   const int j = cell.indices[1];
+                                   for (int k = -radius; k <= radius; ++k)
+                                   {
+                                       for (const auto& [gi, gj] : {
+                                                std::pair{i + k, j    },
+                                                std::pair{i,     j + k}
+                                       })
+                                       {
+                                           if (k != 0 && outside_multilevel_domain(cell.level, gi, gj))
+                                           {
+                                               local.push_back(static_cast<double>(cell.level));
+                                               local.push_back(gi);
+                                               local.push_back(gj);
+                                               local.push_back(u(cell.level, samurai::Interval<int>{gi, gi + 1}, gj)[0]);
+                                           }
+                                       }
+                                   }
+                               });
+        mpi::communicator world;
+        std::vector<std::vector<double>> all;
+        mpi::gather(world, local, all, 0);
+        std::multimap<key_t, double> values;
+        for (const auto& chunk : all)
+        {
+            for (std::size_t k = 0; k < chunk.size(); k += 4)
+            {
+                values.emplace(key_t{static_cast<int>(chunk[k]), static_cast<int>(chunk[k + 1]), static_cast<int>(chunk[k + 2])},
+                               chunk[k + 3]);
+            }
+        }
+        return values;
+    }
+
+    // Every ghost of `test` holds the value of the same ghost in `oracle`, and `test` reads every ghost
+    // `oracle` reads
+    void expect_same_ghosts(const std::multimap<key_t, double>& oracle, const std::multimap<key_t, double>& test)
+    {
+        mpi::communicator world;
+        bool same = true;
+        if (world.rank() == 0)
+        {
+            for (const auto& [key, value] : test)
+            {
+                auto it = oracle.find(key);
+                if (it == oracle.end() || std::abs(it->second - value) > 1e-12 * std::max(1., std::abs(it->second)))
+                {
+                    std::cerr << "ghost (" << key[1] << ", " << key[2] << ") of level " << key[0] << ": " << value << " instead of "
+                              << (it == oracle.end() ? 0. : it->second) << std::endl;
+                    same = false;
+                }
+            }
+            for (const auto& entry : oracle)
+            {
+                same = same && test.contains(entry.first);
+            }
+        }
+        mpi::broadcast(world, same, 0);
+        EXPECT_TRUE_ALL_RANKS(same);
     }
 
     void expect_same_flux(const std::map<key_t, double>& oracle, const std::map<key_t, double>& test)
@@ -262,6 +351,36 @@ namespace
                                         {
                                             return 0;
                                         }};
+
+    // The owners of the cells of make_multilevel_mesh_with_a_hole: every cell on rank 0, the oracle
+    int all_cells_on_rank_0(std::size_t, int, int)
+    {
+        return 0;
+    }
+
+    // The owners of the cells of make_multilevel_mesh_with_a_hole: the cells above the hole on rank 1,
+    // those below it on rank 2 and those right of it on rank 3, when there are enough ranks
+    int above_the_hole_on_rank_1(std::size_t l, int i, int j)
+    {
+        const int size = mpi::communicator().size();
+        // the centre of the cell, in cells of level 3
+        const double scale = 1. / static_cast<double>(1 << (l - 3));
+        const double x     = (i + 0.5) * scale;
+        const double y     = (j + 0.5) * scale;
+        if (y > 8)
+        {
+            return 1;
+        }
+        if (size > 2 && y < 4)
+        {
+            return 2;
+        }
+        if (size > 3 && x > 8)
+        {
+            return 3;
+        }
+        return 0;
+    }
 
     auto stay_in_place = LambdaStrategy{[](const auto&, int rank, int)
                                         {
@@ -314,32 +433,21 @@ TEST_F(flux_hole, flux_on_a_domain_builder_mesh_is_the_sequential_one)
 // children of (7, 13).
 TEST_F(flux_hole, flux_with_a_corner_ghost_predicted_from_another_rank_is_the_sequential_one)
 {
-    auto oracle = multilevel_flux(
-        [](std::size_t, int, int)
-        {
-            return 0;
-        });
-    auto test = multilevel_flux(
-        [](std::size_t l, int i, int j)
-        {
-            const int size = mpi::communicator().size();
-            // the centre of the cell, in cells of level 3
-            const double scale = 1. / static_cast<double>(1 << (l - 3));
-            const double x     = (i + 0.5) * scale;
-            const double y     = (j + 0.5) * scale;
-            if (y > 8)
-            {
-                return 1;
-            }
-            if (size > 2 && y < 4)
-            {
-                return 2;
-            }
-            if (size > 3 && x > 8)
-            {
-                return 3;
-            }
-            return 0;
-        });
+    auto oracle = multilevel_flux(all_cells_on_rank_0);
+    auto test   = multilevel_flux(above_the_hole_on_rank_1);
     expect_same_flux(oracle, test);
+}
+
+// The partition of the previous test, with the cell (7, 14) of level 4 split instead of (7, 12): the
+// cell (15, 29) of level 5 left of the hole is three rows of level 5 below its top face, whose
+// boundary cell (4, 8) is of level 3. Its ghosts (16, 29) to (18, 29) lie in the layers of both faces,
+// but the direction -y does not write them: it has no boundary cell at level 4 or 5 to predict or
+// extrapolate them from. Only +x fills them, on the rank of the cell (15, 29): that rank computes
+// them, not the rank of the boundary cell (4, 8), and the flux reads the value of +x.
+TEST_F(flux_hole, outer_ghost_written_by_one_direction_only_is_the_sequential_one)
+{
+    constexpr int refined_row = 14;
+    expect_same_ghosts(multilevel_outer_ghosts_read_by_the_flux(all_cells_on_rank_0, refined_row),
+                       multilevel_outer_ghosts_read_by_the_flux(above_the_hole_on_rank_1, refined_row));
+    expect_same_flux(multilevel_flux(all_cells_on_rank_0, refined_row), multilevel_flux(above_the_hole_on_rank_1, refined_row));
 }

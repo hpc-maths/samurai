@@ -255,9 +255,9 @@ namespace samurai
         // beyond those of the B.C. by polynomial extrapolation, and predict
         // them to the level above.
         // At a re-entrant corner, where the outer layers of several directions
-        // overlap, the last direction gives the value of the ghost whatever
-        // the B.C.: it is the rule that tells which rank fills such a ghost
-        // under MPI (see for_each_owned_outer_ghosts).
+        // overlap, the direction that writes the ghost last gives its value
+        // whatever the B.C.: it is the rule that tells which rank fills such a
+        // ghost under MPI (see outer_layers_given_by_directions).
         for_each_cartesian_direction<dim>(
             [&](auto direction_index, const auto& direction)
             {

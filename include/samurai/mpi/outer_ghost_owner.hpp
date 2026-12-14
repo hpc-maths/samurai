@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <type_traits>
 #include <vector>
@@ -13,6 +14,38 @@
 
 namespace samurai
 {
+    /**
+     * The ghosts of `level` outside a domain that is not a box that each cartesian direction gives the
+     * value of (see outer_layers_given_by_directions), from the cells this rank knows: its own and
+     * those its neighbours sent. The boundary cells a ghost faces lie within the ghost width of it, so
+     * every rank that holds the ghost knows them. Computed once per level for all the neighbours;
+     * empty on a box, where each ghost lies beyond a single face.
+     */
+    template <class Mesh>
+    auto outer_layers_given(const Mesh& mesh, std::size_t level)
+    {
+        using mesh_id_t = typename Mesh::mesh_id_t;
+        using lca_t     = typename Mesh::lca_type;
+
+        if (mesh.domain().is_box())
+        {
+            return std::array<lca_t, 2 * Mesh::dim>{};
+        }
+        return outer_layers_given_by_directions(mesh,
+                                                level,
+                                                outer_ghost_layers(mesh, level),
+                                                [&](auto&& g)
+                                                {
+                                                    g(mesh[mesh_id_t::cells]);
+#ifdef SAMURAI_WITH_MPI
+                                                    for (const auto& neighbour : mesh.mpi_neighbourhood())
+                                                    {
+                                                        g(neighbour.mesh[mesh_id_t::cells]);
+                                                    }
+#endif
+                                                });
+    }
+
     /**
      * The ghosts outside the domain at `level` that a subdomain owns, among the cells of `held`.
      *
@@ -32,8 +65,10 @@ namespace samurai
      * that cell.
      *
      * At a re-entrant corner of the domain, a ghost lies beyond the faces of several directions:
-     * update_outer_ghosts fills it in each of them in turn, so its owner is that of the last direction
-     * (see outer_layer_of_later_directions), whatever the B.C. of the field.
+     * update_outer_ghosts writes it in those of them whose boundary cells are fine enough, so its owner
+     * is that of the direction that writes it last, whatever the B.C. of the field. That direction
+     * depends on the levels of the boundary cells, which can belong to other ranks: `given` holds, for
+     * each direction, the ghosts it gives the value of (see outer_layers_given).
      *
      * The ghosts are given as set expressions, one per face layer and per corner offset: `f(set)` is
      * called on each. Periodic directions have no ghost outside the domain.
@@ -45,12 +80,18 @@ namespace samurai
      *
      * @param mesh the mesh, for its domain, corners, periodicity and ghost width
      * @param level the level of the ghosts
+     * @param given the result of outer_layers_given(mesh, level)
      * @param owner_subdomain the subdomain of the owner at `level`
      * @param held the cells among which the ghosts are looked for, as a set expression
      * @param f called with each set expression of owned ghosts
      */
-    template <class Mesh, class Subdomain, class Held, class Func>
-    void for_each_owned_outer_ghosts(const Mesh& mesh, std::size_t level, const Subdomain& owner_subdomain, const Held& held, Func&& f)
+    template <class Mesh, class Given, class Subdomain, class Held, class Func>
+    void for_each_owned_outer_ghosts(const Mesh& mesh,
+                                     std::size_t level,
+                                     const Given& given,
+                                     const Subdomain& owner_subdomain,
+                                     const Held& held,
+                                     Func&& f)
     {
         constexpr std::size_t dim = Mesh::dim;
         const int ghost_width     = mesh.ghost_width();
@@ -64,13 +105,20 @@ namespace samurai
                 }
                 auto domain         = self(mesh.domain(level));
                 auto boundary_cells = intersection(mesh.domain_face(level, direction), owner_subdomain);
-                // Outside a domain that is not a box, each direction fills outer_ghost_layers layers,
-                // and the ghosts that a later direction fills after this one belong to that direction.
-                const int n_layers = mesh.domain().is_box() ? ghost_width : outer_ghost_layers(mesh, level);
-                const auto later   = outer_layer_of_later_directions(mesh, level, direction, n_layers);
-                for (int layer = 1; layer <= n_layers; ++layer)
+                if (mesh.domain().is_box())
                 {
-                    f(intersection(held, difference(translate(boundary_cells, layer * direction), domain, later)));
+                    for (int layer = 1; layer <= ghost_width; ++layer)
+                    {
+                        f(intersection(held, difference(translate(boundary_cells, layer * direction), domain)));
+                    }
+                    return;
+                }
+                // Outside a domain that is not a box, each direction fills outer_ghost_layers layers, and
+                // keeps the ghosts whose value it gives at the end of the update.
+                const auto& given_here = given[cartesian_direction_index(direction_index, direction)];
+                for (int layer = 1; layer <= outer_ghost_layers(mesh, level); ++layer)
+                {
+                    f(intersection(held, translate(boundary_cells, layer * direction), given_here));
                 }
             });
 
