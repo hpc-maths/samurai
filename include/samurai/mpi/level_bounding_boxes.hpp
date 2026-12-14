@@ -18,8 +18,9 @@
 // the other does not send. Every such decision is therefore taken from boxes that both ranks hold
 // identically, never from the cells that one rank happens to hold of the other.
 //
-// The boxes ignore periodicity: a direction that is periodic disables the exchanges restricted to
-// the neighbourhood (see Mesh_base::neighbourhood_scope()).
+// In a periodic direction, a subdomain is also near the periodic images of another, its box
+// translated by one period either way: the decisions and the cuts below take the periods of the
+// domain (LevelPeriods) into account.
 namespace samurai
 {
     /// The smallest box of cells of one level that holds a subdomain, [lo, hi) in each direction.
@@ -60,10 +61,97 @@ namespace samurai
         return boxes;
     }
 
-    /// Whether two subdomains are less than `margin` cells of `level` apart, in each direction.
-    /// False when either has no cells at the level. Symmetric in a and b.
+    /// The period of the domain at each level, in cells of the level, in each direction: 0 in a
+    /// direction that is not periodic. A periodic domain is a box: its period is its extent.
+    using LevelPeriods = std::vector<std::array<long long, 3>>;
+
+    namespace detail
+    {
+        /// The positions along one direction within `margin` of [lo, hi), or of its periodic images
+        /// [lo - period, hi - period) and [lo + period, hi + period) when period > 0: up to three
+        /// ranges [first, last), sorted, merged where they overlap or touch, so that a position is
+        /// in one range at most.
+        class NearRanges
+        {
+          public:
+
+            NearRanges(long long lo, long long hi, long long margin, long long period)
+            {
+                if (period <= 0)
+                {
+                    m_ranges[0] = {lo - margin, hi + margin};
+                    m_size      = 1;
+                    return;
+                }
+                for (const long long shift : {-period, 0LL, period})
+                {
+                    const std::array<long long, 2> image{lo - margin + shift, hi + margin + shift};
+                    // the ranges are translates of one another, in increasing order
+                    if (m_size > 0 && image[0] <= m_ranges[m_size - 1][1])
+                    {
+                        m_ranges[m_size - 1][1] = image[1];
+                    }
+                    else
+                    {
+                        m_ranges[m_size++] = image;
+                    }
+                }
+            }
+
+            const std::array<long long, 2>* begin() const
+            {
+                return m_ranges.data();
+            }
+
+            const std::array<long long, 2>* end() const
+            {
+                return m_ranges.data() + m_size;
+            }
+
+            bool contains(long long x) const
+            {
+                return std::any_of(begin(),
+                                   end(),
+                                   [x](const auto& range)
+                                   {
+                                       return range[0] <= x && x < range[1];
+                                   });
+            }
+
+            /// Whether [lo, hi) meets one of the ranges.
+            bool meets(long long lo, long long hi) const
+            {
+                return std::any_of(begin(),
+                                   end(),
+                                   [lo, hi](const auto& range)
+                                   {
+                                       return range[0] < hi && lo < range[1];
+                                   });
+            }
+
+          private:
+
+            std::array<std::array<long long, 2>, 3> m_ranges{};
+            std::size_t m_size = 0;
+        };
+
+        inline long long period_of(const LevelPeriods& periods, std::size_t level, std::size_t d)
+        {
+            return level < periods.size() ? periods[level][d] : 0;
+        }
+    }
+
+    /// Whether two subdomains are less than `margin` cells of `level` apart, in each direction,
+    /// directly or through the periodic directions of `periods` (none when it is empty): b is near a
+    /// when one of the periodic images of b is. False when either has no cells at the level.
+    /// Symmetric in a and b.
+    ///
+    /// The images of a box are its translates by every combination of -1, 0 and 1 period along the
+    /// periodic directions, so that a box is near an image of another when it is near it along each
+    /// direction on its own: the test is made direction by direction.
     template <std::size_t dim>
-    bool are_near(const LevelBoundingBoxes& a, const LevelBoundingBoxes& b, std::size_t level, long long margin)
+    bool
+    are_near(const LevelBoundingBoxes& a, const LevelBoundingBoxes& b, std::size_t level, long long margin, const LevelPeriods& periods = {})
     {
         assert(level < a.size() && level < b.size() && "are_near: boxes of a subdomain that were not computed");
         if (level >= a.size() || level >= b.size() || a[level].empty() || b[level].empty())
@@ -72,7 +160,8 @@ namespace samurai
         }
         for (std::size_t d = 0; d < dim; ++d)
         {
-            if (a[level].lo[d] - margin >= b[level].hi[d] || b[level].lo[d] - margin >= a[level].hi[d])
+            const detail::NearRanges near_b(b[level].lo[d], b[level].hi[d], margin, detail::period_of(periods, level, d));
+            if (!near_b.meets(a[level].lo[d], a[level].hi[d]))
             {
                 return false;
             }
@@ -80,43 +169,55 @@ namespace samurai
         return true;
     }
 
-    /// The cells of `lca` within `margin` cells of `box`: the rows (directions 1 and above) within
-    /// `margin` of it, and in each of them the intervals cut to [lo - margin, hi + margin). The
-    /// storage index of an interval is that of the interval it is cut from, so that index + x
-    /// still locates a cell in the storage of the array that was cut.
+    /// The cells of `lca` within `margin` cells of `box` or of one of its periodic images, `period`
+    /// giving the period of each direction (0: not periodic): the rows (directions 1 and above)
+    /// within `margin` of them, and in each of them the intervals cut to the ranges within `margin`
+    /// along x (see detail::NearRanges). A cell is kept once, even where the images overlap. The
+    /// storage index of an interval is that of the interval it is cut from, so that index + x still
+    /// locates a cell in the storage of the array that was cut.
     template <class LevelCellArray>
-    LevelCellArray clip(const LevelCellArray& lca, const LevelBoundingBox& box, long long margin)
+    LevelCellArray clip(const LevelCellArray& lca, const LevelBoundingBox& box, long long margin, const std::array<long long, 3>& period = {})
     {
-        using interval_t = typename LevelCellArray::interval_t;
-        using value_t    = typename interval_t::value_t;
+        using interval_t          = typename LevelCellArray::interval_t;
+        using value_t             = typename interval_t::value_t;
+        constexpr std::size_t dim = LevelCellArray::dim;
 
         LevelCellArray clipped(lca.level(), lca.origin_point(), lca.scaling_factor());
         if (box.empty())
         {
             return clipped;
         }
+        std::vector<detail::NearRanges> near;
+        near.reserve(dim);
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            near.emplace_back(box.lo[d], box.hi[d], margin, period[d]);
+        }
         // add_interval_back does not keep the storage index of an interval: it is set back below
         std::vector<typename interval_t::index_t> indices;
         for_each_interval(lca,
                           [&](std::size_t, const auto& interval, const auto& index)
                           {
-                              for (std::size_t d = 1; d < LevelCellArray::dim; ++d)
+                              for (std::size_t d = 1; d < dim; ++d)
                               {
-                                  if (index[d - 1] < box.lo[d] - margin || index[d - 1] >= box.hi[d] + margin)
+                                  if (!near[d].contains(index[d - 1]))
                                   {
                                       return;
                                   }
                               }
-                              const auto start = std::max<long long>(interval.start, box.lo[0] - margin);
-                              const auto end   = std::min<long long>(interval.end, box.hi[0] + margin);
-                              if (start < end)
+                              for (const auto& range : near[0])
                               {
-                                  clipped.add_interval_back(interval_t{static_cast<value_t>(start), static_cast<value_t>(end)}, index);
-                                  indices.push_back(interval.index);
+                                  const auto start = std::max<long long>(interval.start, range[0]);
+                                  const auto end   = std::min<long long>(interval.end, range[1]);
+                                  if (start < end)
+                                  {
+                                      clipped.add_interval_back(interval_t{static_cast<value_t>(start), static_cast<value_t>(end)}, index);
+                                      indices.push_back(interval.index);
+                                  }
                               }
                           });
-        // The intervals of a level cell array never touch, and cutting them does not make them: each
-        // one added is one interval of the result.
+        // The intervals of a level cell array never touch, and the ranges along x neither: each piece
+        // added is one interval of the result.
         assert(clipped[0].size() == indices.size());
         for (std::size_t k = 0; k < indices.size(); ++k)
         {

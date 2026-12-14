@@ -4,13 +4,17 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstring>
 #include <iterator>
+#include <span>
 #include <vector>
 
 #include <xtensor/containers/xfixed.hpp>
 
 #include "../algorithm.hpp"
+#include "../mpi/exchange_plan.hpp"
+#include "../periodic_bands.hpp"
 #include "../tables/entry_table.hpp"
 
 using namespace xt::placeholders;
@@ -24,79 +28,6 @@ namespace samurai
 {
     namespace detail
     {
-        // The cells of `level` within the ghost width of the lower (min) and
-        // upper (max) faces of the domain in the direction d, below the face
-        // (_m) and above it (_p), and the translation from one face to the other.
-        template <class Mesh>
-        struct PeriodicBands
-        {
-            using lca_type = typename Mesh::lca_type;
-            using value_t  = typename Mesh::interval_t::value_t;
-
-            lca_type min_m;
-            lca_type max_m;
-            lca_type min_p;
-            lca_type max_p;
-            xt::xtensor_fixed<value_t, xt::xshape<Mesh::dim>> shift;
-
-            PeriodicBands(const Mesh& mesh, std::size_t level, std::size_t d)
-            {
-                using box_t               = Box<value_t, Mesh::dim>;
-                constexpr std::size_t dim = Mesh::dim;
-
-                const auto& domain        = mesh.domain();
-                const auto& min_indices   = domain.min_indices();
-                const auto& max_indices   = domain.max_indices();
-                const std::size_t delta_l = domain.level() - level;
-                const auto ghost_width    = mesh.ghost_width();
-
-                xt::xtensor_fixed<value_t, xt::xshape<dim>> min_corner;
-                xt::xtensor_fixed<value_t, xt::xshape<dim>> max_corner;
-                for (std::size_t k = 0; k < dim; ++k)
-                {
-                    min_corner[k] = (min_indices[k] >> delta_l) - ghost_width;
-                    max_corner[k] = (max_indices[k] >> delta_l) + ghost_width;
-                    shift[k]      = 0;
-                }
-                shift[d] = (max_indices[d] - min_indices[d]) >> delta_l;
-
-                auto band = [&](value_t start)
-                {
-                    min_corner[d] = start;
-                    max_corner[d] = start + ghost_width;
-                    return lca_type(level, box_t(min_corner, max_corner));
-                };
-                min_m = band((min_indices[d] >> delta_l) - ghost_width);
-                max_m = band((max_indices[d] >> delta_l) - ghost_width);
-                min_p = band(min_indices[d] >> delta_l);
-                max_p = band(max_indices[d] >> delta_l);
-            }
-
-            // Calls f(i, index, i_image, index_image) for each interval of the
-            // cells of `ghosts` outside the domain along d whose periodic image
-            // is in `images`.
-            template <class Ghosts, class Images, class Func>
-            void for_each_pair(const Ghosts& ghosts, const Images& images, Func&& f) const
-            {
-                const auto level       = min_m.level();
-                const auto shift_x     = shift[0];
-                const auto shift_index = xt::view(shift, xt::range(1, _));
-
-                auto above = intersection(translate(intersection(images[level], min_p), shift), intersection(ghosts[level], max_p));
-                above(
-                    [&](const auto& i, const auto& index)
-                    {
-                        f(i, index, i - shift_x, index - shift_index);
-                    });
-                auto below = intersection(translate(intersection(images[level], max_m), -shift), intersection(ghosts[level], min_m));
-                below(
-                    [&](const auto& i, const auto& index)
-                    {
-                        f(i, index, i + shift_x, index + shift_index);
-                    });
-            }
-        };
-
         // The periodic ghosts of `level` in the direction d whose image this
         // rank holds: at[0] is the row of ghosts, at[1] the row of their images.
         struct periodic_copies
@@ -124,62 +55,74 @@ namespace samurai
             }
         };
 
-        // What a rank does with the rows of a periodic exchange.
-        enum class PeriodicExchange
+#ifdef SAMURAI_WITH_MPI
+        // The exchange of the periodic ghosts of `level` in the direction d of `field` (values or tags)
+        // with the neighbours, from the plan of the mesh (see NeighbourExchangePlan::Exchange):
+        // from_images sends the images of the ghosts of the neighbours and receives the ghosts of this
+        // rank whose image a neighbour holds; !from_images sends the ghosts and receives into the
+        // images. Every rank that holds the image of a ghost sends it, one neighbour after the other in
+        // the order of the neighbourhood. store(to, from, n) stores the n values received from `from`
+        // into `to`.
+        template <class Field, class Store>
+        void exchange_periodic_on_plan(Field& field, std::size_t level, std::size_t d, bool from_images, PlanMessage message, Store&& store)
         {
-            send,
-            receive
-        };
+            using value_t            = typename Field::value_type;
+            using exchange_t         = NeighbourExchangePlan::Exchange;
+            constexpr std::size_t nc = Field::n_comp;
+            const auto& mesh         = field.mesh();
+            auto* data               = field.data();
+            assert((mesh.mpi_neighbourhood().empty() || mesh.exchange_plan().recorded())
+                   && "exchange_periodic_on_plan: a mesh with neighbours and without an exchange plan");
 
-        // The rows of `level` that this rank exchanges with the neighbour-th
-        // neighbour for the periodic ghosts in the direction d, in the same
-        // order on both ranks: it sends its cells whose periodic image is a
-        // ghost of the neighbour, and receives its ghosts whose image is a
-        // cell of the neighbour.
-        template <PeriodicExchange role>
-        struct periodic_exchange_rows
-        {
-            using entry_type = Rows<1>;
-
-            std::size_t level;
-            std::size_t d;
-            std::size_t neighbour;
-
-            template <class Mesh, class Emit>
-            void produce(const Mesh& mesh, Emit& emit) const
+            const auto ghosts = [d](const exchange_t& exchange)
             {
-                using mesh_id_t            = typename Mesh::mesh_id_t;
-                const auto& own            = mesh[mesh_id_t::reference];
-                const auto& neighbour_mesh = mesh.mpi_neighbourhood()[neighbour].mesh[mesh_id_t::reference];
-                constexpr bool send        = role == PeriodicExchange::send;
-                const PeriodicBands<Mesh> bands(mesh, level, d);
-                bands.for_each_pair(send ? neighbour_mesh : own,
-                                    send ? own : neighbour_mesh,
-                                    [&](const auto& i, const auto& index, const auto& i_image, const auto& index_image)
-                                    {
-                                        // the row of this rank: the images it sends, or the ghosts it receives
-                                        const auto at = send ? memory_offset(mesh, {level, i_image.start, index_image})
-                                                             : memory_offset(mesh, {level, i.start, index});
-                                        emit(entry_type{i.size(), {at}});
-                                    });
+                return exchange.received_periodic_ghosts[d];
+            };
+            const auto images = [d](const exchange_t& exchange)
+            {
+                return exchange.sent_periodic_images[d];
+            };
+            const auto pack = [&](std::span<const StorageRun> runs, value_t* out)
+            {
+                for (const auto& run : runs)
+                {
+                    out = std::copy(data + run.at * nc, data + (run.at + run.len) * nc, out);
+                }
+                return out;
+            };
+            const auto unpack = [&](std::span<const StorageRun> runs, const value_t* in)
+            {
+                for (const auto& run : runs)
+                {
+                    store(data + run.at * nc, in, run.len * nc);
+                    in += run.len * nc;
+                }
+                return in;
+            };
+            PlanBuffers<value_t> buffers;
+            if (from_images)
+            {
+                exchange_ranges_on_plan<value_t>(mesh.exchange_plan(), level, ghosts, images, message, nc, buffers, pack, unpack);
             }
-        };
+            else
+            {
+                exchange_ranges_on_plan<value_t>(mesh.exchange_plan(), level, images, ghosts, message, nc, buffers, pack, unpack);
+            }
+        }
+#endif
     }
 
     // Copies the periodic ghosts of `level` from their image, one periodic
-    // direction after the other, and exchanges those whose image is held by a
-    // neighbour. The components of a cell are next to each other.
+    // direction after the other, and receives those whose image a neighbour
+    // holds, from the plan of the mesh: a direction reads the ghosts that the
+    // directions before it filled, at the corners. The components of a cell
+    // are next to each other.
     template <class Field>
     void update_ghost_periodic(std::size_t level, Field& field)
     {
         constexpr std::size_t nc = Field::n_comp;
         const auto& mesh         = field.mesh();
         auto* data               = field.data();
-#ifdef SAMURAI_WITH_MPI
-        using value_t = typename Field::value_type;
-        mpi::communicator world;
-        const auto& neighbours = mesh.mpi_neighbourhood();
-#endif
         // memmove: when the domain is narrower than the ghost width, a row and
         // its image overlap.
         auto copy_images = [&](const auto& rows)
@@ -194,40 +137,15 @@ namespace samurai
             }
             detail::for_each_table_entry(mesh, detail::periodic_copies{level, d}, copy_images);
 #ifdef SAMURAI_WITH_MPI
-            if (neighbours.empty())
-            {
-                continue;
-            }
-            // Scoped to the direction: waiting again on completed boost::mpi
-            // serialized requests corrupts the MPI request state.
-            std::vector<std::vector<value_t>> out(neighbours.size());
-            std::vector<mpi::request> req;
-            req.reserve(neighbours.size());
-            for (std::size_t k = 0; k < neighbours.size(); ++k)
-            {
-                detail::for_each_table_entry(mesh,
-                                             detail::periodic_exchange_rows<detail::PeriodicExchange::send>{level, d, k},
-                                             [&](const auto& rows)
-                                             {
-                                                 out[k].insert(out[k].end(), data + rows.at[0] * nc, data + (rows.at[0] + rows.len) * nc);
-                                             });
-                req.push_back(world.isend(neighbours[k].rank, neighbours[k].rank, out[k]));
-            }
-            std::vector<value_t> in;
-            for (std::size_t k = 0; k < neighbours.size(); ++k)
-            {
-                world.recv(neighbours[k].rank, world.rank(), in);
-                auto it = in.cbegin();
-                detail::for_each_table_entry(mesh,
-                                             detail::periodic_exchange_rows<detail::PeriodicExchange::receive>{level, d, k},
-                                             [&](const auto& rows)
-                                             {
-                                                 const auto n = static_cast<std::ptrdiff_t>(rows.len * nc);
-                                                 std::copy(it, it + n, data + rows.at[0] * nc);
-                                                 it += n;
-                                             });
-            }
-            mpi::wait_all(req.begin(), req.end());
+            detail::exchange_periodic_on_plan(field,
+                                              level,
+                                              d,
+                                              true,
+                                              detail::PlanMessage::field_values,
+                                              [](auto* to, const auto* from, std::size_t n)
+                                              {
+                                                  std::copy(from, from + n, to);
+                                              });
 #endif
         }
     }
@@ -330,8 +248,8 @@ namespace samurai
 
     // Merges the tags of each periodic ghost of `level` and of its image: both
     // get their union. The images held by a neighbour are exchanged in two
-    // passes, ghosts from images then images from ghosts. The rows come from
-    // the tables of update_ghost_periodic.
+    // passes, ghosts from images then images from ghosts, from the plan of the
+    // mesh.
     template <class Tag>
     void update_tag_periodic(std::size_t level, Tag& tag)
     {
@@ -370,49 +288,6 @@ namespace samurai
             merge_within(ghosts, images, rows.len * nc);
             merge_within(images, ghosts, rows.len * nc);
         };
-#ifdef SAMURAI_WITH_MPI
-        using detail::PeriodicExchange;
-        mpi::communicator world;
-        const auto& neighbours = mesh.mpi_neighbourhood();
-
-        // One pass with every neighbour: the rows of `from` are sent, those of
-        // `into` get the tags received. Ghosts from images sends the cells whose
-        // image is a ghost of the neighbour and merges into the ghosts whose
-        // image it holds; images from ghosts does the reverse.
-        auto exchange = [&]<PeriodicExchange from, PeriodicExchange into>(std::size_t d)
-        {
-            // Scoped to one exchange on purpose: waiting again on completed
-            // boost::mpi serialized requests corrupts the MPI request state
-            // (intermittent hangs/crashes).
-            std::vector<mpi::request> req;
-            req.reserve(neighbours.size());
-            std::vector<std::vector<tag_value_type>> out(neighbours.size());
-            for (std::size_t k = 0; k < neighbours.size(); ++k)
-            {
-                detail::for_each_table_entry(mesh,
-                                             detail::periodic_exchange_rows<from>{level, d, k},
-                                             [&](const auto& rows)
-                                             {
-                                                 out[k].insert(out[k].end(), data + rows.at[0] * nc, data + (rows.at[0] + rows.len) * nc);
-                                             });
-                req.push_back(world.isend(neighbours[k].rank, neighbours[k].rank, out[k]));
-            }
-            std::vector<tag_value_type> in;
-            for (std::size_t k = 0; k < neighbours.size(); ++k)
-            {
-                world.recv(neighbours[k].rank, world.rank(), in);
-                const auto* it = in.data();
-                detail::for_each_table_entry(mesh,
-                                             detail::periodic_exchange_rows<into>{level, d, k},
-                                             [&](const auto& rows)
-                                             {
-                                                 merge_disjoint(data + rows.at[0] * nc, it, rows.len * nc);
-                                                 it += rows.len * nc;
-                                             });
-            }
-            mpi::wait_all(req.begin(), req.end());
-        };
-#endif
         for (std::size_t d = 0; d < Tag::dim; ++d)
         {
             if (!mesh.is_periodic(d))
@@ -421,12 +296,9 @@ namespace samurai
             }
             detail::for_each_table_entry(mesh, detail::periodic_copies{level, d}, merge_images);
 #ifdef SAMURAI_WITH_MPI
-            if (neighbours.empty())
-            {
-                continue;
-            }
-            exchange.template operator()<PeriodicExchange::send, PeriodicExchange::receive>(d); // ghosts from images
-            exchange.template operator()<PeriodicExchange::receive, PeriodicExchange::send>(d); // images from ghosts
+            // ghosts from images, then images from ghosts
+            detail::exchange_periodic_on_plan(tag, level, d, true, detail::PlanMessage::cell_tags, merge_disjoint);
+            detail::exchange_periodic_on_plan(tag, level, d, false, detail::PlanMessage::cell_tags, merge_disjoint);
 #endif
         }
     }

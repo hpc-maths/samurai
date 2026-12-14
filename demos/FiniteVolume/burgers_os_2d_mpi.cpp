@@ -39,13 +39,20 @@ void save(const fs::path& path, const std::string& filename, const Field& u, con
     samurai::save(path, fmt::format("{}_full{}", filename, suffix), {true, true}, mesh, u, level_);
 }
 
+// Every rank solves the same problem in its own box: its cells are those of each neighbour, translated by
+// the offset of their subdomains. A rank holds the cells of a neighbour near its own subdomain only (see
+// NeighbourhoodScope), so it moves its own cells onto the subdomain of the neighbour, keeps what the neighbour
+// sends of them, and compares with what it holds.
 void check_diff(auto& mesh)
 {
-    using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+    using mesh_t    = std::decay_t<decltype(mesh)>;
+    using mesh_id_t = typename mesh_t::mesh_id_t;
+    using lca_t     = typename mesh_t::lca_type;
 
     mpi::communicator world;
 
-    auto my_min_indices = mesh.subdomain().min_indices();
+    const auto my_min_indices = mesh.subdomain().min_indices();
+    const auto scope          = mesh.neighbourhood_scope();
 
     // Every level is checked: a difference confined to a coarse level must not be hidden by the levels after it.
     // Each rank checks its own cells against each neighbour; the neighbourhood is symmetric, so the neighbour
@@ -53,26 +60,31 @@ void check_diff(auto& mesh)
     bool different = false;
     for (const auto& neighbour : mesh.mpi_neighbourhood())
     {
-        auto neighbour_min_indices = neighbour.mesh.subdomain().min_indices();
+        const auto neighbour_min_indices = neighbour.mesh.subdomain().min_indices();
+        const auto theirs                = scope.of_neighbour(neighbour.boxes);
 
-        xt::xtensor_fixed<int, xt::xshape<2>> translation{my_min_indices[0] - neighbour_min_indices[0],
-                                                          my_min_indices[1] - neighbour_min_indices[1]};
+        xt::xtensor_fixed<int, xt::xshape<2>> translation{neighbour_min_indices[0] - my_min_indices[0],
+                                                          neighbour_min_indices[1] - my_min_indices[1]};
 
-        samurai::for_each_level(mesh,
-                                [&](auto level)
-                                {
-                                    auto set = samurai::difference(mesh[mesh_id_t::cells][level],
-                                                                   samurai::translate(neighbour.mesh[mesh_id_t::cells][level],
-                                                                                      translation >> (mesh.subdomain().level() - level)));
-                                    set(
-                                        [&](const auto& i, const auto& index)
-                                        {
-                                            // std::cerr: std::cout is redirected to /dev/null on every rank but 0
-                                            std::cerr << "Difference found !! " << level << " " << i << " " << index << " for domain "
-                                                      << world.rank() << " with subdomain " << neighbour.rank << "\n";
-                                            different = true;
-                                        });
-                                });
+        samurai::for_each_level(
+            mesh,
+            [&](auto level)
+            {
+                const auto& held = neighbour.mesh[mesh_id_t::cells][level];
+                const lca_t moved(samurai::translate(mesh[mesh_id_t::cells][level], translation >> (mesh.subdomain().level() - level)));
+                const lca_t expected = theirs.shares_cells_with(mesh.subdomain_boxes(), level)
+                                         ? theirs.cut_for(moved, mesh.subdomain_boxes(), level)
+                                         : lca_t(level);
+                auto report          = [&](const auto& i, const auto& index)
+                {
+                    // std::cerr: std::cout is redirected to /dev/null on every rank but 0
+                    std::cerr << "Difference found !! " << level << " " << i << " " << index << " for domain " << world.rank()
+                              << " with subdomain " << neighbour.rank << "\n";
+                    different = true;
+                };
+                samurai::difference(expected, held)(report);
+                samurai::difference(held, expected)(report);
+            });
     }
 
     if (mpi::all_reduce(world, different, std::logical_or<>()))

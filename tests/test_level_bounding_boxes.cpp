@@ -1,6 +1,10 @@
 // Copyright 2018-2025 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
+#include <map>
+#include <utility>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 #include <samurai/cell_array.hpp>
@@ -107,6 +111,126 @@ namespace samurai
                               ++rows;
                           });
         EXPECT_EQ(rows, 3U);
+    }
+
+    namespace
+    {
+        // The periods of a domain of `extent` cells of level 4 in x, periodic in x only
+        LevelPeriods periodic_in_x(long long extent)
+        {
+            LevelPeriods periods(ca_t::max_size + 1);
+            periods[4] = {extent, 0, 0};
+            return periods;
+        }
+
+        // The intervals of each row of a level cell array: y -> [(start, end), ...]
+        std::map<int, std::vector<std::pair<int, int>>> rows_of(const lca_t& lca)
+        {
+            std::map<int, std::vector<std::pair<int, int>>> rows;
+            for_each_interval(lca,
+                              [&](std::size_t, const auto& interval, const auto& index)
+                              {
+                                  rows[index[0]].emplace_back(interval.start, interval.end);
+                              });
+            return rows;
+        }
+    }
+
+    // Two subdomains on both sides of a periodic domain are near through the wrap, in both orders, in
+    // the periodic directions only.
+    TEST(level_bounding_boxes, near_through_a_periodic_direction)
+    {
+        const auto a       = level_bounding_boxes(block(4, 0, 4, 0, 10));
+        const auto b       = level_bounding_boxes(block(4, 28, 32, 0, 10));
+        const auto periods = periodic_in_x(32);
+
+        // 24 cells apart directly, touching through the wrap
+        EXPECT_FALSE(are_near<2>(a, b, 4, 5));
+        EXPECT_TRUE(are_near<2>(a, b, 4, 1, periods));
+        EXPECT_TRUE(are_near<2>(b, a, 4, 1, periods));
+
+        // 4 cells apart through the wrap
+        const auto c = level_bounding_boxes(block(4, 24, 28, 0, 10));
+        EXPECT_TRUE(are_near<2>(a, c, 4, 5, periods));
+        EXPECT_TRUE(are_near<2>(c, a, 4, 5, periods));
+        EXPECT_FALSE(are_near<2>(a, c, 4, 4, periods));
+        EXPECT_FALSE(are_near<2>(c, a, 4, 4, periods));
+
+        // y is not periodic: far in y stays far
+        const auto d = level_bounding_boxes(block(4, 28, 32, 20, 30));
+        EXPECT_FALSE(are_near<2>(a, d, 4, 10, periods));
+        EXPECT_FALSE(are_near<2>(d, a, 4, 10, periods));
+    }
+
+    // Each periodic direction is wrapped on its own: a box near another through the wrap in x and
+    // through the wrap in y is near through the corner.
+    TEST(level_bounding_boxes, near_through_a_periodic_corner)
+    {
+        const auto a = level_bounding_boxes(block(4, 0, 4, 0, 4));
+        const auto b = level_bounding_boxes(block(4, 28, 32, 28, 32));
+        LevelPeriods periods(ca_t::max_size + 1);
+        periods[4] = {32, 32, 0};
+        EXPECT_FALSE(are_near<2>(a, b, 4, 1, periodic_in_x(32)));
+        EXPECT_TRUE(are_near<2>(a, b, 4, 1, periods));
+        EXPECT_TRUE(are_near<2>(b, a, 4, 1, periods));
+    }
+
+    // A cell near the box directly and one near its image through the wrap are both kept, each in
+    // its own place, with the storage index of the interval it comes from.
+    TEST(level_bounding_boxes, clip_keeps_what_is_near_a_periodic_image)
+    {
+        auto cells = block(4, 0, 32, 0, 3);
+        cells.update_index();
+        const auto box = level_bounding_boxes(block(4, 0, 4, 0, 3))[4];
+
+        const lca_t clipped = clip(cells[4], box, 2, {32, 0, 0});
+
+        // [0, 6) near the box, [30, 32) near its image [32, 36)
+        const std::vector<std::pair<int, int>> expected{
+            {0,  6 },
+            {30, 32}
+        };
+        for (const auto& [y, intervals] : rows_of(clipped))
+        {
+            EXPECT_EQ(intervals, expected) << "row " << y;
+        }
+        EXPECT_EQ(clipped.nb_cells(), 3U * 8U);
+        for_each_interval(clipped,
+                          [&](std::size_t, const auto& interval, const auto& index)
+                          {
+                              EXPECT_EQ(interval.index, cells[4].get_interval(interval, index).index);
+                          });
+
+        // the same along y: the rows near the box and near its image
+        auto columns             = block(4, 0, 3, 0, 32);
+        const auto row_box       = level_bounding_boxes(block(4, 0, 3, 0, 4))[4];
+        const lca_t clipped_rows = clip(columns[4], row_box, 2, {0, 32, 0});
+        std::vector<int> rows;
+        for (const auto& [y, intervals] : rows_of(clipped_rows))
+        {
+            rows.push_back(y);
+        }
+        EXPECT_EQ(rows, (std::vector<int>{0, 1, 2, 3, 4, 5, 30, 31}));
+    }
+
+    // When the margin is wider than the period, the box and its images overlap: every cell is kept
+    // once.
+    TEST(level_bounding_boxes, clip_keeps_a_cell_once_when_the_images_overlap)
+    {
+        auto cells = block(4, 0, 8, 0, 2);
+        cells.update_index();
+        const auto box = level_bounding_boxes(block(4, 0, 4, 0, 2))[4];
+
+        const lca_t clipped = clip(cells[4], box, 4, {8, 0, 0});
+
+        EXPECT_EQ(clipped.nb_cells(), cells[4].nb_cells());
+        const std::vector<std::pair<int, int>> whole{
+            {0, 8}
+        };
+        for (const auto& [y, intervals] : rows_of(clipped))
+        {
+            EXPECT_EQ(intervals, whole) << "row " << y;
+        }
     }
 
     TEST(level_bounding_boxes, clip_to_an_empty_box_is_empty)
