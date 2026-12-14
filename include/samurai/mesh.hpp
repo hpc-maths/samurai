@@ -325,6 +325,10 @@ namespace samurai
       private:
 
         void construct_subdomain();
+        void construct_subdomain(const self_type& ref_mesh);
+        template <class Index>
+        void add_on_max_level(lcl_type& lcl, std::size_t level, const interval_t& i, const Index& index) const;
+        bool covers_same_region(const self_type& ref_mesh) const;
         void construct_domain(const coords_t& origin_point, double scaling_factor);
         void publish_domain(ca_type cells, const coords_t& origin_point, double scaling_factor);
         template <class Func>
@@ -526,7 +530,7 @@ namespace samurai
     {
         m_cells[mesh_id_t::cells] = ca;
 
-        construct_subdomain();
+        construct_subdomain(ref_mesh);
         exchange_neighbour_meshes(ref_mesh);
         finalize_mesh(ref_mesh.origin_point(), ref_mesh.scaling_factor());
     }
@@ -555,6 +559,8 @@ namespace samurai
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::exchange_neighbour_meshes([[maybe_unused]] const self_type& ref_mesh)
     {
+        // The timer covers the decision too: its reduction waits for the slowest rank.
+        ScopedTimer timer("exchange neighbour meshes");
 #ifdef SAMURAI_WITH_MPI
         mpi::communicator world;
         bool unchanged = true;
@@ -569,7 +575,8 @@ namespace samurai
         }
         if (!unchanged)
         {
-            exchange_neighbour_meshes();
+            find_neighbourhood();
+            update_neighbour_subdomain();
             return;
         }
         // The cells of the neighbours are received again while the mesh is finalized: what is kept is
@@ -1816,17 +1823,7 @@ namespace samurai
             for_each_interval(m_cells[mesh_id_t::cells],
                               [&](std::size_t level, const auto& i, const auto& index)
                               {
-                                  std::size_t shift = max_level() - level;
-                                  interval_t to_add = i << shift;
-                                  auto shift_index  = index << shift;
-                                  static_nested_loop<dim - 1>(0,
-                                                              1 << shift,
-                                                              1,
-                                                              [&](auto stencil)
-                                                              {
-                                                                  auto new_index = shift_index + stencil;
-                                                                  lcl[new_index].add_interval(to_add);
-                                                              });
+                                  add_on_max_level(lcl, level, i, index);
                               });
             build_pyramid(m_subdomain, lca_type{lcl});
         }
@@ -1837,6 +1834,78 @@ namespace samurai
 #ifdef SAMURAI_WITH_MPI
         m_subdomain_boxes = world.size() > 1 ? level_bounding_boxes(m_subdomain) : LevelBoundingBoxes{};
 #endif
+    }
+
+    // The subdomain of the cells adapted from ref_mesh: that of ref_mesh when the cells cover the same
+    // region, as they do after an adaptation that moves no cell from a rank to another, and built
+    // again from the cells otherwise. Building it projects every cell on the max level, while the
+    // check only projects the cells that changed.
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::construct_subdomain([[maybe_unused]] const self_type& ref_mesh)
+    {
+#ifdef SAMURAI_WITH_MPI
+        mpi::communicator world;
+        if (world.size() > 1)
+        {
+            ScopedTimer timer("construct_subdomain");
+            if (covers_same_region(ref_mesh))
+            {
+                m_subdomain       = ref_mesh.m_subdomain;
+                m_subdomain_boxes = ref_mesh.m_subdomain_boxes;
+                return;
+            }
+        }
+#endif
+        construct_subdomain();
+    }
+
+    // Adds the cells of the interval i at (level, index) to lcl, which is on the max level.
+    template <class D, class Config>
+    template <class Index>
+    SAMURAI_INLINE void Mesh_base<D, Config>::add_on_max_level(lcl_type& lcl, std::size_t level, const interval_t& i, const Index& index) const
+    {
+        const std::size_t shift = max_level() - level;
+        const interval_t to_add = i << shift;
+        auto shift_index        = index << shift;
+        static_nested_loop<dim - 1>(0,
+                                    1 << shift,
+                                    1,
+                                    [&](auto stencil)
+                                    {
+                                        auto new_index = shift_index + stencil;
+                                        lcl[new_index].add_interval(to_add);
+                                    });
+    }
+
+    // Whether the cells of this mesh cover the region the subdomain of ref_mesh was built from, its
+    // cells. The cells of a mesh do not overlap, so the two meshes cover the same region when the
+    // cells only one of them holds do, and these are few after an adaptation: only they are
+    // projected on the max level.
+    template <class D, class Config>
+    bool Mesh_base<D, Config>::covers_same_region(const self_type& ref_mesh) const
+    {
+        const auto& cells     = m_cells[mesh_id_t::cells];
+        const auto& ref_cells = ref_mesh.m_cells[mesh_id_t::cells];
+        if (cells.max_level() > max_level() || ref_cells.max_level() > max_level())
+        {
+            return false;
+        }
+        lcl_type only_here  = {max_level(), origin_point(), scaling_factor()};
+        lcl_type only_there = {max_level(), origin_point(), scaling_factor()};
+        for (std::size_t level = 0; level <= max_level(); ++level)
+        {
+            difference(cells[level], ref_cells[level])(
+                [&](const auto& i, const auto& index)
+                {
+                    add_on_max_level(only_here, level, i, index);
+                });
+            difference(ref_cells[level], cells[level])(
+                [&](const auto& i, const auto& index)
+                {
+                    add_on_max_level(only_there, level, i, index);
+                });
+        }
+        return lca_type{only_here} == lca_type{only_there};
     }
 
     // Materialises `reference` (a full-resolution LCA defined at its own
