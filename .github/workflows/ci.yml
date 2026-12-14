@@ -1,11 +1,18 @@
 name: samurai CI
 
-on: [pull_request]
+# The pushes to main save the ccache caches that the pull requests restore
+# (.github/actions/ccache-restore and ccache-save): a pull request can read the
+# caches of its base branch, not those of another pull request.
+on:
+    pull_request:
+    push:
+        branches: [main]
 
-# This section cancels previous runs for the same PR
+# A new push to a pull request cancels its previous run. The runs on main are
+# not cancelled: each one saves the ccache caches of the next pull requests.
 concurrency:
     group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-    cancel-in-progress: true
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # GitHub-hosted runners on Azure sometimes expose a "mana" RDMA/InfiniBand NIC whose UCX
 # driver randomly fails to initialize (UCX ERROR ... mana_0 ... failed: Operation not supported),
@@ -14,10 +21,15 @@ concurrency:
 env:
     UCX_TLS: self,sm,tcp
 
+# Every job configures with -DSAMURAI_EMBED_GIT_SHA=OFF. With the SHA of the commit, the
+# files that include samurai.hpp differ at each commit, and ccache compiles them again
+# whatever the commit changes.
+
 jobs:
     #
-    # Decide which jobs this pull request needs. Documentation and project
-    # metadata do not change the library, so they skip the build and test jobs.
+    # Decide which jobs this pull request, or this push to main, needs.
+    # Documentation and project metadata do not change the library, so they
+    # skip the build and test jobs.
     # The documentation snippets are compiled, and their outputs checked, when
     # they change or when the full CI runs: their outputs depend on the library.
     # Any file not listed below runs the full CI.
@@ -36,8 +48,10 @@ jobs:
             - name: Classify the changed files
               id: filter
               env:
-                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
-                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  # On a push, the previous head of the branch. It is all zeros
+                  # for a new branch: git diff fails and the full CI runs.
+                  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
               run: |
                   if ! files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA"); then
                       echo "Cannot list the changed files: running the full CI."
@@ -125,6 +139,10 @@ jobs:
         needs: [changes, pre-commit, cppcheck]
         if: needs.changes.outputs.code == 'true'
         runs-on: ubuntu-latest
+        # actions: write lets ccache-save delete the previous caches of main.
+        permissions:
+            contents: read
+            actions: write
         strategy:
             fail-fast: false
             matrix:
@@ -162,17 +180,10 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Cache
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            - name: Restore the ccache cache
+              uses: ./.github/actions/ccache-restore
               with:
-                  path: |
-                      ~/.cache/ccache
-                  # Rotating key: each run saves a fresh entry, restore-keys falls
-                  # back to the most recent cache for this compiler. A static key
-                  # would restore but never re-save, freezing the cache forever.
-                  key: ccache-linux-${{ matrix.cpp-version }}-${{ github.run_id }}
-                  restore-keys: |
-                      ccache-linux-${{ matrix.cpp-version }}-
+                  name: linux-${{ matrix.cpp-version }}
 
             - name: Compiler and dev tools installation
               run: |
@@ -181,7 +192,6 @@ jobs:
 
             - name: ccache setup
               run: |
-                  ccache --max-size=2G
                   ccache --zero-stats
 
             # - name: Information about ccache
@@ -194,7 +204,8 @@ jobs:
                   environment-file: conda/environment.yml
                   environment-name: samurai-env
                   cache-environment: true
-                  cache-environment-key: ${{ runner.os }}-${{ matrix.cpp-version }}-${{ hashFiles('conda/environment.yml') }}
+                  # The environment does not depend on the compiler: the six jobs share one cache.
+                  cache-environment-key: ${{ runner.os }}-${{ hashFiles('conda/environment.yml') }}
 
             # - name: Conda update
             #   shell: bash -l {0}
@@ -225,11 +236,13 @@ jobs:
                   CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} cmake \
                       . \
                       -Bbuild \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -GNinja \
                       -DCMAKE_BUILD_TYPE=Release \
                       -DWITH_PETSC=ON \
                       -DBUILD_DEMOS=ON \
                       -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1 \
                       -DWITH_STATS=ON
 
             - name: Build
@@ -247,6 +260,11 @@ jobs:
             - name: ccache statistics
               if: always()
               run: ccache --show-stats --verbose
+
+            - name: Save the ccache cache
+              uses: ./.github/actions/ccache-save
+              with:
+                  name: linux-${{ matrix.cpp-version }}
 
             - name: Test with googletest
               shell: bash -l {0}
@@ -331,23 +349,29 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -GNinja \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -DCMAKE_BUILD_TYPE=Release \
                       -DWITH_MPI=ON \
                       -DWITH_PETSC=ON \
                       -DBUILD_DEMOS=ON \
                       -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1 \
                       -DSAMURAI_WITH_PARMETIS=ON
 
             - name: Build
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target finite-volume-advection-2d
-                  cmake --build build --target finite-volume-burgers
-                  cmake --build build --target finite-volume-heat
-                  cmake --build build --target finite-volume-lid-driven-cavity
-                  cmake --build build --target finite-volume-burgers-os-2d-mpi
-                  cmake --build build --target generate_paraview_reference
-                  cmake --build build --target generate_yt_reference
+                  # Two jobs, like the gcc jobs of linux-mamba: the heaviest test files need
+                  # about 5 GB each with gcc.
+                  cmake --build build --parallel 2 --target \
+                      finite-volume-advection-2d \
+                      finite-volume-burgers \
+                      finite-volume-heat \
+                      finite-volume-lid-driven-cavity \
+                      finite-volume-burgers-os-2d-mpi \
+                      generate_paraview_reference \
+                      generate_yt_reference
 
             - name: MPI test finite-volume-advection-2d
               shell: micromamba-shell {0}
@@ -477,12 +501,12 @@ jobs:
             - name: Build load balancing diffusion
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_lb_diffusion
+                  cmake --build build --parallel 2 --target test_lb_diffusion
 
             - name: Build load balancing tests and demos
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target \
+                  cmake --build build --parallel 2 --target \
                       test_lb_migration test_lb_metrics test_lb_sfc test_lb_diffusion \
                       test_lb_graph test_lb_metis test_lb_ghosts test_lb_flux \
                       test_lb_sfc_tube mpi-load-balancing-2d mpi-load-balancing-3d
@@ -498,7 +522,7 @@ jobs:
             - name: Build PETSc block solver test
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_petsc_block_fieldsplit
+                  cmake --build build --parallel 2 --target test_petsc_block_fieldsplit
 
             - name: MPI PETSc block solver tests (ctest, 2/3/4 procs)
               shell: micromamba-shell {0}
@@ -517,7 +541,7 @@ jobs:
             - name: Build restart process count test
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_restart_process_count
+                  cmake --build build --parallel 2 --target test_restart_process_count
 
             - name: MPI restart on another number of processes (ctest, written on 3, read on 1/2/3/4 procs)
               shell: micromamba-shell {0}
@@ -530,7 +554,7 @@ jobs:
             - name: Build ghost-update robustness test and case dumper
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --target test_ghost_update_parallel mpi-ghost-cases
+                  cmake --build build --parallel 2 --target test_ghost_update_parallel mpi-ghost-cases
 
             - name: MPI ghost-update robustness tests (ctest, 2/3/4 procs)
               shell: micromamba-shell {0}
@@ -584,17 +608,17 @@ jobs:
         needs: [changes, pre-commit, cppcheck]
         if: needs.changes.outputs.code == 'true'
         runs-on: macos-26
+        # actions: write lets ccache-save delete the previous caches of main.
+        permissions:
+            contents: read
+            actions: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Cache
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            - name: Restore the ccache cache
+              uses: ./.github/actions/ccache-restore
               with:
-                  path: |
-                      ~/Library/Caches/ccache
-                  key: ccache-macos-${{ github.run_id }}
-                  restore-keys: |
-                      ccache-macos-
+                  name: macos
 
             - name: Mamba and samurai env installation
               uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
@@ -614,7 +638,6 @@ jobs:
               shell: bash -l {0}
               run: |
                   micromamba install -y cxx-compiler ccache
-                  ccache --max-size=2G
                   ccache --zero-stats
 
             - name: micromamba informations
@@ -629,11 +652,13 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -GNinja \
                       -DCMAKE_BUILD_TYPE=Release \
                       -DWITH_PETSC=ON \
                       -DBUILD_DEMOS=ON \
-                      -DBUILD_TESTS=ON
+                      -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1
 
             - name: Build
               shell: bash -l {0}
@@ -644,6 +669,11 @@ jobs:
               shell: bash -l {0}
               if: always()
               run: ccache --show-stats --verbose
+
+            - name: Save the ccache cache
+              uses: ./.github/actions/ccache-save
+              with:
+                  name: macos
 
             - name: Generate ParaView reader reference files
               shell: bash -l {0}
@@ -671,17 +701,17 @@ jobs:
         needs: [changes, pre-commit, cppcheck]
         if: needs.changes.outputs.code == 'true'
         runs-on: ubuntu-latest
+        # actions: write lets ccache-save delete the previous caches of main.
+        permissions:
+            contents: read
+            actions: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Cache
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            - name: Restore the ccache cache
+              uses: ./.github/actions/ccache-restore
               with:
-                  path: |
-                      ~/.cache/ccache
-                  key: ccache-linux-mamba-check-nan-${{ github.run_id }}
-                  restore-keys: |
-                      ccache-linux-mamba-check-nan-
+                  name: linux-mamba-check-nan
 
             - name: Mamba and samurai env installation
               uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
@@ -695,7 +725,6 @@ jobs:
               shell: bash -l {0}
               run: |
                   micromamba install -y petsc pkg-config cxx-compiler ccache
-                  ccache --max-size=2G
                   ccache --zero-stats
 
             - name: Conda informations
@@ -710,6 +739,7 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -GNinja \
                       -DCMAKE_BUILD_TYPE=Debug \
                       -DSAMURAI_CHECK_NAN=ON \
@@ -726,6 +756,11 @@ jobs:
               shell: bash -l {0}
               if: always()
               run: ccache --show-stats --verbose
+
+            - name: Save the ccache cache
+              uses: ./.github/actions/ccache-save
+              with:
+                  name: linux-mamba-check-nan
 
             - name: test finite-volume-burgers
               shell: bash -l {0}
@@ -749,17 +784,17 @@ jobs:
         needs: [changes, pre-commit, cppcheck]
         if: needs.changes.outputs.code == 'true'
         runs-on: ubuntu-latest
+        # actions: write lets ccache-save delete the previous caches of main.
+        permissions:
+            contents: read
+            actions: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Cache
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            - name: Restore the ccache cache
+              uses: ./.github/actions/ccache-restore
               with:
-                  path: |
-                      ~/.cache/ccache
-                  key: ccache-linux-mamba-openmp-${{ github.run_id }}
-                  restore-keys: |
-                      ccache-linux-mamba-openmp-
+                  name: linux-mamba-openmp
 
             - name: Mamba and samurai env installation
               uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
@@ -773,7 +808,6 @@ jobs:
               shell: bash -l {0}
               run: |
                   micromamba install -y cxx-compiler ccache
-                  ccache --max-size=2G
                   ccache --zero-stats
 
             - name: Conda informations
@@ -788,10 +822,12 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -GNinja \
                       -DCMAKE_BUILD_TYPE=Release \
                       -DWITH_OPENMP=ON \
-                      -DBUILD_TESTS=ON
+                      -DBUILD_TESTS=ON \
+                      -DSAMURAI_TESTS_COMPILE_OPTIONS=-O1
 
             - name: Build
               shell: bash -l {0}
@@ -805,6 +841,11 @@ jobs:
               shell: bash -l {0}
               if: always()
               run: ccache --show-stats --verbose
+
+            - name: Save the ccache cache
+              uses: ./.github/actions/ccache-save
+              with:
+                  name: linux-mamba-openmp
 
             - name: Test with googletest
               shell: bash -l {0}
@@ -826,17 +867,17 @@ jobs:
         needs: [changes, pre-commit, cppcheck]
         if: needs.changes.outputs.code == 'true'
         runs-on: ubuntu-latest
+        # actions: write lets ccache-save delete the previous caches of main.
+        permissions:
+            contents: read
+            actions: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Cache
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            - name: Restore the ccache cache
+              uses: ./.github/actions/ccache-restore
               with:
-                  path: |
-                      ~/.cache/ccache
-                  key: ccache-linux-mamba-check-nan-mpi-${{ github.run_id }}
-                  restore-keys: |
-                      ccache-linux-mamba-check-nan-mpi-
+                  name: linux-mamba-check-nan-mpi
 
             - name: Mamba and samurai env installation
               uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
@@ -850,7 +891,6 @@ jobs:
               shell: bash -l {0}
               run: |
                   micromamba install -y petsc pkg-config cxx-compiler ccache
-                  ccache --max-size=2G
                   ccache --zero-stats
 
             - name: Conda informations
@@ -865,6 +905,7 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -GNinja \
                       -DWITH_MPI=ON \
                       -DCMAKE_BUILD_TYPE=Debug \
@@ -881,6 +922,11 @@ jobs:
               shell: bash -l {0}
               if: always()
               run: ccache --show-stats --verbose
+
+            - name: Save the ccache cache
+              uses: ./.github/actions/ccache-save
+              with:
+                  name: linux-mamba-check-nan-mpi
 
             - name: test finite-volume-advection-2d
               shell: bash -l {0}
@@ -926,17 +972,17 @@ jobs:
                     - mpi: "ON"
                       environment-file: conda/mpi-environment.yml
         runs-on: ubuntu-latest
+        # actions: write lets ccache-save delete the previous caches of main.
+        permissions:
+            contents: read
+            actions: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Cache
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            - name: Restore the ccache cache
+              uses: ./.github/actions/ccache-restore
               with:
-                  path: |
-                      ~/.cache/ccache
-                  key: ccache-compile-snippets-mpi-${{ matrix.mpi }}-${{ github.run_id }}
-                  restore-keys: |
-                      ccache-compile-snippets-mpi-${{ matrix.mpi }}-
+                  name: compile-snippets-mpi-${{ matrix.mpi }}
 
             - name: Mamba and samurai env installation
               uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
@@ -950,7 +996,6 @@ jobs:
               shell: bash -l {0}
               run: |
                   micromamba install -y cxx-compiler ccache petsc pkg-config
-                  ccache --max-size=2G
                   ccache --zero-stats
 
             - name: Configure
@@ -959,6 +1004,7 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -DWITH_MPI=${{ matrix.mpi }} \
                       -DWITH_PETSC=ON \
                       -DBUILD_SNIPPETS=ON
@@ -984,6 +1030,11 @@ jobs:
               shell: bash -l {0}
               if: always()
               run: ccache --show-stats --verbose
+
+            - name: Save the ccache cache
+              uses: ./.github/actions/ccache-save
+              with:
+                  name: compile-snippets-mpi-${{ matrix.mpi }}
     #
     # Build and run the benchmark suite (smoke test: catches build breaks and
     # runtime crashes/exceptions, not a performance check -- shared CI runners
@@ -995,17 +1046,17 @@ jobs:
         needs: [changes, pre-commit, cppcheck]
         if: needs.changes.outputs.code == 'true'
         runs-on: ubuntu-latest
+        # actions: write lets ccache-save delete the previous caches of main.
+        permissions:
+            contents: read
+            actions: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Cache
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            - name: Restore the ccache cache
+              uses: ./.github/actions/ccache-restore
               with:
-                  path: |
-                      ~/.cache/ccache
-                  key: ccache-benchmarks-${{ github.run_id }}
-                  restore-keys: |
-                      ccache-benchmarks-
+                  name: benchmarks
 
             - name: Mamba and samurai env installation
               uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
@@ -1019,7 +1070,6 @@ jobs:
               shell: bash -l {0}
               run: |
                   micromamba install -y cxx-compiler ccache
-                  ccache --max-size=2G
                   ccache --zero-stats
 
             - name: Configure
@@ -1028,6 +1078,7 @@ jobs:
                   cmake \
                       . \
                       -Bbuild \
+                      -DSAMURAI_EMBED_GIT_SHA=OFF \
                       -GNinja \
                       -DCMAKE_BUILD_TYPE=Release \
                       -DBUILD_BENCHMARKS=ON
@@ -1042,6 +1093,11 @@ jobs:
               if: always()
               run: ccache --show-stats --verbose
 
+            - name: Save the ccache cache
+              uses: ./.github/actions/ccache-save
+              with:
+                  name: benchmarks
+
             - name: Run benchmarks
               shell: bash -l {0}
               run: |
@@ -1053,12 +1109,16 @@ jobs:
     #
     # Coverage of the C++ tests and of the Python tools, sent to Codecov
     # (coverage.yml). It is left out of ci-status: a Codecov outage must not
-    # block a pull request, and the same tests run in the other jobs.
+    # block a pull request, and the same tests run in the other jobs. On main,
+    # coverage.yml runs on its own push trigger.
     #
     #########################################################
     coverage:
         needs: [changes, pre-commit, cppcheck]
-        if: needs.changes.outputs.code == 'true'
+        if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+        permissions:
+            contents: read
+            actions: write
         uses: ./.github/workflows/coverage.yml
         secrets:
             CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
