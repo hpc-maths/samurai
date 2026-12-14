@@ -372,6 +372,11 @@ namespace samurai
         mesh_t m_cells;
         ca_type m_union;
         std::vector<mpi_subdomain_t> m_mpi_neighbourhood;
+        // What the neighbourhood was found with, besides the subdomains: the configuration of the mesh
+        // can change after (see cfg()), and a mesh built from this one keeps the neighbourhood only if
+        // these did not change.
+        std::array<bool, dim> m_neighbourhood_periodicity{};
+        double m_neighbourhood_ghost_reach = 0.;
         coords_t m_gravity_center;
 
         // The cell arrays (as a bit mask of mesh ids) that the neighbours hold of this mesh while it is
@@ -544,7 +549,9 @@ namespace samurai
 
     // The mesh of the cells `ca` adapted from ref_mesh: the neighbourhood is that of ref_mesh when
     // no subdomain changed, as it is without load balancing (the adaptation never moves a cell
-    // from a rank to another), and found again otherwise.
+    // from a rank to another), and found again otherwise. It is found again too when the periodicity
+    // or the ghost reach differ from those it was found with: the configuration of ref_mesh, copied
+    // here, may have changed since (mesh.cfg().periodic(true); mesh = {cells, mesh};).
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::exchange_neighbour_meshes([[maybe_unused]] const self_type& ref_mesh)
     {
@@ -556,7 +563,8 @@ namespace samurai
             // The ghost reach is part of what decides who the neighbours are, and it can change with
             // the subdomain unchanged: the coarsening of cells that exposes a coarser level enlarges it.
             const bool same_here = m_subdomain[max_level()] == ref_mesh.m_subdomain[max_level()]
-                                && ghost_physical_reach() == ref_mesh.ghost_physical_reach();
+                                && periodicity() == ref_mesh.m_neighbourhood_periodicity
+                                && ghost_physical_reach() == ref_mesh.m_neighbourhood_ghost_reach;
             unchanged = mpi::all_reduce(world, same_here, std::logical_and<bool>());
         }
         if (!unchanged)
@@ -566,6 +574,8 @@ namespace samurai
         }
         // The cells of the neighbours are received again while the mesh is finalized: what is kept is
         // what tells who they are and where they are.
+        m_neighbourhood_periodicity = ref_mesh.m_neighbourhood_periodicity;
+        m_neighbourhood_ghost_reach = ref_mesh.m_neighbourhood_ghost_reach;
         m_mpi_neighbourhood.reserve(ref_mesh.m_mpi_neighbourhood.size());
         for (const auto& neighbour : ref_mesh.m_mpi_neighbourhood)
         {
@@ -1314,6 +1324,8 @@ namespace samurai
         swap(m_neighbour_meshes, mesh.m_neighbour_meshes);
         swap(m_exchange_plan, mesh.m_exchange_plan);
         swap(m_mpi_neighbourhood, mesh.m_mpi_neighbourhood);
+        swap(m_neighbourhood_periodicity, mesh.m_neighbourhood_periodicity);
+        swap(m_neighbourhood_ghost_reach, mesh.m_neighbourhood_ghost_reach);
         swap(m_union, mesh.m_union);
         swap(m_gravity_center, mesh.m_gravity_center);
         swap(m_config, mesh.m_config);
@@ -1906,6 +1918,9 @@ namespace samurai
         auto my_bbox        = mpi_neighbor::compute_subdomain_bbox(m_subdomain[max_level()]);
         my_bbox.rank        = rank;
         my_bbox.ghost_reach = ghost_physical_reach();
+
+        m_neighbourhood_periodicity = periodicity();
+        m_neighbourhood_ghost_reach = my_bbox.ghost_reach;
 
         std::vector<mpi_neighbor::SubdomainBoundingBox<dim>> all_bboxes(static_cast<std::size_t>(size));
         mpi::all_gather(world, my_bbox, all_bboxes);
