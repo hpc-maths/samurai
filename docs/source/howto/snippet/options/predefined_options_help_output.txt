@@ -9,6 +9,6 @@ Options:
 SAMURAI:
   --min-level UINT            The minimum level of the mesh
   --max-level UINT            The maximum level of the mesh
-  --start-level UINT          Start level of AMR
+  --start-level UINT          Level of the cells of the initial mesh
   --graduation-width UINT     The graduation width of the mesh
 ...

@@ -500,7 +500,6 @@ namespace samurai
         {
             auto mesh_cfg = cfg;
             mesh_cfg.parse_args();
-            mesh_cfg.start_level(mesh_cfg.max_level());
             return mesh_cfg;
         }
     }

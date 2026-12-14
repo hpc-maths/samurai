@@ -1,0 +1,11 @@
+After adaptation:
+  level 3: 0 cells
+  level 4: 112 cells
+  level 5: 224 cells
+  level 6: 408 cells
+  level 7: 1132 cells
+  level 8: 4540 cells
+  level 9: 25160 cells
+  level 10: 10272 cells
+  total: 41848 cells
+Largest mesh during the adaptation: 45472 cells

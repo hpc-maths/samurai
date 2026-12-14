@@ -37,13 +37,15 @@ The overloads with a `bool` template argument set the `enlarge_` argument of `sa
 ```
 
 `keep_boundary_refined` tags the cells of the maximum level along the domain boundary as kept.
-The adaptation calls it when the program runs with `--refine-boundary`.
+`refine_boundary_to_max_level` tags the cells of the lower levels along the domain boundary to refine.
+The adaptation calls them when the program runs with `--refine-boundary`, the second one in the refinement passes of `adapt_to_initial_condition` only.
 
 ## Run the adaptation
 
 A call to the `samurai::Adapt` object repeats the tagging and the mesh update up to `min(max_iterations, max_level - min_level)` times, and stops as soon as the mesh no longer changes.
 The fields passed after the configuration follow the new mesh without driving the adaptation.
 The overload that takes `eps` and `regularity` as numbers is deprecated.
+`adapt_to_initial_condition` builds the adapted mesh of an initial condition from a coarse mesh: it alternates the evaluation of the initial condition on the cells and passes that only refine, then coarsens with a call of the adaptation.
 
 ```{doxygenclass} samurai::Adapt
 :members:
