@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <string>
 
@@ -494,6 +496,7 @@ namespace samurai
     template <std::size_t dim, class TInterval, size_t max_size, class MeshType, bool FoldBoundary = false>
     void graded_closure_single_pass(CellArray<dim, TInterval, max_size>& ca,
                                     const CellArray<dim, TInterval, max_size>& domain,
+                                    const std::array<int, dim>& domain_extent,
                                     const std::array<bool, dim>& is_periodic,
                                     const size_t grad_width,
                                     [[maybe_unused]] const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
@@ -541,17 +544,6 @@ namespace samurai
                                               {
                                                   return b;
                                               });
-        std::array<int, dim> nb_cells_finest_level{};
-        if (any_periodic)
-        {
-            const auto& mn = domain[domain.max_level()].min_indices();
-            const auto& mx = domain[domain.max_level()].max_indices();
-            for (size_t d = 0; d != mx.size(); ++d)
-            {
-                nb_cells_finest_level[d] = mx[d] - mn[d];
-            }
-        }
-
         // Graduation only ever refines EXISTING cells, so every F[l] must be clipped to
         // the mesh coverage - otherwise the grading expansion would spill cells outside
         // the mesh. Without neighbours the mesh fills its domain, so the precomputed
@@ -755,7 +747,7 @@ namespace samurai
             if (any_periodic)
             {
                 const lca_t base = expanded;
-                for (const auto& d : detail::get_periodic_directions(nb_cells_finest_level, int(domain.max_level()) - int(l), is_periodic))
+                for (const auto& d : detail::get_periodic_directions(domain_extent, int(domain.max_level()) - int(l), is_periodic))
                 {
                     // Union accumulation with a per-step lca_t reconstruction: a raw loop reads better than std::accumulate.
                     // cppcheck-suppress useStlAlgorithm
@@ -784,6 +776,52 @@ namespace samurai
         std::swap(ca, graded_ca);
     }
 
+    namespace detail
+    {
+        template <std::size_t dim, class TInterval, class MeshType, size_t max_size>
+        size_t make_graduation(CellArray<dim, TInterval, max_size>& ca,
+                               const CellArray<dim, TInterval, max_size>& domain,
+                               const std::array<int, dim>& domain_extent,
+                               const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
+                               const std::array<bool, dim>& is_periodic,
+                               const size_t grad_width,
+                               const int max_stencil_radius,
+                               const NeighbourhoodScope<dim>& scope)
+        {
+            ScopedTimer timer("make_graduation");
+            const long long needed = 2 * (static_cast<long long>(grad_width) + 1);
+            if (scope.is_restricted() && scope.margin() < needed)
+            {
+                throw std::invalid_argument("make_graduation: a margin of " + std::to_string(scope.margin())
+                                            + " cells does not cover a graduation of width " + std::to_string(grad_width) + ", which needs "
+                                            + std::to_string(needed));
+            }
+            if (max_stencil_radius <= 1)
+            {
+                graded_closure_single_pass<dim, TInterval, max_size, MeshType, false>(ca,
+                                                                                      domain,
+                                                                                      domain_extent,
+                                                                                      is_periodic,
+                                                                                      grad_width,
+                                                                                      mpi_neighbourhood,
+                                                                                      max_stencil_radius,
+                                                                                      scope);
+            }
+            else
+            {
+                graded_closure_single_pass<dim, TInterval, max_size, MeshType, true>(ca,
+                                                                                     domain,
+                                                                                     domain_extent,
+                                                                                     is_periodic,
+                                                                                     grad_width,
+                                                                                     mpi_neighbourhood,
+                                                                                     max_stencil_radius,
+                                                                                     scope);
+            }
+            return 1;
+        }
+    }
+
     // Graduate `ca` in a SINGLE top-down sweep: interior 2:1 grading AND boundary contiguity
     // are folded into one pass (no outer fixed-point loop). At each level the boundary run is
     // extended BEFORE the next coarser level is graded, so the boundary->interior feedback is
@@ -795,6 +833,9 @@ namespace samurai
     //
     // Radius <= 1 (no boundary contiguity to enforce) dispatches to the <FoldBoundary=false>
     // instantiation: the plain interior sweep, with none of the boundary machinery compiled in.
+    //
+    // With a periodic direction, this overload scans the finest level of `domain` for its
+    // extent: the overload taking a mesh reads it from the mesh instead.
     template <std::size_t dim, class TInterval, class MeshType, size_t max_size>
     size_t make_graduation(CellArray<dim, TInterval, max_size>& ca,
                            const CellArray<dim, TInterval, max_size>& domain,
@@ -807,35 +848,40 @@ namespace samurai
                            // least 2 (grad_width + 1) cells, the reach of the grading of a cell.
                            const NeighbourhoodScope<dim>& scope = NeighbourhoodScope<dim>::full())
     {
-        ScopedTimer timer("make_graduation");
-        const long long needed = 2 * (static_cast<long long>(grad_width) + 1);
-        if (scope.is_restricted() && scope.margin() < needed)
+        std::array<int, dim> domain_extent{};
+        if (std::find(is_periodic.begin(), is_periodic.end(), true) != is_periodic.end())
         {
-            throw std::invalid_argument("make_graduation: a margin of " + std::to_string(scope.margin())
-                                        + " cells does not cover a graduation of width " + std::to_string(grad_width) + ", which needs "
-                                        + std::to_string(needed));
+            const auto& finest = domain[domain.max_level()];
+            const auto min     = finest.min_indices();
+            const auto max     = finest.max_indices();
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                domain_extent[d] = max[d] - min[d];
+            }
         }
-        if (max_stencil_radius <= 1)
+        return detail::make_graduation(ca, domain, domain_extent, mpi_neighbourhood, is_periodic, grad_width, max_stencil_radius, scope);
+    }
+
+    // Graduate `ca` on the domain of `mesh`, with its neighbourhood, periodicity, graduation
+    // width, max stencil radius and neighbourhood scope. The domain is global: its extent comes
+    // from the mesh (see Domain::min_indices) rather than from a scan of the domain.
+    template <std::size_t dim, class TInterval, size_t max_size, class Mesh>
+        requires requires(const Mesh& mesh) { mesh.domain_pyramid(); }
+    size_t make_graduation(CellArray<dim, TInterval, max_size>& ca, const Mesh& mesh)
+    {
+        std::array<int, dim> domain_extent{};
+        for (std::size_t d = 0; d < dim; ++d)
         {
-            graded_closure_single_pass<dim, TInterval, max_size, MeshType, false>(ca,
-                                                                                  domain,
-                                                                                  is_periodic,
-                                                                                  grad_width,
-                                                                                  mpi_neighbourhood,
-                                                                                  max_stencil_radius,
-                                                                                  scope);
+            domain_extent[d] = mesh.domain_max_indices()[d] - mesh.domain_min_indices()[d];
         }
-        else
-        {
-            graded_closure_single_pass<dim, TInterval, max_size, MeshType, true>(ca,
-                                                                                 domain,
-                                                                                 is_periodic,
-                                                                                 grad_width,
-                                                                                 mpi_neighbourhood,
-                                                                                 max_stencil_radius,
-                                                                                 scope);
-        }
-        return 1;
+        return detail::make_graduation(ca,
+                                       mesh.domain_pyramid(),
+                                       domain_extent,
+                                       mesh.mpi_neighbourhood(),
+                                       mesh.periodicity(),
+                                       mesh.graduation_width(),
+                                       mesh.max_stencil_radius(),
+                                       mesh.neighbourhood_scope());
     }
 
     template <std::size_t dim, class TInterval, size_t max_size>

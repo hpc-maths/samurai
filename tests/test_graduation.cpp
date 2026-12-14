@@ -296,4 +296,51 @@ namespace samurai
         const xt::xtensor_fixed<int, xt::xshape<2, 1>> stencil{{1}, {-1}};
         EXPECT_THROW(samurai::graduation(tag, stencil), std::out_of_range);
     }
+
+    // The overload taking a mesh reads the extent of the domain from the mesh: it must grade
+    // across the periodic boundaries exactly as the overload that scans the domain.
+    TEST(graduation, mesh_overload_wraps_the_periodic_directions)
+    {
+        constexpr size_t dim = 2;
+        const Box<double, dim> box({0., 0.}, {1., 1.});
+        const auto mesh = mra::make_mesh(box, mesh_config<dim>().min_level(2).max_level(6).periodic(true));
+        using ca_t      = typename decltype(mesh)::ca_type;
+
+        // level 2 everywhere but in the cell at the top-right corner, refined to level 6
+        typename decltype(mesh)::cl_type cl;
+        for (int j = 0; j < 4; ++j)
+        {
+            cl[2][{j}].add_interval({0, j == 3 ? 3 : 4});
+        }
+        for (int j = 48; j < 64; ++j)
+        {
+            cl[6][{j}].add_interval({48, 64});
+        }
+        const ca_t input{cl};
+
+        ca_t from_mesh = input;
+        make_graduation(from_mesh, mesh);
+
+        ca_t from_scan = input;
+        make_graduation(from_scan,
+                        mesh.domain_pyramid(),
+                        mesh.mpi_neighbourhood(),
+                        mesh.periodicity(),
+                        mesh.graduation_width(),
+                        mesh.max_stencil_radius(),
+                        mesh.neighbourhood_scope());
+
+        ca_t not_periodic = input;
+        make_graduation(not_periodic,
+                        mesh.domain_pyramid(),
+                        mesh.mpi_neighbourhood(),
+                        std::array<bool, dim>{false, false},
+                        mesh.graduation_width(),
+                        mesh.max_stencil_radius(),
+                        mesh.neighbourhood_scope());
+
+        EXPECT_TRUE(is_graduated(from_mesh));
+        EXPECT_EQ(from_mesh, from_scan);
+        EXPECT_NE(from_mesh, not_periodic);
+    }
 }
