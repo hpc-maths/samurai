@@ -1,12 +1,15 @@
 // Copyright 2018-2025 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
+#include <array>
 #include <map>
+#include <random>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <samurai/algorithm.hpp>
 #include <samurai/cell_array.hpp>
 #include <samurai/cell_list.hpp>
 #include <samurai/mpi/level_bounding_boxes.hpp>
@@ -237,5 +240,187 @@ namespace samurai
     {
         const auto cells = block(4, 0, 20, 0, 20);
         EXPECT_TRUE(clip(cells[4], LevelBoundingBox{}, 100).empty());
+    }
+
+    namespace
+    {
+        // Whether the position x is less than `margin` cells away from [lo, hi), or from one of its
+        // translates by -period and +period when period > 0.
+        bool within_margin(long long x, long long lo, long long hi, long long margin, long long period)
+        {
+            for (const long long shift : {-period, 0LL, period})
+            {
+                if ((shift == 0 || period > 0) && lo - margin + shift <= x && x < hi + margin + shift)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // clip() as its definition reads: every interval of the array is visited, its row is tested
+        // and the cells kept along x are found one by one.
+        template <std::size_t dim>
+        LevelCellArray<dim> clip_every_interval(const LevelCellArray<dim>& lca,
+                                                const LevelBoundingBox& box,
+                                                long long margin,
+                                                const std::array<long long, 3>& period)
+        {
+            using interval_t = typename LevelCellArray<dim>::interval_t;
+            using value_t    = typename interval_t::value_t;
+            LevelCellArray<dim> clipped(lca.level(), lca.origin_point(), lca.scaling_factor());
+            if (box.empty())
+            {
+                return clipped;
+            }
+            std::vector<typename interval_t::index_t> indices;
+            for_each_interval(lca,
+                              [&](std::size_t, const auto& interval, const auto& index)
+                              {
+                                  for (std::size_t d = 1; d < dim; ++d)
+                                  {
+                                      if (!within_margin(index[d - 1], box.lo[d], box.hi[d], margin, period[d]))
+                                      {
+                                          return;
+                                      }
+                                  }
+                                  long long start = interval.start;
+                                  while (start < interval.end)
+                                  {
+                                      if (!within_margin(start, box.lo[0], box.hi[0], margin, period[0]))
+                                      {
+                                          ++start;
+                                          continue;
+                                      }
+                                      long long end = start + 1;
+                                      while (end < interval.end && within_margin(end, box.lo[0], box.hi[0], margin, period[0]))
+                                      {
+                                          ++end;
+                                      }
+                                      clipped.add_interval_back(interval_t{static_cast<value_t>(start), static_cast<value_t>(end)}, index);
+                                      indices.push_back(interval.index);
+                                      start = end;
+                                  }
+                              });
+            for (std::size_t k = 0; k < indices.size(); ++k)
+            {
+                clipped[0][k].index = indices[k];
+            }
+            return clipped;
+        }
+
+        // Random level cell arrays, boxes, margins and periods: clip() visits only the rows within the
+        // margin, and gives the cells, in the same order, the storage indices and the offsets of the
+        // clip that visits every interval.
+        template <std::size_t dim>
+        void check_clip_against_every_interval(std::size_t cases, std::uint64_t seed)
+        {
+            using array_t = LevelCellArray<dim>;
+            std::mt19937_64 gen(seed);
+            const auto uniform = [&](int lo, int hi)
+            {
+                return std::uniform_int_distribution<int>(lo, hi)(gen);
+            };
+            const auto draw = [&]()
+            {
+                return std::uniform_real_distribution<double>(0., 1.)(gen);
+            };
+            std::size_t non_empty = 0;
+            for (std::size_t c = 0; c < cases; ++c)
+            {
+                // cells in [-n, n)^dim, in rows that leave holes along every direction
+                const int n            = uniform(4, dim == 3 ? 12 : 40);
+                const double density   = 0.05 + (0.85 * draw());
+                const std::size_t side = static_cast<std::size_t>(2 * n);
+                const std::size_t rows = dim == 1 ? 1 : (dim == 2 ? side : side * side);
+                LevelCellList<dim> lcl(5);
+                for (std::size_t row = 0; row < rows; ++row)
+                {
+                    if (dim > 1 && draw() > density + 0.2)
+                    {
+                        continue;
+                    }
+                    xt::xtensor_fixed<int, xt::xshape<dim - 1>> yz;
+                    if constexpr (dim > 1)
+                    {
+                        yz[0] = static_cast<int>(row % side) - n;
+                    }
+                    if constexpr (dim > 2)
+                    {
+                        yz[1] = static_cast<int>(row / side) - n;
+                    }
+                    for (int x = -n; x < n;)
+                    {
+                        const int length = uniform(1, 6);
+                        if (draw() < density)
+                        {
+                            lcl[yz].add_interval({x, std::min(x + length, n)});
+                        }
+                        x += length + uniform(0, 3);
+                    }
+                }
+                array_t lca(lcl);
+                // storage indices as a mesh sets them, so that a wrong one is seen
+                long long storage = 0;
+                for (auto& interval : lca[0])
+                {
+                    interval.index = static_cast<typename array_t::interval_t::index_t>(storage - interval.start);
+                    storage += interval.end - interval.start;
+                }
+                LevelBoundingBox box;
+                std::array<long long, 3> period{0, 0, 0};
+                for (std::size_t d = 0; d < dim; ++d)
+                {
+                    box.lo[d] = uniform(-n - 3, n);
+                    box.hi[d] = box.lo[d] + uniform(1, n);
+                    if (uniform(0, 2) == 0)
+                    {
+                        period[d] = uniform(1, 3 * n);
+                    }
+                }
+                if (uniform(0, 30) == 0)
+                {
+                    box = {};
+                }
+                const long long margin = uniform(0, 8);
+
+                const array_t expected = clip_every_interval(lca, box, margin, period);
+                const array_t clipped  = clip(lca, box, margin, period);
+
+                ASSERT_EQ(clipped, expected) << "case " << c;
+                for (std::size_t d = 0; d < dim; ++d)
+                {
+                    ASSERT_EQ(clipped[d].size(), expected[d].size()) << "case " << c << ", direction " << d;
+                    for (std::size_t k = 0; k < expected[d].size(); ++k)
+                    {
+                        EXPECT_EQ(clipped[d][k].start, expected[d][k].start) << "case " << c << ", direction " << d;
+                        EXPECT_EQ(clipped[d][k].end, expected[d][k].end) << "case " << c << ", direction " << d;
+                        EXPECT_EQ(clipped[d][k].index, expected[d][k].index) << "case " << c << ", direction " << d;
+                    }
+                    if (d > 0)
+                    {
+                        EXPECT_EQ(clipped.offsets(d), expected.offsets(d)) << "case " << c << ", direction " << d;
+                    }
+                }
+                non_empty += expected.empty() ? 0U : 1U;
+            }
+            // the cases are not all trivial
+            EXPECT_GT(non_empty, cases / 3);
+        }
+    }
+
+    TEST(level_bounding_boxes, clip_is_the_clip_of_every_interval_1d)
+    {
+        check_clip_against_every_interval<1>(1000, 1);
+    }
+
+    TEST(level_bounding_boxes, clip_is_the_clip_of_every_interval_2d)
+    {
+        check_clip_against_every_interval<2>(1000, 2);
+    }
+
+    TEST(level_bounding_boxes, clip_is_the_clip_of_every_interval_3d)
+    {
+        check_clip_against_every_interval<3>(250, 3);
     }
 }

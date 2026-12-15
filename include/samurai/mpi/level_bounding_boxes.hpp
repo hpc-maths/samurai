@@ -9,8 +9,6 @@
 #include <cstddef>
 #include <vector>
 
-#include "../algorithm.hpp"
-
 // What a rank knows of the extent of a subdomain at each level, in cells: enough to tell whether
 // two subdomains are close, and to cut a cell array down to what lies near a subdomain.
 //
@@ -108,16 +106,6 @@ namespace samurai
                 return m_ranges.data() + m_size;
             }
 
-            bool contains(long long x) const
-            {
-                return std::any_of(begin(),
-                                   end(),
-                                   [x](const auto& range)
-                                   {
-                                       return range[0] <= x && x < range[1];
-                                   });
-            }
-
             /// Whether [lo, hi) meets one of the ranges.
             bool meets(long long lo, long long hi) const
             {
@@ -138,6 +126,49 @@ namespace samurai
         inline long long period_of(const LevelPeriods& periods, std::size_t level, std::size_t d)
         {
             return level < periods.size() ? periods[level][d] : 0;
+        }
+
+        /// Calls f(interval, index) for the intervals along x of `lca` in the rows whose position along
+        /// each direction d >= 1 is in the ranges near[d], in the order of the array, without visiting
+        /// the other rows: along a direction d >= 1, the intervals of positions are cut to the ranges,
+        /// and each position kept gives, through the offsets of the array, the intervals of direction
+        /// d - 1 to visit. [first, last) are the intervals of direction d to visit, and index holds the
+        /// positions along the directions above d.
+        template <class LevelCellArray, class Func>
+        void for_each_interval_in_rows(const LevelCellArray& lca,
+                                       const std::vector<NearRanges>& near,
+                                       std::size_t d,
+                                       std::size_t first,
+                                       std::size_t last,
+                                       typename LevelCellArray::coord_type& index,
+                                       const Func& f)
+        {
+            using value_t         = typename LevelCellArray::interval_t::value_t;
+            const auto& intervals = lca[d];
+            if (d == 0)
+            {
+                for (std::size_t k = first; k < last; ++k)
+                {
+                    f(intervals[k], index);
+                }
+                return;
+            }
+            const auto& offsets = lca.offsets(d);
+            for (std::size_t k = first; k < last; ++k)
+            {
+                const auto& positions = intervals[k];
+                for (const auto& kept : near[d])
+                {
+                    const auto start = std::max<long long>(positions.start, kept[0]);
+                    const auto end   = std::min<long long>(positions.end, kept[1]);
+                    for (long long position = start; position < end; ++position)
+                    {
+                        index[d - 1]  = static_cast<value_t>(position);
+                        const auto at = static_cast<std::size_t>(position + positions.index);
+                        for_each_interval_in_rows(lca, near, d - 1, offsets[at], offsets[at + 1], index, f);
+                    }
+                }
+            }
         }
     }
 
@@ -174,7 +205,8 @@ namespace samurai
     /// within `margin` of them, and in each of them the intervals cut to the ranges within `margin`
     /// along x (see detail::NearRanges). A cell is kept once, even where the images overlap. The
     /// storage index of an interval is that of the interval it is cut from, so that index + x still
-    /// locates a cell in the storage of the array that was cut.
+    /// locates a cell in the storage of the array that was cut. Only the rows within `margin` are
+    /// visited, through the offsets of the array: the cost does not grow with the rows far from the box.
     template <class LevelCellArray>
     LevelCellArray clip(const LevelCellArray& lca, const LevelBoundingBox& box, long long margin, const std::array<long long, 3>& period = {})
     {
@@ -193,29 +225,34 @@ namespace samurai
         {
             near.emplace_back(box.lo[d], box.hi[d], margin, period[d]);
         }
+        if (lca.empty())
+        {
+            return clipped;
+        }
         // add_interval_back does not keep the storage index of an interval: it is set back below
         std::vector<typename interval_t::index_t> indices;
-        for_each_interval(lca,
-                          [&](std::size_t, const auto& interval, const auto& index)
-                          {
-                              for (std::size_t d = 1; d < dim; ++d)
-                              {
-                                  if (!near[d].contains(index[d - 1]))
-                                  {
-                                      return;
-                                  }
-                              }
-                              for (const auto& range : near[0])
-                              {
-                                  const auto start = std::max<long long>(interval.start, range[0]);
-                                  const auto end   = std::min<long long>(interval.end, range[1]);
-                                  if (start < end)
-                                  {
-                                      clipped.add_interval_back(interval_t{static_cast<value_t>(start), static_cast<value_t>(end)}, index);
-                                      indices.push_back(interval.index);
-                                  }
-                              }
-                          });
+        typename LevelCellArray::coord_type index;
+        index.fill(0);
+        detail::for_each_interval_in_rows(
+            lca,
+            near,
+            dim - 1,
+            0,
+            lca[dim - 1].size(),
+            index,
+            [&](const auto& interval, const auto& index_yz)
+            {
+                for (const auto& range : near[0])
+                {
+                    const auto start = std::max<long long>(interval.start, range[0]);
+                    const auto end   = std::min<long long>(interval.end, range[1]);
+                    if (start < end)
+                    {
+                        clipped.add_interval_back(interval_t{static_cast<value_t>(start), static_cast<value_t>(end)}, index_yz);
+                        indices.push_back(interval.index);
+                    }
+                }
+            });
         // The intervals of a level cell array never touch, and the ranges along x neither: each piece
         // added is one interval of the result.
         assert(clipped[0].size() == indices.size());
