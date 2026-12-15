@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <iterator>
+
 #include <fmt/format.h>
 
 #include <xtensor/containers/xtensor.hpp>
@@ -256,31 +259,7 @@ namespace samurai
                           });
         this->cells()[mesh_id_t::cells_and_ghosts] = {cell_list, false};
 
-        // Manage neighbourhood for MPI
-        // ==============================
-        // We do the same with the subdomains of the neighbouring processes
-        // to be sure that we have all the ghost cells and the cells at the interface
-        // with the other processes.
-        for (auto& neighbour : this->mpi_neighbourhood())
-        {
-            for_each_level(neighbour.mesh[mesh_id_t::cells],
-                           [&](std::size_t level)
-                           {
-                               lcl_type& lcl = cell_list[level];
-                               auto set      = intersection(nestedExpand(neighbour.mesh[mesh_id_t::cells][level], max_stencil_radius()),
-                                                       nestedExpand(this->subdomain(level), max_stencil_radius()));
-                               set(
-                                   [&](const auto& interval, const auto& index)
-                                   {
-                                       lcl[index].add_interval(interval);
-                                   });
-                           });
-        }
-
-        // Manage periodicity
-        // ===================
-        // This process is similar to the MPI one, but we need first to compute the directions to move the subdomains
-        // on the other side of the domain.
+        // Periodicity: the directions to move the cells on the other side of the domain.
         std::vector<DirectionVector<dim>> directions;
         if (this->is_periodic())
         {
@@ -295,14 +274,94 @@ namespace samurai
             directions = detail::get_periodic_directions(nb_cells_finest_level, 0, this->periodicity());
         }
 
-        auto add_periodic_cells = [&](const auto& subset, auto level)
+        // The cells of the neighbours and the periodic images of the cells of any rank give ghosts to
+        // this rank only where they come close to its subdomain, and most of them do not: the images of
+        // the cells of a rank that holds no cell near a periodic face, a neighbour through a corner at
+        // the levels it holds far from the corner. Finding that a set expression is empty still walks
+        // its rows, so a set expression on such cells is traversed only if their box at the level,
+        // translated, is within the ghost reach of the box of the subdomain at the level: 2 R cells for
+        // the scheme ghosts (both sides are expanded by R = max_stencil_radius()), R + 2 P + 1 and
+        // 4 P + 3 cells for the prediction ghosts one and two levels below (P =
+        // prediction_stencil_radius, with the outward rounding of the set projection), all bounded by
+        // 2 R + 4 P + 4, the reach the neighbourhood is found with (see ghost_physical_reach()).
+        const long long reach  = (2LL * max_stencil_radius()) + (4LL * config_t::prediction_stencil_radius) + 4;
+        const bool needs_boxes = !directions.empty() || !this->mpi_neighbourhood().empty();
+        LevelBoundingBoxes own_boxes;
+        LevelBoundingBoxes subdomain_boxes;
+        std::vector<LevelBoundingBoxes> neighbour_boxes;
+        if (needs_boxes)
+        {
+            own_boxes = level_bounding_boxes(this->cells()[mesh_id_t::cells]);
+            // the mesh holds the boxes of its subdomain when there are several ranks
+            subdomain_boxes = this->subdomain_boxes();
+            if (subdomain_boxes.empty())
+            {
+                subdomain_boxes.resize(ca_type::max_size + 1);
+                for (std::size_t level = 0; level < subdomain_boxes.size(); ++level)
+                {
+                    subdomain_boxes[level] = bounding_box(this->subdomain(level));
+                }
+            }
+            neighbour_boxes.reserve(this->mpi_neighbourhood().size());
+            std::transform(this->mpi_neighbourhood().begin(),
+                           this->mpi_neighbourhood().end(),
+                           std::back_inserter(neighbour_boxes),
+                           [](const auto& neighbour)
+                           {
+                               return level_bounding_boxes(neighbour.mesh[mesh_id_t::cells]);
+                           });
+        }
+        // Whether the cells of `level` whose boxes are `boxes`, translated by `shift`, can give a ghost
+        // to this rank.
+        const auto can_reach = [&](const LevelBoundingBoxes& boxes, std::size_t level, const DirectionVector<dim>& shift)
+        {
+            return is_near<dim>(boxes[level], shift, subdomain_boxes[level], reach);
+        };
+        DirectionVector<dim> no_shift;
+        no_shift.fill(0);
+
+        // Manage neighbourhood for MPI
+        // ==============================
+        // We do the same with the subdomains of the neighbouring processes
+        // to be sure that we have all the ghost cells and the cells at the interface
+        // with the other processes.
+        for (std::size_t k = 0; k < this->mpi_neighbourhood().size(); ++k)
+        {
+            const auto& neighbour = this->mpi_neighbourhood()[k];
+            for_each_level(neighbour.mesh[mesh_id_t::cells],
+                           [&](std::size_t level)
+                           {
+                               if (!can_reach(neighbour_boxes[k], level, no_shift))
+                               {
+                                   return;
+                               }
+                               lcl_type& lcl = cell_list[level];
+                               auto set      = intersection(nestedExpand(neighbour.mesh[mesh_id_t::cells][level], max_stencil_radius()),
+                                                       nestedExpand(this->subdomain(level), max_stencil_radius()));
+                               set(
+                                   [&](const auto& interval, const auto& index)
+                                   {
+                                       lcl[index].add_interval(interval);
+                                   });
+                           });
+        }
+
+        // Manage periodicity
+        // ===================
+        // This process is similar to the MPI one, but the cells are first moved on the other side of the domain.
+        auto add_periodic_cells = [&](const auto& subset, const LevelBoundingBoxes& boxes, auto level)
         {
             lcl_type& lcl     = cell_list[level];
             const int delta_l = int(this->domain().level() - level);
 
             for (const auto& d : directions)
             {
-                auto set = intersection(nestedExpand(translate(subset, d >> delta_l), this->cfg().max_stencil_radius()),
+                const DirectionVector<dim> shift = d >> delta_l;
+                if (!can_reach(boxes, level, shift))
+                {
+                    continue;
+                }
+                auto set = intersection(nestedExpand(translate(subset, shift), this->cfg().max_stencil_radius()),
                                         nestedExpand(this->subdomain(level), this->cfg().max_stencil_radius()));
                 set(
                     [&](const auto& interval, const auto& index)
@@ -317,16 +376,17 @@ namespace samurai
         for_each_level(this->cells()[mesh_id_t::cells],
                        [&](std::size_t level)
                        {
-                           add_periodic_cells(this->cells()[mesh_id_t::cells][level], level);
+                           add_periodic_cells(this->cells()[mesh_id_t::cells][level], own_boxes, level);
                        });
 
         // We do the same with the subdomains of the neighbouring processes
-        for (auto& neighbour : this->mpi_neighbourhood())
+        for (std::size_t k = 0; k < this->mpi_neighbourhood().size(); ++k)
         {
+            const auto& neighbour = this->mpi_neighbourhood()[k];
             for_each_level(neighbour.mesh[mesh_id_t::cells],
                            [&](std::size_t level)
                            {
-                               add_periodic_cells(neighbour.mesh[mesh_id_t::cells][level], level);
+                               add_periodic_cells(neighbour.mesh[mesh_id_t::cells][level], neighbour_boxes[k], level);
                            });
         }
 
@@ -362,6 +422,23 @@ namespace samurai
                 }
             };
 
+            // The prediction ghosts that cells of `level` held by another rank, or the periodic images of
+            // cells, give to this rank: those in its subdomain. `cells` and `cells_and_ghosts` are set
+            // expressions at `level`; the subdomain at a coarse level is read from its pyramid.
+            auto add_prediction_ghosts_in_subdomain = [&](std::size_t level, const auto& cells, const auto& cells_and_ghosts)
+            {
+                add_prediction_ghosts(
+                    level,
+                    [&](std::size_t coarse_level)
+                    {
+                        return intersection(nestedExpand(cells.on(coarse_level), pred_radius), this->subdomain(coarse_level));
+                    },
+                    [&](std::size_t coarse_level)
+                    {
+                        return intersection(nestedExpand(cells_and_ghosts.on(coarse_level), pred_radius), this->subdomain(coarse_level));
+                    });
+            };
+
             for_each_level(
                 this->cells()[mesh_id_t::cells],
                 [&](std::size_t level)
@@ -377,75 +454,47 @@ namespace samurai
                         {
                             return intersection(
                                 nestedExpand(self(this->cells()[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
-                                nestedExpand(self(this->subdomain()).on(coarse_level), pred_radius));
+                                nestedExpand(this->subdomain(coarse_level), pred_radius));
                         });
 
                     // periodic part
                     const int delta_l = int(this->domain().level() - level);
                     for (const auto& d : directions)
                     {
-                        add_prediction_ghosts(
-                            level,
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(
-                                    nestedExpand(translate(this->cells()[mesh_id_t::cells][level], d >> delta_l).on(coarse_level),
-                                                 pred_radius),
-                                    self(this->subdomain()).on(coarse_level));
-                            },
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(
-                                    nestedExpand(translate(this->cells()[mesh_id_t::cells_and_ghosts][level], d >> delta_l).on(coarse_level),
-                                                 pred_radius),
-                                    self(this->subdomain()).on(coarse_level));
-                            });
+                        const DirectionVector<dim> shift = d >> delta_l;
+                        if (can_reach(own_boxes, level, shift))
+                        {
+                            add_prediction_ghosts_in_subdomain(level,
+                                                               translate(this->cells()[mesh_id_t::cells][level], shift),
+                                                               translate(this->cells()[mesh_id_t::cells_and_ghosts][level], shift));
+                        }
                     }
                 });
 
             // mpi part
             this->update_meshid_neighbour(mesh_id_t::cells_and_ghosts);
-            for (auto& neighbour : this->mpi_neighbourhood())
+            for (std::size_t k = 0; k < this->mpi_neighbourhood().size(); ++k)
             {
+                const auto& neighbour = this->mpi_neighbourhood()[k];
                 for_each_level(
                     neighbour.mesh[mesh_id_t::cells],
                     [&](std::size_t level)
                     {
-                        add_prediction_ghosts(
-                            level,
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(nestedExpand(self(neighbour.mesh[mesh_id_t::cells][level]).on(coarse_level), pred_radius),
-                                                    self(this->subdomain()).on(coarse_level));
-                            },
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(
-                                    nestedExpand(self(neighbour.mesh[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
-                                    self(this->subdomain()).on(coarse_level));
-                            });
+                        const auto& cells            = neighbour.mesh[mesh_id_t::cells][level];
+                        const auto& cells_and_ghosts = neighbour.mesh[mesh_id_t::cells_and_ghosts][level];
+                        if (can_reach(neighbour_boxes[k], level, no_shift))
+                        {
+                            add_prediction_ghosts_in_subdomain(level, self(cells), self(cells_and_ghosts));
+                        }
 
                         const int delta_l = int(this->domain().level() - level);
-
                         for (const auto& d : directions)
                         {
-                            add_prediction_ghosts(
-                                level,
-                                [&](std::size_t coarse_level)
-                                {
-                                    return intersection(
-                                        nestedExpand(translate(neighbour.mesh[mesh_id_t::cells][level], d >> delta_l).on(coarse_level),
-                                                     pred_radius),
-                                        self(this->subdomain()).on(coarse_level));
-                                },
-                                [&](std::size_t coarse_level)
-                                {
-                                    return intersection(
-                                        nestedExpand(
-                                            translate(neighbour.mesh[mesh_id_t::cells_and_ghosts][level], d >> delta_l).on(coarse_level),
-                                            pred_radius),
-                                        self(this->subdomain()).on(coarse_level));
-                                });
+                            const DirectionVector<dim> shift = d >> delta_l;
+                            if (can_reach(neighbour_boxes[k], level, shift))
+                            {
+                                add_prediction_ghosts_in_subdomain(level, translate(cells, shift), translate(cells_and_ghosts, shift));
+                            }
                         }
                     });
             }
