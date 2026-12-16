@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "../bc/outer_ghost_selection.hpp"
 #include "../boundary.hpp"
 #include "../stencil.hpp"
 #include "../subset/node.hpp"
@@ -16,35 +17,66 @@
 namespace samurai
 {
     /**
-     * The ghosts of `level` outside a domain that is not a box that each cartesian direction gives the
-     * value of (see outer_layers_given_by_directions), from the cells and the reference this rank
-     * knows: its own and those its neighbours sent. The boundary cells a ghost faces and the stencil
-     * of its extrapolation lie within the ghost width of it, so every rank that holds the ghost knows
-     * them. Computed once per level for all the neighbours; empty on a box, where each ghost lies
-     * beyond a single face.
+     * The ghosts of a level outside a domain that is not a box, grouped by the cartesian direction that
+     * gives their value at the end of update_outer_ghosts: at a re-entrant corner, where the outer
+     * layers of several directions overlap, the direction that writes a ghost last (see
+     * detail::outer_layers_given_by_directions). The result of outer_layers_given. Empty on a box, where
+     * each ghost lies beyond a single face.
      */
     template <class Mesh>
-    auto outer_layers_given(const Mesh& mesh, std::size_t level)
+    class OuterGhostsByDirection
     {
-        using lca_t = typename Mesh::lca_type;
+      public:
 
+        using lca_t                               = typename Mesh::lca_type;
+        static constexpr std::size_t n_directions = 2 * Mesh::dim;
+
+        OuterGhostsByDirection() = default;
+
+        explicit OuterGhostsByDirection(std::array<lca_t, n_directions> given)
+            : m_given(std::move(given))
+        {
+        }
+
+        /// The ghosts whose value the direction `direction` of the axis `axis` gives: empty for a
+        /// periodic direction and on a box.
+        const lca_t& given_by(std::size_t axis, const DirectionVector<Mesh::dim>& direction) const
+        {
+            return m_given[detail::cartesian_direction_index(axis, direction)];
+        }
+
+      private:
+
+        std::array<lca_t, n_directions> m_given{};
+    };
+
+    /**
+     * The ghosts of `level` outside a domain that is not a box that each cartesian direction gives the
+     * value of, from the cells and the reference this rank knows: its own and those its neighbours
+     * sent (see detail::outer_layers_given_by_directions). Computed once per level for all the
+     * neighbours; empty on a box.
+     */
+    template <class Mesh>
+    OuterGhostsByDirection<Mesh> outer_layers_given(const Mesh& mesh, std::size_t level)
+    {
         if (mesh.domain().is_box())
         {
-            return std::array<lca_t, 2 * Mesh::dim>{};
+            return {};
         }
-        return outer_layers_given_by_directions(mesh,
-                                                level,
-                                                outer_ghost_layers(mesh, level),
-                                                [&](auto&& g)
-                                                {
-                                                    g(mesh);
+        return OuterGhostsByDirection<Mesh>(detail::outer_layers_given_by_directions(mesh,
+                                                                                     level,
+                                                                                     detail::outer_ghost_layers(mesh, level),
+                                                                                     [&](auto&& g)
+                                                                                     {
+                                                                                         g(mesh);
 #ifdef SAMURAI_WITH_MPI
-                                                    for (const auto& neighbour : mesh.mpi_neighbourhood())
-                                                    {
-                                                        g(neighbour.mesh);
-                                                    }
+                                                                                         for (const auto& neighbour :
+                                                                                              mesh.mpi_neighbourhood())
+                                                                                         {
+                                                                                             g(neighbour.mesh);
+                                                                                         }
 #endif
-                                                });
+                                                                                     }));
     }
 
     /**
@@ -86,10 +118,10 @@ namespace samurai
      * @param held the cells among which the ghosts are looked for, as a set expression
      * @param f called with each set expression of owned ghosts
      */
-    template <class Mesh, class Given, class Subdomain, class Held, class Func>
+    template <class Mesh, class Subdomain, class Held, class Func>
     void for_each_owned_outer_ghosts(const Mesh& mesh,
                                      std::size_t level,
-                                     const Given& given,
+                                     const OuterGhostsByDirection<Mesh>& given,
                                      const Subdomain& owner_subdomain,
                                      const Held& held,
                                      Func&& f)
@@ -116,8 +148,8 @@ namespace samurai
                 }
                 // Outside a domain that is not a box, each direction fills outer_ghost_layers layers, and
                 // keeps the ghosts whose value it gives at the end of the update.
-                const auto& given_here = given[cartesian_direction_index(direction_index, direction)];
-                for (int layer = 1; layer <= outer_ghost_layers(mesh, level); ++layer)
+                const auto& given_here = given.given_by(direction_index, direction);
+                for (int layer = 1; layer <= detail::outer_ghost_layers(mesh, level); ++layer)
                 {
                     f(intersection(held, translate(boundary_cells, layer * direction), given_here));
                 }

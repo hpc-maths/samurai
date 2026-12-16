@@ -222,9 +222,11 @@ namespace samurai
         /// The out-of-domain ghosts of `level` that this rank fills for `neighbour` (to_send) or that
         /// `neighbour` fills for this rank (!to_send): those both ranks hold and whose computing rank is
         /// the sender (see for_each_owned_outer_ghosts).
-        template <bool to_send, class Mesh, class Given>
-        auto
-        exchanged_out_of_domain_ghosts(std::size_t level, const Mesh& mesh, const Given& given, const typename Mesh::mpi_subdomain_t& neighbour)
+        template <bool to_send, class Mesh>
+        auto exchanged_out_of_domain_ghosts(std::size_t level,
+                                            const Mesh& mesh,
+                                            const OuterGhostsByDirection<Mesh>& given,
+                                            const typename Mesh::mpi_subdomain_t& neighbour)
         {
             using mesh_id_t  = typename Mesh::mesh_id_t;
             using lca_t      = typename Mesh::lca_type;
@@ -266,9 +268,11 @@ namespace samurai
     /// rank is this one, the rank whose subdomain holds the boundary cell that the boundary
     /// conditions fill them from. `given` is outer_layers_given(mesh, level), computed once for all
     /// the neighbours.
-    template <class Mesh, class Given>
-    auto
-    out_of_domain_ghosts_sent_to(std::size_t level, const Mesh& mesh, const Given& given, const typename Mesh::mpi_subdomain_t& neighbour)
+    template <class Mesh>
+    auto out_of_domain_ghosts_sent_to(std::size_t level,
+                                      const Mesh& mesh,
+                                      const OuterGhostsByDirection<Mesh>& given,
+                                      const typename Mesh::mpi_subdomain_t& neighbour)
     {
         return detail::exchanged_out_of_domain_ghosts<true>(level, mesh, given, neighbour);
     }
@@ -281,9 +285,11 @@ namespace samurai
 
     /// The out-of-domain ghosts of `level` that `neighbour` fills for this rank: those whose computing
     /// rank is `neighbour` (see out_of_domain_ghosts_sent_to).
-    template <class Mesh, class Given>
-    auto
-    out_of_domain_ghosts_received_from(std::size_t level, const Mesh& mesh, const Given& given, const typename Mesh::mpi_subdomain_t& neighbour)
+    template <class Mesh>
+    auto out_of_domain_ghosts_received_from(std::size_t level,
+                                            const Mesh& mesh,
+                                            const OuterGhostsByDirection<Mesh>& given,
+                                            const typename Mesh::mpi_subdomain_t& neighbour)
     {
         return detail::exchanged_out_of_domain_ghosts<false>(level, mesh, given, neighbour);
     }

@@ -28,6 +28,7 @@
 #include "../subset/node.hpp"
 #include "../tables.hpp"
 #include "../tables/entry_table.hpp"
+#include "outer_ghost_selection.hpp"
 #include "polynomial_extrapolation_formula.hpp"
 
 #if defined(SAMURAI_CHECK_NAN) && !defined(NDEBUG)

@@ -351,7 +351,7 @@ In one process, `update_outer_ghosts` handles the directions in the order +x, -x
 At the iteration of the ghost's level, the boundary condition and the extrapolation beyond its layers write it when it faces a boundary cell of that level, the projection of the boundary condition when it faces a finer boundary cell, and the extrapolation from an inner ghost that covers finer boundary cells only when the whole extrapolation stencil is in the reference.
 At the iteration of the level below, the prediction writes it when its parent faces a boundary cell one level coarser.
 The direction that writes the ghost last gives its value, and its computing rank is the rank of the boundary cell of that direction; a ghost no direction writes goes to the last direction whose outer layer holds it.
-`outer_layers_given_by_directions` computes these ghosts with the selections of the write tables (`detail::outer_layer_written_in_direction`), from the cells and the reference of the rank and those its neighbours sent, so that the rule depends on the mesh only, not on the boundary conditions of the field.
+`detail::outer_layers_given_by_directions` (`bc/outer_ghost_selection.hpp`) computes these ghosts with the selections of the write tables (`detail::outer_layer_written_in_direction`), from the cells and the reference of the rank and those its neighbours sent, so that the rule depends on the mesh only, not on the boundary conditions of the field.
 
 For an AMR mesh, `update_ghost` performs no subdomain exchange.
 
@@ -509,7 +509,8 @@ Two qualifications remain:
 | `mpi/subdomain_bbox.hpp` | Physical bounding boxes used for neighbour screening | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
 | `mpi/level_bounding_boxes.hpp` | Per-level cell boxes, domain periods, proximity tests, and clipping | `LevelBoundingBox`, `LevelBoundingBoxes`, `LevelPeriods`, `level_bounding_boxes`, `are_near`, `clip` |
 | `mpi/neighbourhood_scope.hpp` | Level-dependent exchange selection and clipping policy | `NeighbourhoodScope` |
-| `mpi/outer_ghost_owner.hpp` | Computing rank of out-of-domain ghosts, used by the exchange plan and by reference completion | `for_each_owned_outer_ghosts` |
+| `mpi/outer_ghost_owner.hpp` | Computing rank of out-of-domain ghosts, used by the exchange plan and by reference completion | `for_each_owned_outer_ghosts`, `outer_layers_given`, `OuterGhostsByDirection` |
+| `bc/outer_ghost_selection.hpp` | The ghosts outside the domain that each direction of the ghost update writes, shared by the write tables and by the computing rank (implementation details) | `detail::outer_layers_given_by_directions`, `detail::outer_layer_written_in_direction`, `detail::GatheredCellSets` |
 | `mpi/exchange_plan.hpp` | Ghost and tag plans, out-of-domain ghosts, and message execution | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::exchange_ranges_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
 | `mpi/serialization_traits.hpp` | Plain-value serialization of cell containers | Serialization traits for `Interval`, `LevelCellArray`, and `CellArray` |
 | `mr/mesh.hpp` | Multiresolution ghost geometry | `MRMesh::update_sub_mesh_impl` |

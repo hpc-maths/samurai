@@ -32,7 +32,7 @@ namespace samurai
         // level above cover: two fine layers per coarse layer. Outside a
         // domain that is not a box, half the ghost width whatever the B.C.,
         // so that each direction fills its outer_ghost_layers layers below the
-        // min level (see outer_ghost_layers).
+        // min level (see detail::outer_ghost_layers).
         template <class Field>
         std::size_t bc_projection_layers(const Field& field)
         {
@@ -257,7 +257,7 @@ namespace samurai
         // At a re-entrant corner, where the outer layers of several directions
         // overlap, the direction that writes the ghost last gives its value
         // whatever the B.C.: it is the rule that tells which rank fills such a
-        // ghost under MPI (see outer_layers_given_by_directions).
+        // ghost under MPI (see detail::outer_layers_given_by_directions).
         for_each_cartesian_direction<dim>(
             [&](auto direction_index, const auto& direction)
             {
