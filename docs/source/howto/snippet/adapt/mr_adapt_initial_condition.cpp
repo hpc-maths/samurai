@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <cmath>
 #include <iostream>
 
@@ -34,16 +33,13 @@ int main(int argc, char** argv)
     samurai::Box<double, dim> box({0.0, 0.0}, {1.0, 1.0});
     auto config = samurai::mesh_config<dim>();
     config.min_level(3).max_level(10).start_level(3);
-    auto mesh       = samurai::mra::make_mesh(box, config);
-    using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+    auto mesh = samurai::mra::make_mesh(box, config);
 
     auto u = samurai::make_scalar_field<double>("u", mesh);
 
     // The initial condition, as a function of a point
-    std::size_t largest_mesh = 0;
-    auto initial_condition   = [&](const auto& x)
+    auto initial_condition = [](const auto& x)
     {
-        largest_mesh = std::max(largest_mesh, mesh.nb_cells(mesh_id_t::cells));
         const double dx = x[0] - 0.5;
         const double dy = x[1] - 0.5;
         return std::exp(-200. * (dx * dx + dy * dy));
@@ -56,8 +52,6 @@ int main(int argc, char** argv)
 
     std::cout << "After adaptation:\n";
     print_cells_per_level(mesh);
-    std::cout << "Largest mesh during the adaptation: " << largest_mesh
-              << " cells" << std::endl;
 
     samurai::finalize();
     return 0;
