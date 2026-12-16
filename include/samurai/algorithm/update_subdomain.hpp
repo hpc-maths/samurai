@@ -31,31 +31,25 @@ namespace samurai
             buffers,
             [&](std::span<const StorageRun> runs, value_t* out)
             {
-                for (const auto& run : runs)
-                {
-                    out = std::copy(data + run.at * n_comp, data + (run.at + run.len) * n_comp, out);
-                }
-                return out;
+                return detail::pack_runs(runs, data, n_comp, out);
             },
             [&](std::span<const StorageRun> runs, const value_t* in)
             {
-                for (const auto& run : runs)
+                if (erase)
                 {
-                    value_t* to = data + run.at * n_comp;
-                    if (erase)
-                    {
-                        std::copy(in, in + run.len * n_comp, to);
-                        in += run.len * n_comp;
-                    }
-                    else
-                    {
-                        for (std::size_t c = 0; c < run.len * n_comp; ++c)
-                        {
-                            to[c] = static_cast<value_t>(to[c] | *in++);
-                        }
-                    }
+                    return detail::unpack_runs(runs, data, n_comp, in);
                 }
-                return in;
+                return detail::unpack_runs(runs,
+                                           data,
+                                           n_comp,
+                                           in,
+                                           [](value_t* to, const value_t* from, std::size_t n)
+                                           {
+                                               for (std::size_t c = 0; c < n; ++c)
+                                               {
+                                                   to[c] = static_cast<value_t>(to[c] | from[c]);
+                                               }
+                                           });
             });
 #endif
     }
@@ -67,42 +61,15 @@ namespace samurai
     void update_directional_bc_ghosts([[maybe_unused]] Field& field, [[maybe_unused]] std::size_t axis)
     {
 #ifdef SAMURAI_WITH_MPI
-        using value_t                = typename Field::value_type;
-        constexpr std::size_t n_comp = Field::n_comp;
-
         const auto& mesh = field.mesh();
         if (mesh.domain().is_box())
         {
             return;
         }
-        detail::PlanBuffers<value_t> buffers;
-        auto* data = field.data();
+        detail::PlanBuffers<typename Field::value_type> buffers;
         for (std::size_t level = mesh.min_level(); level <= mesh.max_level(); ++level)
         {
-            detail::exchange_on_plan<value_t>(
-                mesh.exchange_plan(),
-                level,
-                directional_bc_ghosts(axis),
-                detail::PlanMessage::field_values,
-                n_comp,
-                buffers,
-                [&](std::span<const StorageRun> runs, value_t* out)
-                {
-                    for (const auto& run : runs)
-                    {
-                        out = std::copy(data + run.at * n_comp, data + (run.at + run.len) * n_comp, out);
-                    }
-                    return out;
-                },
-                [&](std::span<const StorageRun> runs, const value_t* in)
-                {
-                    for (const auto& run : runs)
-                    {
-                        std::copy(in, in + run.len * n_comp, data + run.at * n_comp);
-                        in += run.len * n_comp;
-                    }
-                    return in;
-                });
+            detail::exchange_field_values_on_plan(buffers, level, directional_bc_ghosts(axis), field);
         }
 #endif
     }

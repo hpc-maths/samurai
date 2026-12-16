@@ -84,20 +84,11 @@ namespace samurai
             };
             const auto pack = [&](std::span<const StorageRun> runs, value_t* out)
             {
-                for (const auto& run : runs)
-                {
-                    out = std::copy(data + run.at * nc, data + (run.at + run.len) * nc, out);
-                }
-                return out;
+                return pack_runs(runs, data, nc, out);
             };
             const auto unpack = [&](std::span<const StorageRun> runs, const value_t* in)
             {
-                for (const auto& run : runs)
-                {
-                    store(data + run.at * nc, in, run.len * nc);
-                    in += run.len * nc;
-                }
-                return in;
+                return unpack_runs(runs, data, nc, in, store);
             };
             PlanBuffers<value_t> buffers;
             if (from_images)

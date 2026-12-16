@@ -670,6 +670,83 @@ namespace samurai
                 std::forward<Unpack>(unpack));
         }
 
+        /// Copies the values of the cells of `runs`, `n_comp` per cell, from the storage `data` of a field
+        /// to `out`, and returns the end of what it wrote: the pack of exchange_ranges_on_plan.
+        template <class T>
+        T* pack_runs(std::span<const StorageRun> runs, const T* data, std::size_t n_comp, T* out)
+        {
+            for (const auto& run : runs)
+            {
+                out = std::copy(data + run.at * n_comp, data + (run.at + run.len) * n_comp, out);
+            }
+            return out;
+        }
+
+        /// Stores the values read from `in` into the cells of `runs` of the storage `data` of a field,
+        /// `n_comp` per cell, with store(to, from, n) for the n values of each run, and returns the end
+        /// of what it read: the unpack of exchange_ranges_on_plan.
+        template <class T, class Store>
+        const T* unpack_runs(std::span<const StorageRun> runs, T* data, std::size_t n_comp, const T* in, Store&& store)
+        {
+            for (const auto& run : runs)
+            {
+                store(data + run.at * n_comp, in, run.len * n_comp);
+                in += run.len * n_comp;
+            }
+            return in;
+        }
+
+        /// unpack_runs that overwrites the values of the cells with those received.
+        template <class T>
+        const T* unpack_runs(std::span<const StorageRun> runs, T* data, std::size_t n_comp, const T* in)
+        {
+            return unpack_runs(runs,
+                               data,
+                               n_comp,
+                               in,
+                               [](T* to, const T* from, std::size_t n)
+                               {
+                                   std::copy(from, from + n, to);
+                               });
+        }
+
+        /// The exchange of the values of the cells `cells` of `level` of several fields from the plan of
+        /// the mesh of `field`, in one message per neighbour that holds the values of every field in the
+        /// order [field, other_fields...]: the result is the one of an exchange of each field on its own.
+        /// The fields hold the cells of field.mesh(), so the storage indices of its plan.
+        template <class Field, class... Fields>
+        void exchange_field_values_on_plan(PlanBuffers<typename Field::value_type>& buffers,
+                                           std::size_t level,
+                                           ExchangedCells cells,
+                                           Field& field,
+                                           Fields&... other_fields)
+        {
+            using value_t = typename Field::value_type;
+            static_assert((std::is_same_v<value_t, typename Fields::value_type> && ...),
+                          "aggregated ghost update requires all fields to share the same value_type");
+
+            constexpr std::size_t values = (Field::n_comp + ... + Fields::n_comp);
+            exchange_on_plan<value_t>(
+                field.mesh().exchange_plan(),
+                level,
+                cells,
+                PlanMessage::field_values,
+                values,
+                buffers,
+                [&](std::span<const StorageRun> runs, value_t* out)
+                {
+                    out = pack_runs(runs, field.data(), Field::n_comp, out);
+                    ((out = pack_runs(runs, other_fields.data(), Fields::n_comp, out)), ...);
+                    return out;
+                },
+                [&](std::span<const StorageRun> runs, const value_t* in)
+                {
+                    in = unpack_runs(runs, field.data(), Field::n_comp, in);
+                    ((in = unpack_runs(runs, other_fields.data(), Fields::n_comp, in)), ...);
+                    return in;
+                });
+        }
+
         /// Whether the plans of the ranks agree: each rank tells each neighbour it exchanges with at one
         /// level at least how many cells it will send it at each level, in the interface, in the
         /// out-of-domain ghosts and in the periodic images of each direction, and compares with what it
