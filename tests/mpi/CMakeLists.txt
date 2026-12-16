@@ -3,10 +3,26 @@
 # SINGLE_PROCESS also registers it for 1 process, for the tests whose
 # expectations depend on the process count.
 # Only configured when WITH_MPI=ON (see tests/CMakeLists.txt).
+#
+# Every test registered here carries the CTest label `mpi`, and the target
+# `mpi_tests` builds every executable they run, so that
+#   cmake --build build --target mpi_tests
+#   ctest --test-dir build -L mpi
+# build and run them all; the MPI job of the CI does exactly that. Register a
+# new test with add_mpi_gtest, or label it with add_mpi_test_label, so that the
+# CI picks it up.
 
 find_package(MPI REQUIRED COMPONENTS CXX)
 
 set(MPI_TEST_PROCS 2 3 4)
+
+add_custom_target(mpi_tests)
+
+# Labels the tests `mpi` and adds the executable they run to `mpi_tests`.
+function(add_mpi_test_label target)
+    set_tests_properties(${ARGN} PROPERTIES LABELS mpi)
+    add_dependencies(mpi_tests ${target})
+endfunction()
 
 function(add_mpi_gtest name)
     cmake_parse_arguments(PARSE_ARGV 1 ARG "SINGLE_PROCESS" "" "")
@@ -29,6 +45,7 @@ function(add_mpi_gtest name)
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
                          $<TARGET_FILE:${name}> ${MPIEXEC_POSTFLAGS})
         set_tests_properties(${name}_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 120)
+        add_mpi_test_label(${name} ${name}_np${np})
     endforeach()
 endfunction()
 
@@ -69,6 +86,7 @@ add_test(NAME test_restart_process_count_write_np3
          WORKING_DIRECTORY ${RESTART_DIR})
 set_tests_properties(test_restart_process_count_write_np3 PROPERTIES PROCESSORS 3 TIMEOUT 120
                      FIXTURES_SETUP restart_process_count_files)
+add_mpi_test_label(test_restart_process_count test_restart_process_count_write_np3)
 foreach(np 1 2 3 4)
     add_test(NAME test_restart_process_count_read_np${np}
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
@@ -76,6 +94,7 @@ foreach(np 1 2 3 4)
              WORKING_DIRECTORY ${RESTART_DIR})
     set_tests_properties(test_restart_process_count_read_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 120
                          FIXTURES_REQUIRED restart_process_count_files)
+    add_mpi_test_label(test_restart_process_count test_restart_process_count_read_np${np})
 endforeach()
 
 # Graph construction test (always built with MPI; no external library needed)
@@ -95,6 +114,7 @@ if(WITH_PETSC)
                          $<TARGET_FILE:test_fv_operators_petsc> ${MPIEXEC_POSTFLAGS}
                          --gtest_filter=fv_operators.explicit_vs_implicit_*)
         set_tests_properties(test_fv_operators_petsc_explicit_vs_implicit_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 120)
+        add_mpi_test_label(test_fv_operators_petsc test_fv_operators_petsc_explicit_vs_implicit_np${np})
     endforeach()
 endif()
 
