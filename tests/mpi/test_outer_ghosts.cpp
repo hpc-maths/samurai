@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <boost/mpi.hpp>
+#include <boost/serialization/vector.hpp>
 #include <gtest/gtest.h>
 
 #include <samurai/algorithm/update.hpp>
@@ -80,53 +81,97 @@ namespace samurai
             return values;
         }
 
-        // Every ghost outside the domain that several ranks hold and fill has the same value on all of
-        // them: the result of a ghost update does not depend on the partition.
-        bool same_out_of_domain_ghosts_on_every_rank(const std::map<key_t, double>& values)
+        // The ghosts outside the domain of `values`, as a flat vector of level, i, j, value
+        std::vector<double> flatten(const std::map<key_t, double>& values)
         {
-            mpi::communicator world;
-            std::vector<double> local;
+            std::vector<double> flat;
             for (const auto& [key, value] : values)
             {
-                local.push_back(static_cast<double>(std::get<0>(key)));
-                local.push_back(static_cast<double>(std::get<1>(key)));
-                local.push_back(static_cast<double>(std::get<2>(key)));
-                local.push_back(value);
+                flat.push_back(static_cast<double>(std::get<0>(key)));
+                flat.push_back(static_cast<double>(std::get<1>(key)));
+                flat.push_back(static_cast<double>(std::get<2>(key)));
+                flat.push_back(value);
             }
-            std::vector<std::vector<double>> all;
-            mpi::all_gather(world, local, all);
+            return flat;
+        }
 
-            std::map<key_t, std::pair<double, int>> first; // value and rank of the first rank that fills it
-            bool same = true;
-            for (int r = 0; r < static_cast<int>(all.size()); ++r)
+        std::map<key_t, double> unflatten(const std::vector<double>& flat)
+        {
+            std::map<key_t, double> values;
+            for (std::size_t k = 0; k < flat.size(); k += 4)
             {
-                for (std::size_t k = 0; k < all[static_cast<std::size_t>(r)].size(); k += 4)
+                values[{static_cast<std::size_t>(flat[k]), static_cast<int>(flat[k + 1]), static_cast<int>(flat[k + 2])}] = flat[k + 3];
+            }
+            return values;
+        }
+
+        std::ostream& operator<<(std::ostream& os, const key_t& key)
+        {
+            return os << "(level " << std::get<0>(key) << ", " << std::get<1>(key) << ", " << std::get<2>(key) << ")";
+        }
+
+        // The ghosts outside the domain of a run with every cell on rank 0, the sequential result, given
+        // on every rank: the ghosts of `values` of rank 0 when `values` come from such a run.
+        std::map<key_t, double> oracle_on_every_rank(const std::map<key_t, double>& values)
+        {
+            mpi::communicator world;
+            std::vector<double> flat = flatten(values);
+            mpi::broadcast(world, flat, 0);
+            return unflatten(flat);
+        }
+
+        // The ghost update of each rank gives the ghosts outside the domain of the sequential run
+        // `oracle`: none is NaN, every ghost a rank holds is one of the oracle with its value, and every
+        // ghost of the oracle is held by a rank. A ghost that no rank fills stays NaN and fails, and a
+        // ghost that two ranks fill differently differs from the oracle on one of them.
+        bool same_as_oracle(const std::map<key_t, double>& values, const std::map<key_t, double>& oracle)
+        {
+            mpi::communicator world;
+            bool same = true;
+            for (const auto& [key, expected] : oracle)
+            {
+                if (std::isnan(expected))
                 {
-                    const auto& v = all[static_cast<std::size_t>(r)];
-                    const key_t key{static_cast<std::size_t>(v[k]), static_cast<int>(v[k + 1]), static_cast<int>(v[k + 2])};
-                    const double value = v[k + 3];
-                    if (std::isnan(value))
-                    {
-                        continue;
-                    }
-                    auto [it, inserted] = first.try_emplace(key, value, r);
-                    if (!inserted && it->second.first != value)
-                    {
-                        if (world.rank() == 0)
-                        {
-                            std::cerr << "ghost (level " << std::get<0>(key) << ", " << std::get<1>(key) << ", " << std::get<2>(key)
-                                      << ") holds " << it->second.first << " on rank " << it->second.second << " and " << value
-                                      << " on rank " << r << std::endl;
-                        }
-                        same = false;
-                    }
+                    std::cerr << "ghost " << key << " is not filled by the sequential run" << std::endl;
+                    same = false;
+                }
+            }
+            for (const auto& [key, value] : values)
+            {
+                const auto found = oracle.find(key);
+                if (found == oracle.end())
+                {
+                    std::cerr << "[rank " << world.rank() << "] ghost " << key << " is not a ghost of the sequential run" << std::endl;
+                    same = false;
+                }
+                else if (!(value == found->second))
+                {
+                    std::cerr << "[rank " << world.rank() << "] ghost " << key << " holds " << value << " instead of " << found->second
+                              << std::endl;
+                    same = false;
+                }
+            }
+
+            std::vector<std::vector<double>> all;
+            mpi::all_gather(world, flatten(values), all);
+            std::map<key_t, double> held;
+            for (const auto& flat : all)
+            {
+                held.merge(unflatten(flat));
+            }
+            for (const auto& [key, expected] : oracle)
+            {
+                if (!held.contains(key))
+                {
+                    std::cerr << "ghost " << key << " of the sequential run is held by no rank" << std::endl;
+                    same = false;
                 }
             }
             return same;
         }
 
         // The cells [0, 16) x [0, 16) at `level` without the hole [lo, hi) x [lo, hi), rank 0 holding the
-        // rows below `cut` and rank 1 the others.
+        // rows below `cut` and rank 1 the others: with `cut` = 16, every cell is on rank 0.
         mesh_t::cl_type domain_with_a_hole(int lo, int hi, int cut)
         {
             mpi::communicator world;
@@ -146,6 +191,25 @@ namespace samurai
                 }
             }
             return cl;
+        }
+
+        // The ghosts outside the domain that each rank holds after a ghost update of the cells `cl`: the
+        // cells hold cell_value, the ghosts NaN before the update, and the B.C. is a Dirichlet of
+        // `bc_layers` layers.
+        template <std::size_t bc_layers, class Config>
+        std::map<key_t, double> ghosts_after_update(const mesh_t::cl_type& cl, const Config& config)
+        {
+            auto mesh = mra::make_mesh(cl, config);
+            auto u    = make_scalar_field<double>("u", mesh);
+            u.fill(std::numeric_limits<double>::quiet_NaN());
+            for_each_cell(mesh[mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              u[cell] = cell_value(cell);
+                          });
+            make_bc<Dirichlet<bc_layers>>(u, 0.);
+            update_ghost_mr(u);
+            return out_of_domain_ghost_values(u);
         }
 
         // The ghosts outside the domain that the ranks exchange hold no cell of the domain, and a
@@ -253,32 +317,17 @@ namespace samurai
 
         // hole [4, 12)^2; rank 0 holds the rows y < 4, so the boundary cell (3, 4) left of the corner
         // ghost (4, 4) is on rank 1 and the boundary cell (4, 3) below it on rank 0
-        auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).disable_args_parse();
-        auto mesh   = mra::make_mesh(domain_with_a_hole(4, 12, 4), config);
+        auto config       = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).disable_args_parse();
+        const auto oracle = oracle_on_every_rank(ghosts_after_update<1>(domain_with_a_hole(4, 12, 16), config));
+        const auto values = ghosts_after_update<1>(domain_with_a_hole(4, 12, 4), config);
+        EXPECT_TRUE_ALL_RANKS(same_as_oracle(values, oracle));
 
-        auto u = make_scalar_field<double>("u", mesh);
-        u.fill(std::numeric_limits<double>::quiet_NaN());
-        for_each_cell(mesh[mesh_id_t::cells],
-                      [&](const auto& cell)
-                      {
-                          u[cell] = cell_value(cell);
-                      });
-        make_bc<Dirichlet<1>>(u, 0.);
-        update_ghost_mr(u);
-
-        const auto values = out_of_domain_ghost_values(u);
-        EXPECT_TRUE_ALL_RANKS(same_out_of_domain_ghosts_on_every_rank(values));
-
-        // The B.C. in +y comes after the B.C. in +x: the corner ghost is the mirror of the cell below it
+        // The B.C. in +y comes after the B.C. in +x: the corner ghost is the mirror of the cell below it,
+        // and both ranks hold it
         const key_t corner{level, 4, 4};
         const double expected = -(100. + (4 * 7 + 3 * 3) % 11);
-        const bool corner_ok  = !values.contains(corner) || values.at(corner) == expected;
-        if (!corner_ok)
-        {
-            std::cerr << "[rank " << world.rank() << "] corner ghost (4, 4) holds " << values.at(corner) << " instead of " << expected
-                      << std::endl;
-        }
-        EXPECT_TRUE_ALL_RANKS(corner_ok);
+        EXPECT_EQ(oracle.at(corner), expected);
+        EXPECT_TRUE_ALL_RANKS(values.contains(corner));
     }
 
     // The same with three layers of B.C. ghosts and coarser levels below the cells: the ghosts of the
@@ -291,20 +340,9 @@ namespace samurai
             GTEST_SKIP() << "the partition cuts the hole within three rows of its corner";
         }
 
-        auto config = mesh_config<dim>().min_level(level - 1).max_level(level).max_stencil_radius(3).disable_args_parse();
-        auto mesh   = mra::make_mesh(domain_with_a_hole(4, 12, 6), config);
-
-        auto u = make_scalar_field<double>("u", mesh);
-        u.fill(std::numeric_limits<double>::quiet_NaN());
-        for_each_cell(mesh[mesh_id_t::cells],
-                      [&](const auto& cell)
-                      {
-                          u[cell] = cell_value(cell);
-                      });
-        make_bc<Dirichlet<3>>(u, 0.);
-        update_ghost_mr(u);
-
-        EXPECT_TRUE_ALL_RANKS(same_out_of_domain_ghosts_on_every_rank(out_of_domain_ghost_values(u)));
+        auto config       = mesh_config<dim>().min_level(level - 1).max_level(level).max_stencil_radius(3).disable_args_parse();
+        const auto oracle = oracle_on_every_rank(ghosts_after_update<3>(domain_with_a_hole(4, 12, 16), config));
+        EXPECT_TRUE_ALL_RANKS(same_as_oracle(ghosts_after_update<3>(domain_with_a_hole(4, 12, 6), config), oracle));
     }
 
     // for_each_owned_outer_ghosts without the ghosts each direction gives, the signature of v0.36.0,
