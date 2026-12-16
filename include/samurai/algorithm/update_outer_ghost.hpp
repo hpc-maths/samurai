@@ -270,13 +270,9 @@ namespace samurai
                     }
                     if (level >= mesh.min_level())
                     {
-                        // Apply the B.C. at the same level as the cells
+                        // Apply the B.C. at the same level as the cells, and fill the ghost layers it
+                        // leaves by polynomial extrapolation
                         apply_field_bc(level, direction, field);
-                    }
-                    if (level >= mesh.min_level())
-                    {
-                        // If the B.C. doesn't fill all the ghost layers, we use polynomial extrapolation
-                        // to fill the remaining layers
                         update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
                     }
                     if (level < mesh.max_level() && level >= mesh.min_level())

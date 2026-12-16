@@ -122,7 +122,7 @@ int main(int argc, char* argv[])
     app.add_option("--Tf", Tf, "Final time")->capture_default_str()->group("Simulation parameters");
     app.add_option("--cfl", cfl, "The CFL")->capture_default_str()->group("Simulation parameters");
     app.add_option("--nmax", nsteps, "Stop after this number of time steps, before the final time")->group("Simulation parameters");
-    app.add_flag("--no-hole", no_hole, "Remove no hole: the domain is a box")->capture_default_str()->group("Simulation parameters");
+    app.add_flag("--no-hole", no_hole, "Remove the hole: the domain is a box")->capture_default_str()->group("Simulation parameters");
     app.add_option("--path", path, "Output path")->capture_default_str()->group("Output");
     app.add_option("--filename", filename, "File name prefix")->capture_default_str()->group("Output");
     app.add_option("--nfiles", nfiles, "Number of output files after the initial one")->capture_default_str()->group("Output");
