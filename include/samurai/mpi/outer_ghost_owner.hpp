@@ -63,20 +63,19 @@ namespace samurai
         {
             return {};
         }
-        return OuterGhostsByDirection<Mesh>(detail::outer_layers_given_by_directions(mesh,
-                                                                                     level,
-                                                                                     detail::outer_ghost_layers(mesh, level),
-                                                                                     [&](auto&& g)
-                                                                                     {
-                                                                                         g(mesh);
+        // the mesh of this rank and the copies of its neighbours
+        const auto for_each_mesh = [&](auto&& g)
+        {
+            g(mesh);
 #ifdef SAMURAI_WITH_MPI
-                                                                                         for (const auto& neighbour :
-                                                                                              mesh.mpi_neighbourhood())
-                                                                                         {
-                                                                                             g(neighbour.mesh);
-                                                                                         }
+            for (const auto& neighbour : mesh.mpi_neighbourhood())
+            {
+                g(neighbour.mesh);
+            }
 #endif
-                                                                                     }));
+        };
+        return OuterGhostsByDirection<Mesh>(
+            detail::outer_layers_given_by_directions(mesh, level, detail::outer_ghost_layers(mesh, level), for_each_mesh));
     }
 
     /**

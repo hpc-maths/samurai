@@ -318,6 +318,14 @@ namespace samurai::detail
     // The cells of the meshes that `for_each_mesh` gives (under MPI, the mesh of a rank and those of
     // its neighbours) that the selections of the ghosts of `level` outside the domain read: the cells
     // of `level` and of level - 1, the union of the finer cells and the reference at `level`.
+    //
+    // The union is the part of the domain at `level` that no cell of `level` or below covers, not the
+    // projection of the finer cells: a rank receives the cells of a neighbour within the margin of its
+    // subdomain in cells of their own level (see NeighbourhoodScope::cut_for), half as far for each
+    // level up, and the finer cells of a cell of `level` near a ghost can lie beyond it. The cells of
+    // `level` and below that cover the domain near the ghost lie within the margin, so every rank that
+    // holds the ghost finds the same union there (see the proof in the reference of the MPI
+    // subdomains). With every cell of the domain known, both definitions agree.
     template <class Mesh>
     class GatheredCellSets
     {
@@ -334,7 +342,7 @@ namespace samurai::detail
 
             lcl_t gathered_cells(level, mesh.origin_point(), mesh.scaling_factor());
             lcl_t gathered_coarser_cells(level > 0 ? level - 1 : 0, mesh.origin_point(), mesh.scaling_factor());
-            lcl_t gathered_union_cells(level, mesh.origin_point(), mesh.scaling_factor());
+            lcl_t gathered_coarse_enough_cells(level, mesh.origin_point(), mesh.scaling_factor());
             lcl_t gathered_reference(level, mesh.origin_point(), mesh.scaling_factor());
             auto add = [](lcl_t& lcl, auto&& set)
             {
@@ -352,15 +360,15 @@ namespace samurai::detail
                     {
                         add(gathered_coarser_cells, self(m[mesh_id_t::cells][level - 1]));
                     }
-                    for (std::size_t l = level + 1; l <= mesh.max_level(); ++l)
+                    for (std::size_t l = 0; l <= level; ++l)
                     {
-                        add(gathered_union_cells, self(m[mesh_id_t::cells][l]).on(level));
+                        add(gathered_coarse_enough_cells, self(m[mesh_id_t::cells][l]).on(level));
                     }
                     add(gathered_reference, self(m[mesh_id_t::reference][level]));
                 });
             m_cells         = lca_t(gathered_cells);
             m_coarser_cells = lca_t(gathered_coarser_cells);
-            m_union         = lca_t(gathered_union_cells);
+            m_union         = lca_t(difference(mesh.domain(level), lca_t(gathered_coarse_enough_cells)));
             m_reference     = lca_t(gathered_reference);
         }
 
