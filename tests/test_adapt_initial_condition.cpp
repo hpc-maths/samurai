@@ -1,0 +1,385 @@
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <samurai/arguments.hpp>
+#include <samurai/bc.hpp>
+#include <samurai/domain_builder.hpp>
+#include <samurai/field.hpp>
+#include <samurai/mr/adapt.hpp>
+#include <samurai/mr/mesh.hpp>
+
+#include "test_common.hpp"
+
+namespace samurai
+{
+    namespace
+    {
+        constexpr std::size_t min_level = 2;
+
+        // The max level of the comparisons, so that the uniform mesh at the max level stays small.
+        template <std::size_t dim>
+        constexpr std::size_t max_level = dim == 1 ? 12 : (dim == 2 ? 8 : 5);
+
+        template <std::size_t dim>
+        double sq_dist(const auto& x, const std::array<double, 3>& c)
+        {
+            double r2 = 0.;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                r2 += (x[d] - c[d]) * (x[d] - c[d]);
+            }
+            return r2;
+        }
+
+        // The initial conditions of the comparisons: smooth, steep, and structures that the quadrature
+        // points of the coarse levels do not see.
+        template <std::size_t dim>
+        auto initial_conditions()
+        {
+            using point_t = xt::xtensor_fixed<double, xt::xshape<dim>>;
+            using f_t     = double (*)(const point_t&);
+            return std::vector<std::pair<const char*, f_t>>{
+                {"bump",
+                 [](const point_t& x)
+                 {
+                     return std::exp(-50. * sq_dist<dim>(x, {0.4, 0.4, 0.45}));
+                 }},
+                {"front",
+                 [](const point_t& x)
+                 {
+                     return std::tanh((std::sqrt(sq_dist<dim>(x, {0.4, 0.45, 0.5})) - 0.25) / 0.01);
+                 }},
+                // Thinner than the gap between the quadrature points of the coarse cells.
+                {"thin slab",
+                 [](const point_t& x)
+                 {
+                     return std::abs(x[0] - 0.5003) < 2e-3 ? 1. : 0.;
+                 }},
+                // A whole number of periods per cell of the coarse levels: their averages are all equal.
+                {"aliased sine",
+                 [](const point_t& x)
+                 {
+                     return std::sin(2. * std::numbers::pi * 8. * x[0] + 0.3);
+                 }},
+                // Across the corner of the domain, seen through the periodic boundaries when there are.
+                {"corner bump",
+                 [](const point_t& x)
+                 {
+                     double r2 = 0.;
+                     for (std::size_t d = 0; d < dim; ++d)
+                     {
+                         double dx = x[d] - 0.03;
+                         dx -= std::round(dx);
+                         r2 += dx * dx;
+                     }
+                     return std::exp(-200. * r2);
+                 }},
+                // Across the boundary of a block of level 1.
+                {"step on the block boundary",
+                 [](const point_t& x)
+                 {
+                     return x[dim - 1] < 0.5 ? 0. : 1.;
+                 }},
+            };
+        }
+
+        template <std::size_t dim>
+        auto make_config(bool periodic, std::size_t start_level)
+        {
+            return mesh_config<dim>().min_level(min_level).max_level(max_level<dim>).start_level(start_level).periodic(periodic).disable_args_parse();
+        }
+
+        template <std::size_t dim, class Config>
+        auto unit_box_mesh(const Config& config)
+        {
+            return mra::make_mesh(Box<double, dim>{xt::zeros<double>({dim}), xt::ones<double>({dim})}, config);
+        }
+
+        // The cells and the values of an adapted field, comparable with operator==.
+        template <class Field>
+        auto cells_and_values(const Field& u)
+        {
+            using mesh_id_t = typename Field::mesh_t::mesh_id_t;
+            std::vector<double> values;
+            for_each_cell(u.mesh(),
+                          [&](const auto& cell)
+                          {
+                              if constexpr (Field::is_scalar)
+                              {
+                                  values.push_back(u[cell]);
+                              }
+                              else
+                              {
+                                  for (std::size_t c = 0; c < Field::n_comp; ++c)
+                                  {
+                                      values.push_back(u[cell][c]);
+                                  }
+                              }
+                          });
+            return std::make_pair(u.mesh()[mesh_id_t::cells], values);
+        }
+
+        // The adaptation to `f` of a scalar field on the unit box.
+        template <std::size_t dim, class Function>
+        auto adapt(const Function& f, bool periodic, std::size_t start_level, const initial_condition_blocks& blocks, double eps = 1e-3)
+        {
+            auto mesh = unit_box_mesh<dim>(make_config<dim>(periodic, start_level));
+            auto u    = make_scalar_field<double>("u", mesh);
+            if (!periodic)
+            {
+                make_bc<Neumann<1>>(u, 0.);
+            }
+            auto mra_config = samurai::mra_config().epsilon(eps);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, blocks);
+            return cells_and_values(u);
+        }
+
+        constexpr initial_condition_blocks uniform{.level = 0};
+    }
+
+    template <typename T>
+    class adapt_initial_condition_test : public ::testing::Test
+    {
+    };
+
+    using adapt_initial_condition_types = ::testing::
+        Types<std::integral_constant<std::size_t, 1>, std::integral_constant<std::size_t, 2>, std::integral_constant<std::size_t, 3>>;
+
+    TYPED_TEST_SUITE(adapt_initial_condition_test, adapt_initial_condition_types, );
+
+    // A multiresolution mesh built at its start level holds all its cells at that level.
+    TYPED_TEST(adapt_initial_condition_test, mr_mesh_at_start_level)
+    {
+        static constexpr std::size_t dim = TypeParam::value;
+
+        auto mesh       = unit_box_mesh<dim>(make_config<dim>(false, 3));
+        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+        EXPECT_EQ(test::global_sum(mesh[mesh_id_t::cells][3].nb_cells()), std::size_t(1) << (3 * dim));
+        EXPECT_EQ(test::global_sum(mesh.nb_cells(mesh_id_t::cells)), std::size_t(1) << (3 * dim));
+    }
+
+    // Whatever the block layout and the start level, the result is that of the uniform mesh at the max
+    // level, cells and values bit for bit, periodic or not.
+    TYPED_TEST(adapt_initial_condition_test, blocks_give_the_result_of_the_uniform_mesh)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = TypeParam::value;
+        constexpr std::size_t L          = max_level<dim>;
+
+        // depth 2 with a halo of 1 is the smallest layout; the others mix levels and depths. In 3D, the
+        // smallest layouts only, which already make hundreds of blocks.
+        std::vector<initial_condition_blocks> layouts{
+            {},
+            {.level = 2, .depth = 2, .halo = 1},
+            {.level = 1, .depth = L - 1},
+        };
+        if constexpr (dim < 3)
+        {
+            layouts.push_back({.level = 1, .depth = 3, .halo = 1});
+            layouts.push_back({.level = L - 3, .depth = 3, .halo = 2});
+        }
+        for (bool periodic : {false, true})
+        {
+            for (const auto& [name, f] : initial_conditions<dim>())
+            {
+                const auto reference = adapt<dim>(f, periodic, L, uniform);
+                for (std::size_t start_level : {min_level, L})
+                {
+                    for (const auto& blocks : layouts)
+                    {
+                        const auto result = adapt<dim>(f, periodic, start_level, blocks);
+                        EXPECT_TRUE(result.first == reference.first)
+                            << name << ", periodic " << periodic << ", start level " << start_level << ", blocks " << blocks.level << " "
+                            << blocks.depth << " " << blocks.halo << ": the cells differ";
+                        EXPECT_TRUE(result.second == reference.second)
+                            << name << ", periodic " << periodic << ", start level " << start_level << ", blocks " << blocks.level << " "
+                            << blocks.depth << " " << blocks.halo << ": the values differ";
+                    }
+                }
+            }
+        }
+    }
+
+    // A cell of the max level holds the cell average of the initial condition, a coarser cell the field
+    // projection of the averages of its descendants of the max level, summed in the order of
+    // detail::project_cell. No value is a quadrature over a coarse cell.
+    TYPED_TEST(adapt_initial_condition_test, values_are_projections_of_the_max_level_averages)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = TypeParam::value;
+        if constexpr (dim < 3)
+        {
+            constexpr std::size_t L = max_level<dim>;
+            auto mesh               = unit_box_mesh<dim>(make_config<dim>(false, min_level));
+            auto u                  = make_scalar_field<double>("u", mesh);
+            const auto f            = initial_conditions<dim>()[1].second;
+            auto mra_config         = samurai::mra_config().epsilon(1e-3);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f);
+
+            using cell_t    = typename decltype(mesh)::cell_t;
+            using indices_t = typename cell_t::indices_t;
+            const GaussLegendre<7> quadrature;
+            const auto origin    = mesh.origin_point();
+            const double scaling = mesh.scaling_factor();
+
+            auto value = [&](auto&& self, std::size_t level, const indices_t& indices) -> double
+            {
+                if (level == L)
+                {
+                    return quadrature.template average<1>(cell_t(origin, scaling, level, indices, 0), f);
+                }
+                auto child = [&](int di, int dj)
+                {
+                    indices_t c = 2 * indices;
+                    c[0] += di;
+                    if constexpr (dim == 2)
+                    {
+                        c[1] += dj;
+                    }
+                    return self(self, level + 1, c);
+                };
+                double sum = 0;
+                sum += child(0, 0) + child(1, 0);
+                if constexpr (dim == 2)
+                {
+                    sum += child(0, 1) + child(1, 1);
+                }
+                return sum * (1. / static_cast<double>(std::size_t{1} << dim));
+            };
+
+            bool coarse_cells = false;
+            bool exact        = true;
+            for_each_cell(mesh,
+                          [&](const auto& cell)
+                          {
+                              coarse_cells = coarse_cells || cell.level < L;
+                              exact        = exact && u[cell] == value(value, cell.level, cell.indices);
+                          });
+            EXPECT_TRUE(coarse_cells);
+            EXPECT_TRUE(exact);
+        }
+    }
+
+    // A vector field and a Dirichlet condition: the blocks copy the boundary conditions of the field.
+    TEST(adapt_initial_condition, vector_field_with_dirichlet)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = 2;
+        auto run                         = [](const initial_condition_blocks& blocks)
+        {
+            auto mesh = unit_box_mesh<dim>(make_config<dim>(false, min_level));
+            auto u    = make_vector_field<double, 2>("u", mesh);
+            make_bc<Dirichlet<1>>(u, 0.5, -1.);
+            auto f = [](const auto& x)
+            {
+                return xt::xtensor_fixed<double, xt::xshape<2>>{std::exp(-50. * sq_dist<dim>(x, {0.4, 0.4, 0.})), x[0] < 0.3 ? 1. : 0.};
+            };
+            auto mra_config = samurai::mra_config().epsilon(1e-3);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, blocks);
+            return cells_and_values(u);
+        };
+        const auto reference = run(uniform);
+        EXPECT_TRUE(run({}) == reference);
+        EXPECT_TRUE(run({.level = 2, .depth = 2, .halo = 1}) == reference);
+    }
+
+    // A domain with a hole, built by a DomainBuilder.
+    TEST(adapt_initial_condition, domain_with_a_hole)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = 2;
+        auto run                         = [](const initial_condition_blocks& blocks)
+        {
+            DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+            domain.remove({0.25, 0.25}, {0.75, 0.75});
+            auto mesh = mra::make_mesh(domain, mesh_config<dim>().min_level(4).max_level(8).scaling_factor(1.).disable_args_parse());
+            auto u    = make_scalar_field<double>("u", mesh);
+            make_bc<Neumann<1>>(u, 0.);
+            auto f = [](const auto& x)
+            {
+                return std::tanh((x[0] - 0.6) / 0.01);
+            };
+            auto mra_config = samurai::mra_config().epsilon(1e-3);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, blocks);
+            return cells_and_values(u);
+        };
+        const auto reference = run(uniform);
+        EXPECT_TRUE(run({}) == reference);
+        EXPECT_TRUE(run({.level = 2, .depth = 4, .halo = 1}) == reference);
+        EXPECT_TRUE(run({.level = 3, .depth = 3, .halo = 1}) == reference);
+    }
+
+    // With --refine-boundary, the blocks keep the boundary at the max level as the uniform mesh does.
+    TEST(adapt_initial_condition, refine_boundary)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = 2;
+        const bool refine_boundary       = args::refine_boundary;
+        args::refine_boundary            = true;
+        const auto f                     = initial_conditions<dim>()[0].second;
+        const auto reference             = adapt<dim>(f, false, min_level, uniform);
+        EXPECT_TRUE(adapt<dim>(f, false, min_level, {}) == reference);
+        EXPECT_TRUE(adapt<dim>(f, false, min_level, {.level = 2, .depth = 2, .halo = 1}) == reference);
+        args::refine_boundary = refine_boundary;
+    }
+
+    TEST(adapt_initial_condition, rejects_relative_details_and_invalid_blocks)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = 1;
+        auto mesh                        = unit_box_mesh<dim>(make_config<dim>(false, min_level));
+        auto u                           = make_scalar_field<double>("u", mesh);
+        auto adaptation                  = make_MRAdapt(u);
+        const auto f                     = initial_conditions<dim>()[0].second;
+
+        auto relative = samurai::mra_config().relative_detail(true);
+        EXPECT_THROW(adaptation.adapt_to_initial_condition(relative, f), std::invalid_argument);
+
+        auto mra_config = samurai::mra_config();
+        EXPECT_THROW(adaptation.adapt_to_initial_condition(mra_config, f, {.level = 2, .depth = 1}), std::invalid_argument);
+        EXPECT_THROW(adaptation.adapt_to_initial_condition(mra_config, f, {.level = 2, .depth = 2, .halo = 0}), std::invalid_argument);
+        EXPECT_THROW(adaptation.adapt_to_initial_condition(mra_config, f, {.level = 8, .depth = 5}), std::invalid_argument);
+        EXPECT_THROW(adaptation.adapt_to_initial_condition(mra_config, f, {.level = 1, .depth = 2}), std::invalid_argument);
+    }
+
+    // With equal min and max levels, the mesh is uniform and holds the cell averages.
+    TEST(adapt_initial_condition, single_level)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
+#endif
+        auto mesh       = unit_box_mesh<1>(mesh_config<1>().min_level(4).max_level(4).disable_args_parse());
+        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+        auto u          = make_scalar_field<double>("u", mesh);
+        auto mra_config = samurai::mra_config();
+        auto f          = [](const auto& x)
+        {
+            return std::exp(-50. * sq_dist<1>(x, {0.4, 0., 0.}));
+        };
+        make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, GaussLegendre<1>{});
+        EXPECT_EQ(mesh.nb_cells(mesh_id_t::cells), 16);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          EXPECT_EQ(u[cell], f(cell.center()));
+                      });
+    }
+}

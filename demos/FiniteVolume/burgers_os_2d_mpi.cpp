@@ -11,7 +11,6 @@
 #include <filesystem>
 namespace fs = std::filesystem;
 
-#include <algorithm>
 #include <chrono>
 #include <numbers>
 #include <thread>
@@ -182,12 +181,11 @@ int main(int argc, char* argv[])
     //--------------------//
 
     // The levels are those of the mesh configuration, overridable by --min-level and --max-level.
-    // The initial mesh is uniform at level 4 (within the level range), which resolves the initial bump; the
-    // adaptation to the initial condition raises it where the solution needs it, without ever building a
-    // uniform mesh at the max level.
+    // The multiresolution analysis requires the initial mesh to be uniform at the max level;
+    // it is adapted before the first time step.
     auto config = samurai::mesh_config<dim>().min_level(4).max_level(10).max_stencil_size(4).graduation_width(2).disable_minimal_ghost_width();
     config.parse_args();
-    const std::size_t start_level = std::clamp(std::size_t{4}, config.min_level(), config.max_level());
+    const std::size_t max_level = config.max_level();
 
     auto box = get_box(min_corner, max_corner, npx);
     samurai::CellArray<2> cells;
@@ -196,8 +194,8 @@ int main(int argc, char* argv[])
         cells[level].set_origin_point(min_corner);
         cells[level].set_scaling_factor(scaling_factor);
     }
-    cells[start_level] = {start_level, box, min_corner, approx_box_tol, scaling_factor};
-    auto mesh          = samurai::mra::make_mesh(cells, config);
+    cells[max_level] = {max_level, box, min_corner, approx_box_tol, scaling_factor};
+    auto mesh        = samurai::mra::make_mesh(cells, config);
     mesh.cfg().periodic(true);
     mesh.box_like();
     mesh = {cells, mesh};
@@ -210,17 +208,21 @@ int main(int argc, char* argv[])
     auto middle = xt::eval(0.5 * (box.min_corner() + box.max_corner()));
     middle += 0.25;
 
-    // Initial solution, as a function of a point: the field holds its cell averages
-    auto initial_solution = [&](const auto& x)
-    {
-        double coef      = 0.5;
-        double stiffness = 50.;
-        return coef * std::exp(-stiffness * ((x[0] - middle(0)) * (x[0] - middle(0)) + (x[1] - middle(1)) * (x[1] - middle(1))));
-    };
+    // Initial solution
+    samurai::for_each_cell(mesh,
+                           [&](auto& cell)
+                           {
+                               double coef      = 0.5;
+                               double stiffness = 50.;
+                               u[cell]          = coef
+                                       * std::exp(-stiffness
+                                                  * ((cell.center(0) - middle(0)) * (cell.center(0) - middle(0))
+                                                     + (cell.center(1) - middle(1)) * (cell.center(1) - middle(1))));
+                           });
 
     auto MRadaptation = samurai::make_MRAdapt(u);
     auto mra_config   = samurai::mra_config().epsilon(1e-3);
-    MRadaptation.adapt_to_initial_condition(mra_config, initial_solution);
+    MRadaptation(mra_config);
 
     // The mesh is adapted to the initial condition until it stops changing; then each time step adapts it once.
     mra_config.max_iterations(1);
