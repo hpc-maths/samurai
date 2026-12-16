@@ -251,12 +251,20 @@ The outer ghosts of a level are also filled from the finer level, as the average
 
 ### Domains that are not a box
 
-Outside a domain built from a `samurai::DomainBuilder` with holes or removed boxes, the outer layers of several directions overlap at the re-entrant corners, and a ghost there can be written by each of them.
-`samurai::update_outer_ghosts` then treats the directions one after the other.
-For each direction, it applies the condition, extrapolates the layers beyond it, projects the condition from the finer level and predicts the ghosts of the next level, before it moves to the next direction.
+A domain is not a box when it is built from a `samurai::DomainBuilder` with holes or removed boxes, or from a cell list whose cells do not fill a box.
+Outside such a domain, the outer layers of several directions overlap at the re-entrant corners, and a ghost there can be written by each of them.
+At each level, `samurai::update_outer_ghosts` first fills the corner ghosts by polynomial extrapolation and projects them to the two coarser levels.
+It then treats the cartesian directions one after the other, and for each direction:
+
+1. it projects the condition from the finer level, when the level is below the max level;
+2. it applies the condition, when the level holds cells;
+3. it extrapolates the layers beyond those the condition fills;
+4. it predicts the ghosts of the finer level from those of this level.
+
 A ghost beyond several faces holds the value of the last direction that writes it.
 The projection covers half the ghost width below the min level and the prediction covers the ghosts within the ghost width of the faces, whatever the number of layers the condition fills, so that the same direction gives a ghost for every field.
-Under MPI, the rank of that direction computes the ghost and sends it to the others, and a run on any number of ranks gives the values of a single process.
+Under MPI, the rank of that direction computes the ghost and sends it to the others.
+The MPI tests of the outer ghosts (`tests/mpi/test_outer_ghosts.cpp`) check that a partition in columns on 2 ranks and partitions that scatter the cells on 2, 3 and 4 ranks give the values of a single process, around a hole with a face refined over four levels and around a cubic hole in 3D.
 
 ```{note}
 Up to version 0.36, all the conditions of a level ran before all the extrapolations, and the prediction from the coarser level came after both: the value of a corner ghost depended on the number of layers the condition fills.
