@@ -59,6 +59,36 @@ namespace samurai
             }
         };
 
+        // On a uniform mesh of the periodic unit square at `level`, every ghost holds, after
+        // update_ghost_mr, the value of the cell it wraps to: directly, through the wrap and through the
+        // corners.
+        void expect_ghosts_hold_the_cells_they_wrap_to(mesh_t& mesh, std::size_t level)
+        {
+            const int n = 1 << level;
+            auto u      = make_scalar_field<double>("u", mesh);
+            u.fill(std::nan(""));
+            const auto value_at = [n](int i, int j)
+            {
+                const int wrapped_i = ((i % n) + n) % n;
+                const int wrapped_j = ((j % n) + n) % n;
+                return static_cast<double>(wrapped_i + n * wrapped_j);
+            };
+            for_each_cell(mesh[mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              u[cell] = value_at(cell.indices[0], cell.indices[1]);
+                          });
+            update_ghost_mr(u);
+
+            bool every_ghost_wraps = true;
+            for_each_cell(mesh[mesh_id_t::reference][level],
+                          [&](const auto& cell)
+                          {
+                              every_ghost_wraps = every_ghost_wraps && u[cell] == value_at(cell.indices[0], cell.indices[1]);
+                          });
+            EXPECT_TRUE_ALL_RANKS(every_ghost_wraps);
+        }
+
         template <class A, class B>
         bool same_cells(const A& a, const B& b)
         {
@@ -317,7 +347,6 @@ namespace samurai
     {
         mpi::communicator world;
         constexpr std::size_t level = 5;
-        constexpr int n             = 1 << level;
         auto config                 = mesh_config<dim>().min_level(level).max_level(level).periodic(true).disable_args_parse();
         auto mesh                   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
         ASSERT_TRUE(mesh.neighbourhood_scope().is_restricted());
@@ -345,28 +374,7 @@ namespace samurai
             EXPECT_TRUE(found) << "rank " << world.rank() << " does not exchange with rank " << other << " through the wrap";
         }
 
-        auto u = make_scalar_field<double>("u", mesh);
-        u.fill(std::nan(""));
-        const auto value_at = [](int i, int j)
-        {
-            const int wrapped_i = ((i % n) + n) % n;
-            const int wrapped_j = ((j % n) + n) % n;
-            return static_cast<double>(wrapped_i + n * wrapped_j);
-        };
-        for_each_cell(mesh[mesh_id_t::cells],
-                      [&](const auto& cell)
-                      {
-                          u[cell] = value_at(cell.indices[0], cell.indices[1]);
-                      });
-        update_ghost_mr(u);
-
-        bool every_ghost_wraps = true;
-        for_each_cell(mesh[mesh_id_t::reference][level],
-                      [&](const auto& cell)
-                      {
-                          every_ghost_wraps = every_ghost_wraps && u[cell] == value_at(cell.indices[0], cell.indices[1]);
-                      });
-        EXPECT_TRUE_ALL_RANKS(every_ghost_wraps);
+        expect_ghosts_hold_the_cells_they_wrap_to(mesh, level);
     }
 
     // A mesh made periodic after it was built, by changing the periodicity of its configuration and
@@ -376,7 +384,6 @@ namespace samurai
     TEST_F(neighbourhood_exchanges, a_mesh_made_periodic_afterwards_exchanges_through_the_wrap)
     {
         constexpr std::size_t level = 5;
-        constexpr int n             = 1 << level;
         auto config                 = mesh_config<dim>().min_level(level).max_level(level).disable_args_parse();
         auto mesh                   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
         mesh.cfg().periodic(true);
@@ -386,28 +393,7 @@ namespace samurai
         auto periodic_mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), periodic_config);
         EXPECT_TRUE_ALL_RANKS(neighbourhood_summary(mesh) == neighbourhood_summary(periodic_mesh));
 
-        auto u = make_scalar_field<double>("u", mesh);
-        u.fill(std::nan(""));
-        const auto value_at = [](int i, int j)
-        {
-            const int wrapped_i = ((i % n) + n) % n;
-            const int wrapped_j = ((j % n) + n) % n;
-            return static_cast<double>(wrapped_i + n * wrapped_j);
-        };
-        for_each_cell(mesh[mesh_id_t::cells],
-                      [&](const auto& cell)
-                      {
-                          u[cell] = value_at(cell.indices[0], cell.indices[1]);
-                      });
-        update_ghost_mr(u);
-
-        bool every_ghost_wraps = true;
-        for_each_cell(mesh[mesh_id_t::reference][level],
-                      [&](const auto& cell)
-                      {
-                          every_ghost_wraps = every_ghost_wraps && u[cell] == value_at(cell.indices[0], cell.indices[1]);
-                      });
-        EXPECT_TRUE_ALL_RANKS(every_ghost_wraps);
+        expect_ghosts_hold_the_cells_they_wrap_to(mesh, level);
     }
 
     // A mesh whose stencil radius was enlarged after it was built, through its configuration, finds
