@@ -82,14 +82,11 @@ The ghost reach is given by `ghost_physical_reach()`.
 ### Initial partition
 
 For a mesh constructed from a `Box` or a `DomainBuilder`, the domain is created at `mesh_config::start_level()`, which defaults to the maximum level.
-`Mesh_base::partition_mesh` assigns a contiguous block to each rank:
+`Mesh_base::partition_mesh` assigns a contiguous block of cells to each rank, in traversal order: with $n$ cells at the start level, rank `r` receives the cells $\lfloor r n / \mathrm{size} \rfloor$ through $\lfloor (r + 1) n / \mathrm{size} \rfloor - 1$.
+The ranks therefore differ by one cell at most, whatever the number and the lengths of the intervals.
+An interval that straddles two blocks is split between them.
+For a box whose number of rows is a multiple of the number of ranks, each block consists of whole rows in 2D and of whole rows of planes in 3D.
 
-- in 1D, each rank receives approximately `n / size` cells, where `n` is the number of cells at the start level;
-- in 2D and 3D, it receives approximately `n / size` intervals in traversal order.
-  For a box, an interval spans a full row along x, so the partition consists of rows in 2D and rows of planes in 3D.
-  A row cut by a hole of a `DomainBuilder` holds several intervals.
-
-The last rank receives the remainder.
 In the running example, the 64 rows at level 6 are divided into four blocks of 16 rows: rank `r` owns rows $16r$ through $16r + 15$.
 
 Constructors from a cell array or cell list, `Mesh_base(ca, config)`, preserve the caller's distribution: the supplied cells are owned by the rank that supplies them.
@@ -553,6 +550,7 @@ All ranks of an executable must therefore be built from compatible headers.
 | `tests/mpi/test_neighbourhood_exchanges.cpp` | Neighbour boxes; scope and margin; neighbourhood reuse; halos; restricted and full graduation; plan invariance and validation; ghost and tag exchanges for several value types with and without entry tables; load-balanced adaptation; full copies for strategies that require them; restricted scope and periodic plan ranges of periodic meshes |
 | `tests/mpi/test_ghost_update_parallel.cpp` | Ghost values in 2D and 3D for stencil radii 1 to 3, periodic and nonperiodic cases, and neighbourhoods crossing intermediate subdomains |
 | `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell; a ghost at the corner of a hole cut between two ranks has the same value on both |
+| `tests/mpi/test_initial_partition.cpp` | Initial partition of a box with fewer rows than ranks and of `DomainBuilder` domains with holes in 1D and 2D: every cell on one rank, at most one cell of difference between ranks |
 | `tests/mpi/test_flux_hole.cpp` | WENO5 fluxes around a hole against a run with every cell on rank 0, with the boundary cells of the hole on another rank than the cells that read their ghosts, and on a mesh built from a `DomainBuilder` with the partition of its constructor |
 | `tests/mpi/test_mr_outer_ghosts.cpp` | Adaptation details read no unfilled out-of-domain ghost from level `min_level() - 1` upward, also on meshes periodic in one direction, where a neighbour can be reached only through the wrap |
 | `tests/mpi/test_lb_ghosts.cpp` | Affine-field ghosts after load balancing on subdomains touching at corners |
@@ -567,7 +565,6 @@ All ranks of an executable must therefore be built from compatible headers.
 - **No periodic `DomainBuilder`.** A mesh built from a `DomainBuilder` cannot be periodic, with or without MPI.
 - **No PETSc test on a `DomainBuilder` mesh.** The PETSc assembly decides who owns the out-of-domain ghosts from each rank's own boundary cells; nothing checks yet that a re-entrant corner cut between two ranks gets one owner there.
 - **PETSc requires full scope.** PETSc assembly reads complete neighbour meshes.
-- **The initial partition can be uneven.** The last rank receives the interval remainder.
 - **Neighbour discovery is global.** Every rank gathers one bounding box per rank.
 - **Builds must be compatible.** Serialization traits and message formats depend on the headers.
 - **Neighbour updates require unchanged geometry.** Refresh routines cannot incorporate different owned cells; construct a new mesh instead.

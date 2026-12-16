@@ -2156,53 +2156,33 @@ namespace samurai
 
         const auto& domain_at_start_level = domain(start_level);
 
-        std::size_t subdomain_start = 0;
-        std::size_t subdomain_end   = 0;
+        // Each rank receives a contiguous block of cells in traversal order, rank r the cells
+        // [r * n / size, (r + 1) * n / size): the blocks differ by one cell at most, whatever the
+        // number and the lengths of the intervals. An interval that straddles two blocks is split.
+        const auto n_cells = domain_at_start_level.nb_cells();
+        const auto block   = [&](int r)
+        {
+            return n_cells * static_cast<std::size_t>(r) / static_cast<std::size_t>(size);
+        };
+        const std::size_t subdomain_start = block(rank);
+        const std::size_t subdomain_end   = block(rank + 1);
+
         lcl_type subdomain_cells(start_level, origin_point(), scaling_factor());
-        // in 1D MPI, we need a specific partitioning
-        if (dim == 1)
-        {
-            std::size_t n_cells               = domain_at_start_level.nb_cells();
-            std::size_t n_cells_per_subdomain = n_cells / static_cast<std::size_t>(size);
-            subdomain_start                   = n_cells_per_subdomain * static_cast<std::size_t>(rank);
-            subdomain_end                     = n_cells_per_subdomain * (static_cast<std::size_t>(rank) + 1);
-            // for the last rank, we have to take all the last cells;
-            if (rank == size - 1)
-            {
-                subdomain_end = n_cells;
-            }
-            for_each_meshinterval(domain_at_start_level,
-                                  [&](auto mi)
+        std::size_t first_cell = 0; // the number of cells before the current interval
+        for_each_meshinterval(domain_at_start_level,
+                              [&](auto mi)
+                              {
+                                  const std::size_t length = static_cast<std::size_t>(mi.i.size());
+                                  const std::size_t lo     = std::max(first_cell, subdomain_start);
+                                  const std::size_t hi     = std::min(first_cell + length, subdomain_end);
+                                  if (lo < hi)
                                   {
-                                      for (auto i = mi.i.start; i < mi.i.end; ++i)
-                                      {
-                                          if (static_cast<std::size_t>(i) >= subdomain_start && static_cast<std::size_t>(i) < subdomain_end)
-                                          {
-                                              subdomain_cells[mi.index].add_point(i);
-                                          }
-                                      }
-                                  });
-        }
-        else if (dim >= 2)
-        {
-            auto subdomain_nb_intervals = domain_at_start_level.nb_intervals() / static_cast<std::size_t>(size);
-            subdomain_start             = static_cast<std::size_t>(rank) * subdomain_nb_intervals;
-            subdomain_end               = (static_cast<std::size_t>(rank) + 1) * subdomain_nb_intervals;
-            if (rank == size - 1)
-            {
-                subdomain_end = domain_at_start_level.nb_intervals();
-            }
-            std::size_t k = 0;
-            for_each_meshinterval(domain_at_start_level,
-                                  [&](auto mi)
-                                  {
-                                      if (k >= subdomain_start && k < subdomain_end)
-                                      {
-                                          subdomain_cells[mi.index].add_interval(mi.i);
-                                      }
-                                      ++k;
-                                  });
-        }
+                                      const auto start = mi.i.start + static_cast<value_t>(lo - first_cell);
+                                      const auto end   = mi.i.start + static_cast<value_t>(hi - first_cell);
+                                      subdomain_cells[mi.index].add_interval({start, end});
+                                  }
+                                  first_cell += length;
+                              });
 
         this->m_cells[mesh_id_t::cells][start_level] = subdomain_cells;
 #endif
