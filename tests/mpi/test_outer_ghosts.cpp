@@ -201,6 +201,13 @@ namespace samurai
             return 0;
         }
 
+        // An arbitrary owner of the cell (i, j) of level 3 on any number of ranks, as a load balancing
+        // could leave them: blocks of 2 x 2 cells scattered over the ranks.
+        int scattered(int i, int j)
+        {
+            return ((i / 2) * 5 + (j / 2) * 3) % mpi::communicator().size();
+        }
+
         // The cells [0, 16) x [0, 16) at `level` without the hole [lo, hi) x [lo, hi), rank 0 holding the
         // rows below `cut` and rank 1 the others: with `cut` = 16, every cell is on rank 0.
         mesh_t::cl_type domain_with_a_hole(int lo, int hi, int cut)
@@ -519,6 +526,22 @@ namespace samurai
                                                        }),
                                                    config);
         EXPECT_TRUE_ALL_RANKS(same_as_oracle(values, oracle));
+    }
+
+    // The same mesh with its cells scattered over any number of ranks: the subdomains touch each other
+    // at every level, and the reference of a rank must still hold the ghosts outside the domain that
+    // a single process reads. Two of them were missing (#876):
+    // - the ghost (21, 16) of level 4 in the hole, a prediction ghost of cells of level 5 of one rank
+    //   that lies beyond the prediction radius of its subdomain, and within that of the subdomain of
+    //   the rank that holds the cell below it;
+    // - the children of level 2 of the ghosts of level 1, two levels below the min level, that the
+    //   projection of the B.C. averages: a rank that holds such a ghost and only some of its children
+    //   gave another mean.
+    TEST_F(outer_ghosts, a_deeply_refined_face_scattered_over_the_ranks_gives_its_ghosts_on_every_rank)
+    {
+        auto config       = mesh_config<dim>().min_level(3).max_level(7).max_stencil_radius(3).disable_args_parse();
+        const auto oracle = oracle_on_every_rank(ghosts_after_update<1>(hole_with_a_deeply_refined_face(all_on_rank_0), config));
+        EXPECT_TRUE_ALL_RANKS(same_as_oracle(ghosts_after_update<1>(hole_with_a_deeply_refined_face(scattered), config), oracle));
     }
 
     // In 3D, a ghost at the corner of a cubic hole lies beyond the faces of three directions. The cube

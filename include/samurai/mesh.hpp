@@ -1394,9 +1394,11 @@ namespace samurai
     }
 
     // Ghosts at `fine_level` that the ghosts outside the domain at a coarser
-    // level read: the children of the face ghosts that project_bc fills (from
-    // min_level - 1 on, facing the union) and those of the corner ghosts that
-    // project_corner_below fills (from a source level in [min_level, max_level]).
+    // level read: the children of the face ghosts that project_bc fills (at
+    // every level of the reference, facing the union: down to min_level - 2,
+    // where the prediction of the cells of min_level puts ghosts) and those of
+    // the corner ghosts that project_corner_below fills (from a source level in
+    // [min_level, max_level]).
     template <class D, class Config>
     auto Mesh_base<D, Config>::outer_ghost_sources(std::size_t fine_level) const -> lca_type
     {
@@ -1416,19 +1418,19 @@ namespace samurai
         };
         const std::size_t level = fine_level - 1;
         const auto& ref         = m_cells[mesh_id_t::reference];
+        for_each_cartesian_direction<dim>(
+            [&](auto d, const auto& direction)
+            {
+                if (!is_periodic(d))
+                {
+                    for (int layer = 1; layer <= ghost_width(); ++layer)
+                    {
+                        add(difference(intersection(ref[level], translate(m_union[level], layer * direction)), domain(level)).on(fine_level));
+                    }
+                }
+            });
         if (fine_level >= min_lvl)
         {
-            for_each_cartesian_direction<dim>(
-                [&](auto d, const auto& direction)
-                {
-                    if (!is_periodic(d))
-                    {
-                        for (int layer = 1; layer <= ghost_width(); ++layer)
-                        {
-                            add(difference(intersection(ref[level], translate(m_union[level], layer * direction)), domain(level)).on(fine_level));
-                        }
-                    }
-                });
             for_each_diagonal_direction<dim>(
                 [&](const auto& direction)
                 {
