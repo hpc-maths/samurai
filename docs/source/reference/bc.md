@@ -249,6 +249,21 @@ Explicit finite volume schemes call `samurai::update_ghost_if_needed` on their i
 On an adapted mesh, a ghost update applies the conditions at every level that holds cells.
 The outer ghosts of a level are also filled from the finer level, as the average of their children, and from the coarser level by a copy of the parent value, which is the prediction of stencil radius 0 (order 1).
 
+### Domains that are not a box
+
+Outside a domain built from a `samurai::DomainBuilder` with holes or removed boxes, the outer layers of several directions overlap at the re-entrant corners, and a ghost there can be written by each of them.
+`samurai::update_outer_ghosts` then treats the directions one after the other.
+For each direction, it applies the condition, extrapolates the layers beyond it, projects the condition from the finer level and predicts the ghosts of the next level, before it moves to the next direction.
+A ghost beyond several faces holds the value of the last direction that writes it.
+The projection covers half the ghost width below the min level and the prediction covers the ghosts within the ghost width of the faces, whatever the number of layers the condition fills, so that the same direction gives a ghost for every field.
+Under MPI, the rank of that direction computes the ghost and sends it to the others, and a run on any number of ranks gives the values of a single process.
+
+```{note}
+Up to version 0.36, all the conditions of a level ran before all the extrapolations, and the prediction from the coarser level came after both: the value of a corner ghost depended on the number of layers the condition fills.
+On a domain that is not a box, a condition that fills fewer layers than the ghost width (`samurai::Dirichlet<1>` with the default ghost width of 2) now gives other values at the corners of the holes, and the adapted mesh can change: the final mesh of the demo `finite-volume-linear-convection-obstacle` goes from 4032 to 3966 cells.
+Box domains are unchanged: their outer layers do not overlap.
+```
+
 The implicit schemes assembled with PETSc read the conditions to write the boundary equations into the matrix.
 They assemble `samurai::Dirichlet` and `samurai::Neumann` only, with the order equal to the number of boundary ghosts of the scheme.
 Any other condition is skipped with the message `Unknown boundary condition type. Only Dirichlet and Neumann are implemented at the moment.`
