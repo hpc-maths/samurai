@@ -11,6 +11,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -19,6 +20,7 @@
 
 #include <samurai/algorithm/update.hpp>
 #include <samurai/bc.hpp>
+#include <samurai/domain_builder.hpp>
 #include <samurai/field.hpp>
 #include <samurai/mr/mesh.hpp>
 
@@ -347,5 +349,20 @@ namespace samurai
             });
         EXPECT_TRUE_ALL_RANKS(!with.empty());
         EXPECT_TRUE_ALL_RANKS(with == without);
+    }
+
+    // The B.C. ghosts of an axis that the field does not have are not exchanged: asking for them is an
+    // error, not an exchange of whatever the plan holds past its last axis.
+    TEST_F(outer_ghosts, directional_bc_ghosts_of_an_axis_beyond_the_dimension_are_refused)
+    {
+        DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+        domain.remove({0.25, 0.25}, {0.75, 0.75});
+        auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).scaling_factor(1.).disable_args_parse();
+        auto mesh   = mra::make_mesh(domain, config);
+        auto u      = make_scalar_field<double>("u", mesh, 0.);
+
+        EXPECT_NO_THROW(update_directional_bc_ghosts(u, dim - 1));
+        EXPECT_THROW(update_directional_bc_ghosts(u, dim), std::invalid_argument);
+        EXPECT_THROW(directional_bc_ghosts(3), std::invalid_argument);
     }
 }

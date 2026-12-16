@@ -11,10 +11,13 @@
 #include <limits>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <fmt/format.h>
 
 #include "../algorithm.hpp"
 #include "../array_of_interval_and_point.hpp"
@@ -59,10 +62,20 @@ namespace samurai
     };
 
     /// The B.C. ghosts of the faces of `axis` (see ExchangedCells).
+    /// @throws std::invalid_argument when `axis` is not 0, 1 or 2
     inline ExchangedCells directional_bc_ghosts(std::size_t axis)
     {
-        assert(axis < 3);
-        return static_cast<ExchangedCells>(static_cast<std::size_t>(ExchangedCells::directional_bc_ghosts_0) + axis);
+        switch (axis)
+        {
+            case 0:
+                return ExchangedCells::directional_bc_ghosts_0;
+            case 1:
+                return ExchangedCells::directional_bc_ghosts_1;
+            case 2:
+                return ExchangedCells::directional_bc_ghosts_2;
+            default:
+                throw std::invalid_argument(fmt::format("directional_bc_ghosts: axis {} is not 0, 1 or 2", axis));
+        }
     }
 
     /// Consecutive cells in the storage of a field: [at, at + len).
@@ -120,9 +133,14 @@ namespace samurai
                         return received_interface;
                     case ExchangedCells::interface_and_out_of_domain_ghosts:
                         return join(received_interface, received_out_of_domain_ghosts);
-                    default:
-                        return received_directional_bc_ghosts[axis_of(cells)];
+                    case ExchangedCells::directional_bc_ghosts_0:
+                        return received_directional_bc_ghosts[0];
+                    case ExchangedCells::directional_bc_ghosts_1:
+                        return received_directional_bc_ghosts[1];
+                    case ExchangedCells::directional_bc_ghosts_2:
+                        return received_directional_bc_ghosts[2];
                 }
+                throw std::invalid_argument("NeighbourExchangePlan::Exchange::received: not a category of ExchangedCells");
             }
 
             RunRange sent(ExchangedCells cells) const
@@ -133,9 +151,14 @@ namespace samurai
                         return sent_interface;
                     case ExchangedCells::interface_and_out_of_domain_ghosts:
                         return join(sent_interface, sent_out_of_domain_ghosts);
-                    default:
-                        return sent_directional_bc_ghosts[axis_of(cells)];
+                    case ExchangedCells::directional_bc_ghosts_0:
+                        return sent_directional_bc_ghosts[0];
+                    case ExchangedCells::directional_bc_ghosts_1:
+                        return sent_directional_bc_ghosts[1];
+                    case ExchangedCells::directional_bc_ghosts_2:
+                        return sent_directional_bc_ghosts[2];
                 }
+                throw std::invalid_argument("NeighbourExchangePlan::Exchange::sent: not a category of ExchangedCells");
             }
 
             /// Whether a periodic ghost is received or sent in some direction.
@@ -158,11 +181,6 @@ namespace samurai
             static RunRange join(const RunRange& a, const RunRange& b)
             {
                 return {a.first, b.last, a.cells + b.cells};
-            }
-
-            static std::size_t axis_of(ExchangedCells cells)
-            {
-                return static_cast<std::size_t>(cells) - static_cast<std::size_t>(ExchangedCells::directional_bc_ghosts_0);
             }
         };
 

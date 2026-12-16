@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <stdexcept>
+
+#include <fmt/format.h>
 
 #include "../mpi/exchange_plan.hpp"
 
@@ -57,9 +60,14 @@ namespace samurai
     /// Sends the B.C. ghosts of the faces of `axis`, at every level, from the rank of their boundary
     /// cell to the ranks that hold them, once a scheme has filled them again with the B.C. of that axis
     /// (see FV_scheme::apply_directional_bc and ExchangedCells). Nothing to send on a box domain.
+    /// @throws std::invalid_argument when `axis` is not an axis of the field
     template <class Field>
-    void update_directional_bc_ghosts([[maybe_unused]] Field& field, [[maybe_unused]] std::size_t axis)
+    void update_directional_bc_ghosts([[maybe_unused]] Field& field, std::size_t axis)
     {
+        if (axis >= Field::dim)
+        {
+            throw std::invalid_argument(fmt::format("update_directional_bc_ghosts: axis {} of a field of dimension {}", axis, Field::dim));
+        }
 #ifdef SAMURAI_WITH_MPI
         const auto& mesh = field.mesh();
         if (mesh.domain().is_box())
