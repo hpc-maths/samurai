@@ -5,9 +5,13 @@
 
 #include <array>
 #include <cstddef>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include "../bc/outer_ghost_selection.hpp"
 #include "../boundary.hpp"
@@ -38,10 +42,26 @@ namespace samurai
         {
         }
 
-        /// The ghosts whose value the direction `direction` of the axis `axis` gives: empty for a
-        /// periodic direction and on a box.
-        const lca_t& given_by(std::size_t axis, const DirectionVector<Mesh::dim>& direction) const
+        /// The ghosts whose value the cartesian direction `direction` gives: empty for a periodic
+        /// direction and on a box.
+        /// @throws std::invalid_argument unless `direction` is 1 or -1 along one axis and 0 along the others
+        const lca_t& given_by(const DirectionVector<Mesh::dim>& direction) const
         {
+            std::size_t axis      = Mesh::dim;
+            std::size_t n_nonzero = 0;
+            for (std::size_t d = 0; d < Mesh::dim; ++d)
+            {
+                if (direction[d] != 0)
+                {
+                    axis = d;
+                    ++n_nonzero;
+                }
+            }
+            if (n_nonzero != 1 || (direction[axis] != 1 && direction[axis] != -1))
+            {
+                throw std::invalid_argument(
+                    fmt::format("OuterGhostsByDirection::given_by: the direction {{{}}} is not cartesian", fmt::join(direction, ", ")));
+            }
             return m_given[detail::cartesian_direction_index(axis, direction)];
         }
 
@@ -147,7 +167,7 @@ namespace samurai
                 }
                 // Outside a domain that is not a box, each direction fills outer_ghost_layers layers, and
                 // keeps the ghosts whose value it gives at the end of the update.
-                const auto& given_here = given.given_by(direction_index, direction);
+                const auto& given_here = given.given_by(direction);
                 for (int layer = 1; layer <= detail::outer_ghost_layers(mesh, level); ++layer)
                 {
                     f(intersection(held, translate(boundary_cells, layer * direction), given_here));

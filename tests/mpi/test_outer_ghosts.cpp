@@ -501,6 +501,21 @@ namespace samurai
         EXPECT_THROW(directional_bc_ghosts(3), std::invalid_argument);
     }
 
+    // The ghosts a direction gives are asked for a cartesian direction only.
+    TEST_F(outer_ghosts, the_ghosts_given_by_a_direction_that_is_not_cartesian_are_refused)
+    {
+        DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+        domain.remove({0.25, 0.25}, {0.75, 0.75});
+        auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).scaling_factor(1.).disable_args_parse();
+        auto mesh   = mra::make_mesh(domain, config);
+        const auto given = outer_layers_given(mesh, level);
+
+        EXPECT_NO_THROW(given.given_by({0, -1}));
+        EXPECT_THROW(given.given_by({0, 0}), std::invalid_argument);
+        EXPECT_THROW(given.given_by({1, 1}), std::invalid_argument);
+        EXPECT_THROW(given.given_by({2, 0}), std::invalid_argument);
+    }
+
     // The cells (10, 7) to (15, 7) of level 3 below the hole are split into cells of level 7 on rank 1,
     // and the cells left of the hole are of level 3 on rank 0. The ghosts (10, 8) and (10, 9) of level
     // 3 lie in the third layer of +x beyond the cells (7, 8) and (7, 9) of rank 0, and in the first two
