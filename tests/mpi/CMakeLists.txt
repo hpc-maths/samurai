@@ -106,6 +106,8 @@ add_mpi_gtest(test_lb_graph)
 if(WITH_PETSC)
     add_mpi_gtest(test_petsc_block_fieldsplit)
     samurai_test_petsc(test_petsc_block_fieldsplit)
+    add_mpi_gtest(test_petsc_domain_shapes)
+    samurai_test_petsc(test_petsc_domain_shapes)
 
     # The explicit/implicit consistency tests of test_fv_operators_petsc (built in
     # tests/) compare op(u) with A*u, so they also check the parallel assembly of

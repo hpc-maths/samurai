@@ -10,6 +10,7 @@ The example adapts a mesh, prints the number of cells of each process and two gl
   In an MPI build, `initialize` calls `MPI_Init` and `finalize` calls `MPI_Finalize`.
   With PETSc, `PetscInitialize` and `PetscFinalize` do it instead.
 - The mesh is a multiresolution mesh, built from a `samurai::Box` or from a `samurai::DomainBuilder` that is not periodic.
+  The PETSc solvers run on several processes only on a domain that is a box: on a domain with holes, they throw `std::runtime_error`.
 
 ## Install the parallel dependencies
 

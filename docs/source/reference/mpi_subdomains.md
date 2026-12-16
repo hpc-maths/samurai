@@ -593,6 +593,7 @@ All ranks of an executable must therefore be built from compatible headers.
 | `tests/mpi/test_ghost_update_parallel.cpp` | Ghost values in 2D and 3D for stencil radii 1 to 3, periodic and nonperiodic cases, and neighbourhoods crossing intermediate subdomains |
 | `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell; the out-of-domain ghosts of a hole cut between ranks, of a face of a hole refined from level 3 to level 7 beyond the margin of another rank, and of a cubic hole scattered over the ranks are those of a sequential run, none left unfilled, and the ranks exchange the same cells; the directional B.C. ghosts of an axis the field does not have are refused |
 | `tests/mpi/test_initial_partition.cpp` | Initial partition of a box with fewer rows than ranks and of `DomainBuilder` domains with holes in 1D and 2D: every cell on one rank, at most one cell of difference between ranks |
+| `tests/mpi/test_petsc_domain_shapes.cpp` | The PETSc assembly refuses a domain with a hole on several ranks, and gives the solution of an implicit diffusion step on a box built from cells, whatever the partition |
 | `tests/mpi/test_flux_hole.cpp` | WENO5 fluxes around a hole against a run with every cell on rank 0, with the boundary cells of the hole on another rank than the cells that read their ghosts, and on a mesh built from a `DomainBuilder` with the partition of its constructor |
 | `tests/mpi/test_mr_outer_ghosts.cpp` | Adaptation details read no unfilled out-of-domain ghost from level `min_level() - 1` upward, also on meshes periodic in one direction, where a neighbour can be reached only through the wrap |
 | `tests/mpi/test_lb_ghosts.cpp` | Affine-field ghosts after load balancing on subdomains touching at corners |
@@ -605,7 +606,7 @@ All ranks of an executable must therefore be built from compatible headers.
 
 - **Multiresolution ghost updates only.** `update_ghost` for AMR meshes performs no subdomain exchange.
 - **No periodic `DomainBuilder`.** A mesh built from a `DomainBuilder` cannot be periodic, with or without MPI.
-- **No PETSc test on a `DomainBuilder` mesh.** The PETSc assembly decides who owns the out-of-domain ghosts from each rank's own boundary cells; nothing checks yet that a re-entrant corner cut between two ranks gets one owner there.
+- **No PETSc on several ranks for a domain that is not a box.** The PETSc assembly gives each out-of-domain ghost the rank of a boundary cell beside it; at a re-entrant corner, the ghost lies beside the boundary cells of two faces, which can be on two ranks, and the ranks disagreed on its owner. `petsc::compute_cell_ownership` throws `std::runtime_error` on several ranks when the domain does not fill its bounding box, computed from its cells since `is_box()` only tells a domain built from a `Box`.
 - **PETSc requires full scope.** PETSc assembly reads complete neighbour meshes.
 - **Neighbour discovery is global.** Every rank gathers one bounding box per rank.
 - **Builds must be compatible.** Serialization traits and message formats depend on the headers.

@@ -37,6 +37,7 @@ The covered area is the area of the channel minus the two obstacles, $2 - 2 \tim
 {{ project }} derives the cell length from the boxes: here the length at level 0 is 0.25, so a cell at the maximum level 5 has a side of $0.25 / 2^5 = 0.0078125$.
 
 A `DomainBuilder` mesh cannot be periodic.
+Under MPI, the PETSc solvers refuse a domain with holes: the explicit schemes run on it on any number of processes.
 The [box how-to guide](box.md) lists this limit and the minimum size of a hole.
 
 ## Carve an obstacle from a level-set function
