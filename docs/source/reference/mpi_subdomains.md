@@ -28,7 +28,7 @@ Two invariants govern every exchange between a pair of ranks.
    This margin bounds the cells required by ghost construction, prediction, and graduation.
 
 `NeighbourhoodScope` enforces the first invariant; `neighbourhood_margin()` enforces the second.
-When a mesh is constructed, `detail::check_exchange_plan` verifies that matching sends and receives have identical sizes.
+When a mesh is constructed, `detail::check_exchange_plan` verifies that matching sends and receives have identical sizes, and, in debug builds, `detail::check_exchange_plan_cells` that they hold the same cells in the same order.
 A mismatch aborts the run with a diagnostic instead of causing silent data corruption or a deadlock ({ref}`reference-mpi-plan`).
 
 (reference-mpi-example)=
@@ -353,6 +353,37 @@ At the iteration of the level below, the prediction writes it when its parent fa
 The direction that writes the ghost last gives its value, and its computing rank is the rank of the boundary cell of that direction; a ghost no direction writes goes to the last direction whose outer layer holds it.
 `detail::outer_layers_given_by_directions` (`bc/outer_ghost_selection.hpp`) computes these ghosts with the selections of the write tables (`detail::outer_layer_written_in_direction`), from the cells and the reference of the rank and those its neighbours sent, so that the rule depends on the mesh only, not on the boundary conditions of the field.
 
+#### Why the ranks agree on the direction of a ghost
+
+Two ranks that hold an out-of-domain ghost $g$ of level $L$ must find the same direction for it: each one decides from its own cells and from the copies of its neighbours, and a disagreement makes them expect different ghosts.
+The argument below uses $R$ = `max_stencil_radius()`, which is also the ghost width, $h = \lceil R / 2 \rceil$, the prediction radius $P$, and the margin $M$ of the restricted scope.
+
+**The rule is pointwise.** Whether direction $k$ gives $g$ depends on the domain, which every rank holds whole, and on whether each direction writes $g$.
+Whether a direction $d$ writes $g$ reads, along the axis of $d$ through $g$:
+
+| Write | Reads |
+| --- | --- |
+| projection of the B.C. ($L$ < max level) | the reference at $g$; the union of the finer cells at $g - t d$, $1 \le t \le h$ |
+| B.C. and extrapolation from a boundary cell | the reference at $g$; the cells of $L$ at $g - \ell d$, $1 \le \ell \le R$ |
+| extrapolation from an inner ghost | the reference at $g - m d$, $0 \le m \le 2R - 1$, where the stencil lies; the union and the cells of $L$ at $g - \ell d$, $2 \le \ell \le R$ |
+| prediction ($L$ > min level) | the reference at $g$; the cells of $L - 1$ at $p - t d$, $1 \le t \le h$, where $p$ is the parent of $g$ |
+
+**Cells are seen within the margin.** Let $c$ be a cell of level $l \le L$ of a rank $N$, less than $M$ cells of level $l$ from the box of a rank $A$ at that level, and less than $2R + 2P + 2$ cells of level $L$ from it.
+$N$ is a neighbour of $A$: its ghost reach is at least $(2R + 4P + 4) h_L$, since it owns a cell of level $l \le L$, and `find_neighbourhood` keeps the pairs closer than the larger of their reaches.
+$c$ lies in the box of $N$ at level $l$, so the two boxes are less than $M$ apart: the pair exchanges at level $l$ (`are_near`), and `cut_for` keeps $c$ in the copy $A$ receives.
+
+**The cells read are within the margin.** A ghost that $A$ holds lies within the reach of its ghost construction, $e = R + 2P + 2$ cells of level $L$ of its box (half of `ghost_physical_reach`).
+The cells of level $L$ read for $g$ lie within $e + R = 2R + 2P + 2 < M$ cells of that box, those of level $L - 1$ within $\lceil e / 2 \rceil + h + 1 < M$ cells of level $L - 1$, and the cells of coarser levels closer still.
+Both ranks therefore see every cell of level $L$ and below that the rule reads: those of the global mesh.
+
+**The union is computed from the coarser cells.** The union of the finer cells at $x$ cannot be read from the finer cells: a cell of level $L + j$ inside $x$ lies up to $2^j (e + R)$ cells of its level from the box of $A$, beyond $M$ as soon as $j \ge 1$ and $R \ge 2$, and $A$ does not receive it.
+`detail::GatheredCellSets` takes the union as the cells of the domain at level $L$ that no cell of level $L$ or below covers, which the previous paragraph shows both ranks know.
+`a_face_refined_beyond_the_margin_gives_its_ghosts_on_every_rank` (`tests/mpi/test_outer_ghosts.cpp`) splits a face of a hole from level 3 to level 7 on one rank, out of the reach of the other: with the projection of the finer cells, the two ranks expected different ghosts and the run aborted.
+
+**What remains assumed.** The extrapolation from an inner ghost requires its whole stencil in the reference, up to $e + 2R - 1 = 3R + 2P + 1$ cells of the box of $A$, within the margin whenever $R < 2P + 7$.
+A reference cell, however, is not a cell of the subdomain of the rank that holds it: a rank whose box lies $M$ cells or more away and whose ghosts reach the stencil is not a neighbour, and the argument above does not cover it.
+This case is not proven. `detail::check_exchange_plan_cells` detects any resulting disagreement in debug builds, and the MPI tests of the outer ghosts run it in every build.
+
 For an AMR mesh, `update_ghost` performs no subdomain exchange.
 
 ### Adaptation
@@ -408,7 +439,7 @@ Global quantities such as cell sums require an explicit user-defined reduction (
 ## Exchange plan
 
 `NeighbourExchangePlan` (`mpi/exchange_plan.hpp`) records ghost and tag exchanges once per mesh.
-For each level and each neighbour with data to send or receive, an `Exchange` stores four ranges of `StorageRun` objects, and two more per periodic direction.
+For each level and each neighbour with data to send or receive, an `Exchange` stores four ranges of `StorageRun` objects, two more per periodic direction, and two more per axis for the B.C. ghosts of a domain that is not a box.
 A run is a half-open range of consecutive field-storage indices.
 
 | Range | Selected cells |
@@ -419,9 +450,15 @@ A run is a half-open range of consecutive field-storage indices.
 | `sent_out_of_domain_ghosts` | Neighbour out-of-domain ghosts computed locally (`out_of_domain_ghosts_sent_to`) |
 | `received_periodic_ghosts[d]` | Local periodic ghosts along `d` whose image, their translate by one period, is a cell of the neighbour's reference |
 | `sent_periodic_images[d]` | Local reference cells that are the image of a periodic ghost of the neighbour along `d` |
+| `received_directional_bc_ghosts[axis]` | Local out-of-domain ghosts that the B.C. of the faces of `axis` fills from a boundary cell of the neighbour, within the outer layer of another axis (`directional_bc_ghosts_received_from`) |
+| `sent_directional_bc_ghosts[axis]` | Neighbour out-of-domain ghosts that the B.C. of the faces of `axis` fills from a local boundary cell, within the outer layer of another axis (`directional_bc_ghosts_sent_to`) |
 
+The runs of the four first ranges follow each other in the order of the table, so that the cells received, with or without the out-of-domain ghosts, form one range, and so do the cells sent.
+The periodic ranges come next, direction by direction, then, on a domain that is not a box, the directional ranges, axis by axis, the received range before the sent one.
+The directional ranges are empty on a box, along an axis whose outer layers overlap no other, and in the axes a mesh does not have.
 Both ranks traverse equivalent set expressions, so sent cells are ordered exactly as the receiver expects.
 Ghost updates use `ExchangedCells::interface_and_out_of_domain_ghosts`; tag updates use `ExchangedCells::interface`.
+Before the fluxes of an axis on a domain that is not a box, `update_directional_bc_ghosts(field, axis)` exchanges `ExchangedCells::directional_bc_ghosts_<axis>` (`directional_bc_ghosts(axis)`), after `FVScheme::apply_directional_bc` has applied the B.C. of that axis again; it throws `std::invalid_argument` for an axis the field does not have.
 `update_ghost_periodic` and `update_tag_periodic` exchange the periodic ranges of one direction at a time with `detail::exchange_ranges_on_plan`, and exchange tags in both directions.
 `make_exchange_plan` omits pairs rejected by `exchanges_with` at a level.
 Because it reads only cells inside the halo, full and restricted neighbour copies produce the same plan.
@@ -444,9 +481,13 @@ The pair is near at levels 0 to 5, but their references share no other cells.
 ### Verification
 
 At the end of `finalize_mesh`, `record_exchange_plan` builds the plan from finalized neighbour copies.
-`detail::check_exchange_plan` then exchanges expected cell counts and compares every send with the matching receive for interfaces, out-of-domain ghosts, and the periodic images of each direction.
+`detail::check_exchange_plan` then exchanges expected cell counts and compares every send with the matching receive for interfaces, out-of-domain ghosts, the periodic images of each direction and the B.C. ghosts of each axis.
 On mismatch, the rank reports the two ranks, level, category, and expected counts, then calls `abort`.
 Under a restricted scope, the diagnostic also states that the margin does not cover the mesh.
+
+Equal counts do not mean equal cells: two different selections of out-of-domain ghosts of the same size would pass, and the values would then be written into the wrong ghosts.
+In debug builds, once the counts agree on every rank, `detail::check_exchange_plan_cells` sends the coordinates of the cells of the interface with the out-of-domain ghosts and of the B.C. ghosts of each axis through the plan itself, and each receiver compares them, one by one in the order of the message, with the cells it stores the values in.
+It costs a ghost update of $\mathrm{dim} + 1$ integers per cell; the MPI tests of the outer ghosts call it in every build.
 
 The plan is copied and swapped with the mesh and survives refreshes of identical neighbour geometry.
 It does not depend on entry tables: setting `SAMURAI_ENTRY_TABLES=0` leaves it unchanged.
@@ -511,7 +552,7 @@ Two qualifications remain:
 | `mpi/neighbourhood_scope.hpp` | Level-dependent exchange selection and clipping policy | `NeighbourhoodScope` |
 | `mpi/outer_ghost_owner.hpp` | Computing rank of out-of-domain ghosts, used by the exchange plan and by reference completion | `for_each_owned_outer_ghosts`, `outer_layers_given`, `OuterGhostsByDirection` |
 | `bc/outer_ghost_selection.hpp` | The ghosts outside the domain that each direction of the ghost update writes, shared by the write tables and by the computing rank (implementation details) | `detail::outer_layers_given_by_directions`, `detail::outer_layer_written_in_direction`, `detail::GatheredCellSets` |
-| `mpi/exchange_plan.hpp` | Ghost and tag plans, out-of-domain ghosts, and message execution | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::exchange_ranges_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
+| `mpi/exchange_plan.hpp` | Ghost and tag plans, out-of-domain ghosts, and message execution | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::exchange_ranges_on_plan`, `detail::exchange_field_values_on_plan`, `detail::pack_runs`, `detail::unpack_runs`, `detail::check_exchange_plan`, `detail::check_exchange_plan_cells`, `directional_bc_ghosts`, `directional_bc_ghosts_sent_to`, `directional_bc_ghosts_received_from`, `detail::plan_tag` |
 | `mpi/serialization_traits.hpp` | Plain-value serialization of cell containers | Serialization traits for `Interval`, `LevelCellArray`, and `CellArray` |
 | `mr/mesh.hpp` | Multiresolution ghost geometry | `MRMesh::update_sub_mesh_impl` |
 | `algorithm/update_ghost_mr.hpp` | Multiresolution ghost update | `update_ghost_mr`, `detail::update_ghost_mr_aggregated`, `detail::exchange_subdomains_merged` |
@@ -550,7 +591,7 @@ All ranks of an executable must therefore be built from compatible headers.
 | `tests/test_level_bounding_boxes.cpp` | Level boxes, `are_near`, and `clip`, with and without periodic images |
 | `tests/mpi/test_neighbourhood_exchanges.cpp` | Neighbour boxes; scope and margin; neighbourhood reuse; halos; restricted and full graduation; plan invariance and validation; ghost and tag exchanges for several value types with and without entry tables; load-balanced adaptation; full copies for strategies that require them; restricted scope and periodic plan ranges of periodic meshes |
 | `tests/mpi/test_ghost_update_parallel.cpp` | Ghost values in 2D and 3D for stencil radii 1 to 3, periodic and nonperiodic cases, and neighbourhoods crossing intermediate subdomains |
-| `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell; a ghost at the corner of a hole cut between two ranks has the same value on both |
+| `tests/mpi/test_outer_ghosts.cpp` | Out-of-domain ghosts exchanged across a slit or a diagonal gap of the domain contain no domain cell; the out-of-domain ghosts of a hole cut between ranks, of a face of a hole refined from level 3 to level 7 beyond the margin of another rank, and of a cubic hole scattered over the ranks are those of a sequential run, none left unfilled, and the ranks exchange the same cells; the directional B.C. ghosts of an axis the field does not have are refused |
 | `tests/mpi/test_initial_partition.cpp` | Initial partition of a box with fewer rows than ranks and of `DomainBuilder` domains with holes in 1D and 2D: every cell on one rank, at most one cell of difference between ranks |
 | `tests/mpi/test_flux_hole.cpp` | WENO5 fluxes around a hole against a run with every cell on rank 0, with the boundary cells of the hole on another rank than the cells that read their ghosts, and on a mesh built from a `DomainBuilder` with the partition of its constructor |
 | `tests/mpi/test_mr_outer_ghosts.cpp` | Adaptation details read no unfilled out-of-domain ghost from level `min_level() - 1` upward, also on meshes periodic in one direction, where a neighbour can be reached only through the wrap |
