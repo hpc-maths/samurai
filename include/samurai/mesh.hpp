@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <set>
@@ -637,9 +638,17 @@ namespace samurai
     {
 #ifdef SAMURAI_WITH_MPI
         ScopedTimer timer("record_exchange_plan");
-        const auto scope        = neighbourhood_scope();
-        m_exchange_plan         = make_exchange_plan(derived_cast(), scope);
-        const auto disagreement = detail::check_exchange_plan(m_exchange_plan, derived_cast(), scope);
+        const auto scope  = neighbourhood_scope();
+        m_exchange_plan   = make_exchange_plan(derived_cast(), scope);
+        auto disagreement = detail::check_exchange_plan(m_exchange_plan, derived_cast(), scope);
+#ifndef NDEBUG
+        // the same cells, not only as many (see detail::check_exchange_plan_cells), once every rank knows
+        // that the numbers agree: the messages of the check have the sizes of the plan
+        if (!mpi::all_reduce(mpi::communicator(), !disagreement.empty(), std::logical_or<>()))
+        {
+            disagreement = detail::check_exchange_plan_cells(derived_cast());
+        }
+#endif
         if (!disagreement.empty())
         {
             mpi::communicator world;

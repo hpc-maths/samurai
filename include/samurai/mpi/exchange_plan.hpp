@@ -886,6 +886,93 @@ namespace samurai
             }
             return {};
         }
+
+        /// Whether the ranks exchange the same cells, not only as many: each rank sends the coordinates
+        /// of the cells of every range of its plan as it would send their values, and each receiver
+        /// compares them, one by one in the order of the message, with the cells it stores the values
+        /// in. check_exchange_plan compares the numbers of cells only: two different sets of out-of-domain
+        /// ghosts of the same size pass it, and the values would then be written into the wrong ghosts.
+        /// Checks the interface with the out-of-domain ghosts and the B.C. ghosts of each axis, not the
+        /// periodic ranges, whose cells are translates of each other. Collective over the
+        /// neighbourhoods, and as costly as a ghost update of a field of dim + 1 integers per cell:
+        /// record_exchange_plan runs it in debug builds only. Returns the description of the first
+        /// disagreement, or an empty string.
+        template <class Mesh>
+        std::string check_exchange_plan_cells(const Mesh& mesh)
+        {
+            using mesh_id_t             = typename Mesh::mesh_id_t;
+            constexpr std::size_t dim   = Mesh::dim;
+            using coordinates_t         = std::array<long long, dim + 1>; // level, then the indices of the cell
+            const auto& plan            = mesh.exchange_plan();
+            const auto& reference       = mesh[mesh_id_t::reference];
+            const std::size_t n_storage = reference.nb_cells();
+
+            std::vector<coordinates_t> stored(n_storage);
+            for_each_cell(reference,
+                          [&](const auto& cell)
+                          {
+                              auto& c = stored[cell.index];
+                              c[0]    = static_cast<long long>(cell.level);
+                              for (std::size_t d = 0; d < dim; ++d)
+                              {
+                                  c[d + 1] = static_cast<long long>(cell.indices[d]);
+                              }
+                          });
+
+            std::ostringstream message;
+            const auto describe = [&](const coordinates_t& c)
+            {
+                std::ostringstream os;
+                os << "(level " << c[0];
+                for (std::size_t d = 0; d < dim; ++d)
+                {
+                    os << ", " << c[d + 1];
+                }
+                os << ")";
+                return os.str();
+            };
+
+            std::vector<ExchangedCells> categories{ExchangedCells::interface_and_out_of_domain_ghosts};
+            for (std::size_t axis = 0; axis < dim; ++axis)
+            {
+                categories.push_back(directional_bc_ghosts(axis));
+            }
+            PlanBuffers<coordinates_t> buffers;
+            for (const auto cells : categories)
+            {
+                for (std::size_t level = 0; level <= Mesh::ca_type::max_size; ++level)
+                {
+                    exchange_on_plan<coordinates_t>(
+                        plan,
+                        level,
+                        cells,
+                        PlanMessage::agreement,
+                        1,
+                        buffers,
+                        [&](std::span<const StorageRun> runs, coordinates_t* out)
+                        {
+                            return pack_runs(runs, stored.data(), 1, out);
+                        },
+                        [&](std::span<const StorageRun> runs, const coordinates_t* in)
+                        {
+                            for (const auto& run : runs)
+                            {
+                                for (std::size_t k = 0; k < run.len; ++k, ++in)
+                                {
+                                    const auto& mine = stored[run.at + k];
+                                    if (*in != mine && message.tellp() == 0)
+                                    {
+                                        message << "receives the cell " << describe(*in) << " where it expects " << describe(mine)
+                                                << ": the ranks do not exchange the same cells";
+                                    }
+                                }
+                            }
+                            return in;
+                        });
+                }
+            }
+            return message.str();
+        }
     }
 #else
     namespace detail
