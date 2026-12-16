@@ -360,7 +360,7 @@ namespace samurai
         bool restricts_exchanges() const;
         void finalize_mesh(const coords_t& origin_point, double scaling_factor);
 
-        void partition_mesh(std::size_t start_level, const Box<double, dim>& global_box);
+        void partition_mesh(std::size_t start_level);
         std::size_t max_nb_cells(std::size_t level) const;
 
 #ifdef SAMURAI_WITH_MPI
@@ -460,7 +460,7 @@ namespace samurai
         publish_domain(std::move(domain_cells), domain_ref.origin_point(), domain_ref.scaling_factor());
 
 #ifdef SAMURAI_WITH_MPI
-        partition_mesh(m_config.start_level(), b);
+        partition_mesh(m_config.start_level());
 #else
         this->m_cells[mesh_id_t::cells][m_config.start_level()] = domain_pyramid()[m_config.start_level()];
 #endif
@@ -499,7 +499,7 @@ namespace samurai
         publish_domain(std::move(domain_cells), domain_builder.origin_point(), m_config.scaling_factor());
 
 #ifdef SAMURAI_WITH_MPI
-        partition_mesh(m_config.start_level(), Box<double, dim>{});
+        partition_mesh(m_config.start_level());
 #else
         m_cells[mesh_id_t::cells][m_config.start_level()] = domain_pyramid()[m_config.start_level()];
 #endif
@@ -2147,7 +2147,7 @@ namespace samurai
 #endif
 
     template <class D, class Config>
-    void Mesh_base<D, Config>::partition_mesh([[maybe_unused]] std::size_t start_level, [[maybe_unused]] const Box<double, dim>& global_box)
+    void Mesh_base<D, Config>::partition_mesh([[maybe_unused]] std::size_t start_level)
     {
 #ifdef SAMURAI_WITH_MPI
         mpi::communicator world;
