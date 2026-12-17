@@ -5,8 +5,10 @@
 
 #ifdef SAMURAI_WITH_MPI
 
+#include <atomic>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -90,9 +92,11 @@ namespace samurai::detail
     /// - Lifetime: a context must be built after MPI_Init and destroyed before MPI_Finalize, because
     ///   its buffers are released by MPI_Free_mem (see world_neighbour_exchange_context()). A broken
     ///   context may be destroyed at any time: MPI may still use its buffers and requests, so they are
-    ///   handed over to a process-lifetime storage and never released.
+    ///   handed over to a process-lifetime storage and never released. That hand-over allocates
+    ///   nothing (its storage is allocated with the context) and takes no lock.
     /// - Threads: one exchange at a time per context, from one thread. An exchange started while
-    ///   another one runs on the same context, from a callback for instance, is refused.
+    ///   another one runs on the same context, from a callback for instance, is refused. Distinct
+    ///   contexts may be destroyed concurrently.
     /// - Errors: communication starts with the first send of an exchange. Any exception thrown before
     ///   it, MPI errors included (from the packed archive given to write, for instance), leaves the
     ///   context usable. Any MPI error or other exception thrown after it leaves the messages and
@@ -105,6 +109,7 @@ namespace samurai::detail
 
         explicit NeighbourExchangeContext(const boost::mpi::communicator& comm)
             : m_comm(comm)
+            , m_abandoned(std::make_unique<AbandonedWorkspace>())
         {
             int* tag_ub = nullptr;
             int found   = 0;
@@ -113,13 +118,17 @@ namespace samurai::detail
         }
 
         // A broken context hands its communicator, buffers and requests over to the process-lifetime
-        // storage, since MPI may still use them.
+        // storage, since MPI may still use them. Swapping the vectors and the buffer keeps their
+        // storage in place, where MPI may still read or write, and neither allocates nor throws.
         ~NeighbourExchangeContext()
         {
             if (m_state == State::broken)
             {
-                abandoned_workspaces().push_back(
-                    AbandonedWorkspace{std::move(m_comm), std::move(m_outgoing), std::move(m_incoming), std::move(m_requests)});
+                m_abandoned->comm = m_comm;
+                m_abandoned->outgoing.swap(m_outgoing);
+                m_abandoned->incoming.swap(m_incoming);
+                m_abandoned->requests.swap(m_requests);
+                abandon(m_abandoned.release());
             }
         }
 
@@ -133,25 +142,33 @@ namespace samurai::detail
 
       private:
 
-        // What a broken context leaves behind. Moving the vectors and the buffer keeps their storage
-        // in place, where MPI may still read or write.
+        // What a broken context leaves behind: a link of the process-lifetime storage.
         struct AbandonedWorkspace
         {
             boost::mpi::communicator comm;
             std::vector<packed_buffer> outgoing;
             packed_buffer incoming;
             std::vector<MPI_Request> requests;
+            AbandonedWorkspace* next = nullptr;
         };
 
-        // Never destroyed, so that its content is never released, not even after MPI_Finalize.
-        static std::vector<AbandonedWorkspace>& abandoned_workspaces()
+        static_assert(noexcept(std::declval<packed_buffer&>().swap(std::declval<packed_buffer&>())));
+        static_assert(noexcept(std::declval<std::vector<packed_buffer>&>().swap(std::declval<std::vector<packed_buffer>&>())));
+
+        // Links `workspace` to the process-lifetime storage, a list that is never released, not even
+        // after MPI_Finalize. Lock-free, so that distinct contexts may be destroyed concurrently.
+        static void abandon(AbandonedWorkspace* workspace) noexcept
         {
-            static auto& workspaces = *new std::vector<AbandonedWorkspace>();
-            return workspaces;
+            static std::atomic<AbandonedWorkspace*> abandoned{nullptr};
+            workspace->next = abandoned.load(std::memory_order_relaxed);
+            while (!abandoned.compare_exchange_weak(workspace->next, workspace, std::memory_order_release, std::memory_order_relaxed))
+            {
+            }
         }
 
         // idle -> exchanging (an exchange has started, no message is in flight)
-        //      -> communicating (from the first send until every message is sent and received)
+        //      -> communicating (from the first successful send until every message is sent and
+        //         received)
         //      -> exchanging -> idle. An exchange that ends while communicating, or an MPI error,
         //      leaves the context broken.
         enum class State
@@ -267,6 +284,7 @@ namespace samurai::detail
         std::vector<std::size_t> m_participants;
         std::vector<MPI_Request> m_requests;
         std::vector<MPI_Status> m_statuses;
+        std::unique_ptr<AbandonedWorkspace> m_abandoned; // where the workspace goes if the context is broken
         State m_state = State::idle;
     };
 
@@ -309,7 +327,6 @@ namespace samurai::detail
         m_requests.reserve(m_participants.size());
         m_statuses.resize(m_participants.size());
 
-        m_state = State::communicating;
         for (const std::size_t k : m_participants)
         {
             const int rank             = neighbour_rank(neighbours[k]);
@@ -317,6 +334,7 @@ namespace samurai::detail
             m_requests.push_back(MPI_REQUEST_NULL);
             check(MPI_Isend(bytes.data(), static_cast<int>(bytes.size()), MPI_PACKED, rank, tag.for_receiver(rank), comm, &m_requests.back()),
                   "MPI_Isend");
+            m_state = State::communicating; // from the first message in flight
         }
 
         std::exception_ptr read_error;
