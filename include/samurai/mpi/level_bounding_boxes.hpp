@@ -39,26 +39,55 @@ namespace samurai
     /// The boxes of a subdomain, indexed by level.
     using LevelBoundingBoxes = std::vector<LevelBoundingBox>;
 
-    /// The box of each level of a pyramid of cell arrays (the pyramid of a subdomain).
+    /// The smallest box that holds the cells of a level cell array: empty when it has no cells.
+    template <class LevelCellArray>
+    LevelBoundingBox bounding_box(const LevelCellArray& lca)
+    {
+        LevelBoundingBox box;
+        if (lca.empty())
+        {
+            return box;
+        }
+        const auto lo = lca.min_indices();
+        const auto hi = lca.max_indices();
+        for (std::size_t d = 0; d < LevelCellArray::dim; ++d)
+        {
+            box.lo[d] = lo[d];
+            box.hi[d] = hi[d];
+        }
+        return box;
+    }
+
+    /// The box of each level of a cell array: the pyramid of a subdomain, or the cells of a mesh.
     template <class CellArray>
-    LevelBoundingBoxes level_bounding_boxes(const CellArray& pyramid)
+    LevelBoundingBoxes level_bounding_boxes(const CellArray& cells)
     {
         LevelBoundingBoxes boxes(CellArray::max_size + 1);
         for (std::size_t level = 0; level < boxes.size(); ++level)
         {
-            if (pyramid[level].empty())
-            {
-                continue;
-            }
-            const auto lo = pyramid[level].min_indices();
-            const auto hi = pyramid[level].max_indices();
-            for (std::size_t d = 0; d < CellArray::dim; ++d)
-            {
-                boxes[level].lo[d] = lo[d];
-                boxes[level].hi[d] = hi[d];
-            }
+            boxes[level] = bounding_box(cells[level]);
         }
         return boxes;
+    }
+
+    /// Whether the box a, translated by `shift` cells, is less than `margin` cells apart from the box
+    /// b, in each direction. False when either is empty.
+    template <std::size_t dim, class Shift>
+    bool is_near(const LevelBoundingBox& a, const Shift& shift, const LevelBoundingBox& b, long long margin)
+    {
+        if (a.empty() || b.empty())
+        {
+            return false;
+        }
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            const auto moved = static_cast<long long>(shift[d]);
+            if (a.lo[d] + moved >= b.hi[d] + margin || b.lo[d] - margin >= a.hi[d] + moved)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// The period of the domain at each level, in cells of the level, in each direction: 0 in a
