@@ -46,6 +46,7 @@ Décrivez le maillage avec {cpp:class}`samurai::mesh_config`, puis passez cette 
 Cet exemple crée un maillage multirésolution 2D sur la boîte allant de $(0.0, 0.0)$ à $(1.0, 1.0)$, avec un niveau minimal de 2 et un niveau maximal de 5.
 Toutes les cellules sont d'abord au niveau maximal, car la multirésolution a besoin de la solution au niveau le plus fin avant de pouvoir déraffiner le maillage.
 Le {doc}`guide pratique sur l'adaptation <adapt>` montre comment l'adapter ensuite à votre solution.
+Pour partir d'un niveau plus grossier, définissez `start_level` dans la configuration et adaptez le maillage avec `adapt_to_initial_condition`, comme l'explique le {doc}`guide pratique sur l'adaptation <adapt>`.
 
 ## Créer un maillage AMR
 
@@ -92,7 +93,7 @@ Lorsque votre programme appelle `samurai::initialize(argc, argv)` avant de crée
 | --- | --- |
 | `--min-level` | `min_level` |
 | `--max-level` | `max_level` |
-| `--start-level` | `start_level` (maillage AMR) |
+| `--start-level` | `start_level` |
 | `--max-stencil-radius` | `max_stencil_radius` |
 | `--graduation-width` | `graduation_width` |
 
