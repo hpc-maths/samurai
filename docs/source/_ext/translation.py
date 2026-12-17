@@ -14,14 +14,17 @@ the same order (docs/tools/sync_translations.py checks it), so ``slug`` maps a
 translated title to the English title of the same heading in the same page and
 slugifies that one. ``anchor_sections`` then gives each section the ids of its
 English section: the id docutils makes from the English title, which the HTML
-and the tables of contents use, and the MyST anchor. Switching language keeps
-the reader at the same section.
+and the tables of contents use, and the MyST anchor. Those come from a parse of
+the English headings by the Markdown parser of the build, so they are the ids
+of the rendered English titles. Switching language keeps the reader at the
+same section.
 
 Docutils cannot make an id from a title that an earlier section of the page
 already used: it numbers the section instead (``id1``), with a counter that
 other elements of the page share. Such an id cannot be known from the English
 headings, and it moves when the page changes, so ``stable_section_ids`` gives
-these sections their MyST anchor (``title-1``) instead, in every language.
+these sections a unique MyST slug of their title (``title-1``) instead, at
+every heading level and in every language.
 
 Configuration: docs/source/conf.py loads the extension, for the stable ids;
 docs/fr/conf.py also sets::
@@ -38,10 +41,11 @@ from pathlib import Path
 from docutils import nodes
 from markdown_it.tree import SyntaxTreeNode
 from myst_parser.mdit_to_docutils.base import compute_unique_slug, default_slugify
+from sphinx.util.docutils import new_document
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-from doc_i18n.markdown import _parser, heading_texts, heading_titles  # noqa: E402
+from doc_i18n.markdown import _parser, heading_titles  # noqa: E402
 
 # The folders of the English pages and of their translations, kept at
 # config-inited for ``slug``, which MyST calls alone.
@@ -104,33 +108,18 @@ def slug(title):
     return default_slugify(next(iter(sources)))
 
 
-def english_headings(text, substitutions, anchor_depth):
-    """Return the MyST anchor and the HTML id of each English heading of a page.
+def heading_slugs(text):
+    """Return a unique MyST slug for every heading of a page, at every level.
 
-    The anchors are those of MyST: ``compute_unique_slug`` on the headings down
-    to ``myst_heading_anchors``, None below. The id is the one docutils makes
-    from the displayed title; when an earlier heading took it, it is the MyST
-    anchor, as ``stable_section_ids`` makes it.
+    MyST's ``compute_unique_slug`` on all the headings: unlike the public
+    anchors, which stop at ``myst_heading_anchors``, every section gets one.
     """
     tokens = _parser().parse(text)
-    shown = iter(shown for _, shown in heading_texts(text, substitutions))
-    anchors: list[str] = []
-    ids: set[str] = set()
-    headings = []
+    slugs: list[str] = []
     for k, token in enumerate(tokens):
-        if token.type != "heading_open":
-            continue
-        anchor = None
-        if int(token.tag[1:]) <= anchor_depth:
-            anchor = compute_unique_slug(SyntaxTreeNode(tokens[k : k + 3]), anchors)
-            anchors.append(anchor)
-        id_ = nodes.make_id(next(shown))
-        if not id_ or id_ in ids:
-            id_ = anchor
-        if id_:
-            ids.add(id_)
-        headings.append((anchor, id_))
-    return headings
+        if token.type == "heading_open":
+            slugs.append(compute_unique_slug(SyntaxTreeNode(tokens[k : k + 3]), slugs))
+    return slugs
 
 
 def _move_first(doctree, section, new):
@@ -143,16 +132,6 @@ def _move_first(doctree, section, new):
     doctree.ids[new] = section
 
 
-def stable_section_ids(doctree):
-    """Give the sections that docutils numbered (``id1``) their MyST anchor first.
-
-    The numbered id stays as well: MyST resolves the links to the section to it.
-    """
-    for section in doctree.findall(nodes.section):
-        if section.get("slug") and _numbered(section):
-            _move_first(doctree, section, section["slug"])
-
-
 def _numbered(section) -> bool:
     """Tell whether docutils numbered a section, its name being taken."""
     if not section["ids"] or not NUMBERED.fullmatch(section["ids"][0]):
@@ -161,32 +140,76 @@ def _numbered(section) -> bool:
     return section["ids"][0] not in {nodes.make_id(name) for name in names}
 
 
-def anchor_sections(app, doctree):
-    """Give each section of a translated page the ids of its English section.
+def stable_section_ids(doctree, text):
+    """Give the sections that docutils numbered (``id1``) a stable first id.
 
-    Docutils builds the id of a section from its (translated) title. The id of
-    the English section becomes the first id, the one the HTML writer puts on
-    the section and the tables of contents link to, followed by the MyST anchor
-    of the English title; the translated id stays as well. The sections and the
-    English headings are paired in order: the two versions of a page have the
-    same headings (docs/tools/sync_translations.py checks it). Should their
-    numbers differ, the sections are paired by their MyST anchor instead. A
-    page without translation gets the ids of ``stable_section_ids``.
+    That id is the slug of ``heading_slugs``, the sections and the headings of
+    ``text`` being paired in order. The numbered id stays as well: MyST
+    resolves the links to the section to it.
+    """
+    sections = list(doctree.findall(nodes.section))
+    slugs = heading_slugs(text)
+    if len(slugs) != len(sections):
+        slugs = [section.get("slug") for section in sections]
+    for section, slug in zip(sections, slugs):
+        if slug and _numbered(section):
+            _move_first(doctree, section, slug)
+
+
+def english_sections(app, docname, settings, text):
+    """Return the MyST anchor and the first id of each section of an English page.
+
+    The English headings are parsed alone, by the Markdown parser of the build,
+    so their ids are those docutils makes from the rendered titles, then
+    stabilised like the English build does. MyST records the anchors of the page
+    it parses in the metadata of the current page, the French one: they are put
+    back afterwards.
+    """
+    tokens = _parser().parse(text)
+    lines = text.splitlines()
+    headings = [
+        "\n".join(lines[t.map[0] : t.map[1]]) for t in tokens if t.type == "heading_open" and t.map
+    ]
+    parser = app.registry.create_source_parser(app, "markdown")
+    document = new_document(str(Path(app.srcdir) / f"{docname}.md"), settings)
+    metadata = app.env.metadata[docname]
+    saved = {key: metadata[key] for key in ("myst_slugs",) if key in metadata}
+    try:
+        parser.parse("\n\n".join(headings), document)
+    finally:
+        metadata.pop("myst_slugs", None)
+        metadata.update(saved)
+    stable_section_ids(document, text)
+    return [
+        (section.get("slug"), section["ids"][0] if section["ids"] else None)
+        for section in document.findall(nodes.section)
+    ]
+
+
+def anchor_sections(app, doctree):
+    """Give each section of a page the ids of its English section.
+
+    A page without translation gets the stable ids of ``stable_section_ids``.
+    On a translated page, docutils builds the id of a section from its
+    (translated) title. The id of the English section becomes the first id, the
+    one the HTML writer puts on the section and the tables of contents link to,
+    followed by the MyST anchor of the English title; the translated id stays as
+    well. The sections and the English headings are paired in order: the two
+    versions of a page have the same headings (docs/tools/sync_translations.py
+    checks it). Should their numbers differ, the sections are paired by their
+    MyST anchor instead.
     """
     docname = app.env.docname
+    english_text = (Path(app.srcdir) / f"{docname}.md").read_text(encoding="utf-8")
     if _translation(app, docname) is None:
-        stable_section_ids(doctree)
+        stable_section_ids(doctree, english_text)
         return
-    headings = english_headings(
-        (Path(app.srcdir) / f"{docname}.md").read_text(encoding="utf-8"),
-        dict(app.config.myst_substitutions),
-        app.config.myst_heading_anchors,
-    )
+    english = english_sections(app, docname, doctree.settings, english_text)
     sections = list(doctree.findall(nodes.section))
-    if len(sections) == len(headings):
-        pairs = zip(sections, headings)
+    if len(sections) == len(english):
+        pairs = zip(sections, english)
     else:
-        by_anchor = {anchor: (anchor, id_) for anchor, id_ in headings if anchor}
+        by_anchor = {anchor: (anchor, id_) for anchor, id_ in english if anchor}
         pairs = ((s, by_anchor.get(s.get("slug"), (None, None))) for s in sections)
     for section, (anchor, english_id) in pairs:
         # Inserted in reverse order: the English id ends up first.

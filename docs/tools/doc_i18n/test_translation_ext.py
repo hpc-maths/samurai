@@ -51,6 +51,12 @@ See [the second one](#same-1), [the code](#samuraithing) and [2D](#2d-example).
 ## 1D example
 
 ## 2D example
+
+## The $x$ coordinate
+
+### Repeated
+
+#### Repeated
 """
 
 FRENCH = """\
@@ -73,6 +79,12 @@ Voir [le second](#same-1), [le code](#samuraithing) et [2D](#2d-example).
 ## Exemple 1D
 
 ## Exemple 2D
+
+## La coordonnée $x$
+
+### Répété
+
+#### Différent
 """
 
 UNTRANSLATED = """\
@@ -139,7 +151,17 @@ class TranslationExtensionTest(unittest.TestCase):
     def test_ids_of_repeated_titles_are_their_anchors(self):
         english = SECTION.findall(self.page("en", "index.html"))
         self.assertEqual(
-            english[-5:], ["same", "same-1", "samurai-thing", "d-example", "2d-example"]
+            english[-8:],
+            [
+                "same",
+                "same-1",
+                "samurai-thing",
+                "d-example",
+                "2d-example",
+                "the-x-coordinate",
+                "repeated",
+                "repeated-1",
+            ],
         )
 
     def test_links_land_on_a_section(self):
