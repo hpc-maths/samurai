@@ -180,6 +180,25 @@ namespace samurai
         EXPECT_EQ(remaining, 0u) << "the fine level must be pulled into the domain corner (corner coupling)";
     }
 
+    template <std::size_t dim>
+    static size_t count_intervals(size_t l, const LevelCellArray<dim>& a)
+    {
+        size_t n = 0;
+        self(a).on(l)(
+            [&](const auto&, const auto&)
+            {
+                ++n;
+            });
+        return n;
+    }
+
+    template <std::size_t dim>
+    static bool same_lca(size_t l, const LevelCellArray<dim>& a, const LevelCellArray<dim>& b)
+    {
+        return count_intervals(l, LevelCellArray<dim>(difference(a, b).on(l))) == 0
+            && count_intervals(l, LevelCellArray<dim>(difference(b, a).on(l))) == 0;
+    }
+
     // With every direction periodic, the domain has no face: a stencil of radius 2 asks for no
     // boundary contiguity, and the graduation is the one of radius 1, which wraps the grading
     // of a fine corner around to the three other corners.
@@ -225,8 +244,7 @@ namespace samurai
 
         for (std::size_t level = 0; level < CellArray<dim>::max_size; ++level)
         {
-            EXPECT_TRUE(difference(radius1[level], radius2[level]).empty() && difference(radius2[level], radius1[level]).empty())
-                << "level " << level;
+            EXPECT_TRUE(same_lca(level, radius1[level], radius2[level])) << "level " << level;
         }
         const auto holds = [&](std::size_t level, int i, int j)
         {
@@ -244,23 +262,6 @@ namespace samurai
             EXPECT_FALSE(holds(3, i, j)) << "level-3 cell (" << i << ", " << j << ")";
             EXPECT_TRUE(holds(4, 2 * i, 2 * j)) << "level-4 cell (" << 2 * i << ", " << 2 * j << ")";
         }
-    }
-
-    static size_t count_intervals(size_t l, const LevelCellArray<1>& a)
-    {
-        size_t n = 0;
-        self(a).on(l)(
-            [&](const auto&, const auto&)
-            {
-                ++n;
-            });
-        return n;
-    }
-
-    static bool same_lca(size_t l, const LevelCellArray<1>& a, const LevelCellArray<1>& b)
-    {
-        return count_intervals(l, LevelCellArray<1>(difference(a, b).on(l))) == 0
-            && count_intervals(l, LevelCellArray<1>(difference(b, a).on(l))) == 0;
     }
 
     // The fused single-pass boundary helpers (boundary_case1_cells / boundary_case2_cells)

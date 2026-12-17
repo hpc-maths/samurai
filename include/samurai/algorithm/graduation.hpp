@@ -565,15 +565,10 @@ namespace samurai
         {
             // Built from the coarsest level up: what the coarser levels cover is brought one level
             // up at a time, so that a level costs its own rows rather than those of the finest one.
-            bool first = true;
-            for (size_t l = ca.min_level(); l <= ca.max_level(); ++l)
+            const size_t first_level = ca.min_level();
+            for (size_t l = first_level; l <= ca.max_level(); ++l)
             {
-                if (first && ca[l].empty())
-                {
-                    continue;
-                }
-                coverage = first ? ca[l] : lca_t(union_(ca[l], self(coverage).on(l)));
-                first    = false;
+                coverage = l == first_level ? ca[l] : lca_t(union_(ca[l], self(coverage).on(l)));
             }
         }
         const auto clip_to_coverage = [&](lca_t&& x, size_t l) -> lca_t

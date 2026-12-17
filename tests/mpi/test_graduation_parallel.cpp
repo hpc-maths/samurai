@@ -81,27 +81,13 @@ namespace samurai
             return static_cast<double>(h >> 11) / static_cast<double>(1ULL << 53);
         }
 
-        void add_cells(cl_t& cl, const ca_t& ca)
-        {
-            for_each_interval(ca,
-                              [&](std::size_t level, const auto& interval, const auto& index)
-                              {
-                                  cl[level][{index[0]}].add_interval(interval);
-                              });
-        }
-
-        // The cells of all the processes
+        // The cells of all the processes, on every process
         ca_t gather(const ca_t& local)
         {
+            auto global = samurai_test::gather_global_cells(local);
             mpi::communicator world;
-            std::vector<ca_t> everyone;
-            mpi::all_gather(world, local, everyone);
-            cl_t cl;
-            for (const auto& ca : everyone)
-            {
-                add_cells(cl, ca);
-            }
-            return {cl, false};
+            mpi::broadcast(world, global, 0);
+            return global;
         }
 
         // The cells of each process refined or coarsened at random: a group of four siblings held by the
@@ -280,18 +266,6 @@ namespace samurai
             return {cl, false};
         }
 
-        bool same_cells(const ca_t& a, const ca_t& b)
-        {
-            for (std::size_t level = 0; level < ca_t::max_size; ++level)
-            {
-                if (!(difference(a[level], b[level]).empty() && difference(b[level], a[level]).empty()))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
         template <int radius>
         void expect_the_graduation_of_the_whole_mesh(Decomposition decomposition, std::array<bool, dim> is_periodic, std::size_t width)
         {
@@ -367,10 +341,10 @@ namespace samurai
                 make_graduation(expected, mesh.domain_pyramid(), no_neighbours, mesh.periodicity(), width, radius);
 
                 SCOPED_TRACE("iteration " + std::to_string(it));
-                EXPECT_TRUE(same_cells(whole, expected)) << "the subdomains do not give the graduation of the whole mesh";
+                EXPECT_TRUE(samurai_test::same_cell_set(whole, expected)) << "the subdomains do not give the graduation of the whole mesh";
                 if (!contiguity)
                 {
-                    EXPECT_TRUE(same_cells(whole, reference_graduation(whole_cells, width, is_periodic)))
+                    EXPECT_TRUE(samurai_test::same_cell_set(whole, reference_graduation(whole_cells, width, is_periodic)))
                         << "the graduation is not the reference one";
                 }
                 added += static_cast<long long>(whole.nb_cells()) - static_cast<long long>(whole_cells.nb_cells());
