@@ -50,8 +50,11 @@ jobs:
                   cache-environment: true
                   cache-environment-key: docs-${{ runner.os }}-${{ hashFiles('docs/environment.yml') }}
 
+            # Locked with hashes, wheels only: see tools/requirements-translation.in.
             - name: Translation client
-              run: python -m pip install -r tools/requirements-translation.txt
+              run: |
+                  python -m pip install --require-hashes --only-binary :all: \
+                      -r tools/requirements-translation.txt
 
             - name: Translate the changes
               env:

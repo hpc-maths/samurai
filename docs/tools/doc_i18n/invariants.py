@@ -17,23 +17,90 @@ from .markdown import VERBATIM_DIRECTIVES, fence_directive
 TRANSLATED_OPTIONS = {"alt", "caption"}
 
 FENCE = re.compile(r"^(?P<indent>\s*)(?P<mark>`{3,}|~{3,}|:{3,})(?P<info>.*)$")
-OPTION = re.compile(r"^\s*:(?P<key>[\w-]+):(?P<value>.*)$")
-ROLE = re.compile(r"\{(?P<name>[^}\s]+)\}(?P<ticks>`+)(?P<content>.+?)(?P=ticks)")
-CODE = re.compile(r"(?P<ticks>`+)(?P<content>.+?)(?P=ticks)")
-DISPLAY_MATH = re.compile(r"\$\$(?P<content>.+?)\$\$", re.S)
+OPTION_KEY = re.compile(r"[\w-]+")
+ROLE_NAME = re.compile(r"\{(?P<name>[^{}\s]+)\}$")
 INLINE_MATH = re.compile(r"(?<![\\$])\$(?=\S)(?P<content>[^$\n]+?)(?<=\S)\$(?!\$)")
 LINK_TARGET = re.compile(r"\]\((?P<target>[^)\s]*)(?:\s+\"[^\"]*\")?\)")
 AUTOLINK = re.compile(r"<(?P<target>https?://[^>\s]+)>")
 ATTRIBUTES = re.compile(r"\]\{(?P<attrs>[^}]*)\}")
-SUBSTITUTION = re.compile(r"\{\{\s*(?P<name>[^}]+?)\s*\}\}")
+SUBSTITUTION = re.compile(r"\{\{(?P<name>[^}]*)\}\}")
 HEADING = re.compile(r"^(?P<marks>#{1,6})\s")
-EXPLICIT_TARGET = re.compile(r"^(?P<text>.*?)\s*<(?P<target>[^<>]+)>$", re.S)
 
 
 def _role_target(content: str) -> str:
-    """The target of ``{doc}`text <target>```, or the whole content without text."""
-    match = EXPLICIT_TARGET.match(content.strip())
-    return match.group("target") if match else content.strip()
+    """Return the target of ``{doc}`text <target>```, or the whole content without text."""
+    content = content.strip()
+    start = content.rfind("<")
+    if content.endswith(">") and start >= 0 and ">" not in content[start + 1 : -1]:
+        return content[start + 1 : -1]
+    return content
+
+
+def _option(line: str) -> tuple[str, str] | None:
+    """Return the key and the value of a directive option line ``:key: value``."""
+    stripped = line.lstrip()
+    if not stripped.startswith(":"):
+        return None
+    key, colon, value = stripped[1:].partition(":")
+    if not colon or not OPTION_KEY.fullmatch(key):
+        return None
+    return key, value
+
+
+def _take_code(prose: str, found: Counter) -> str:
+    """Record the inline code and the roles of some prose, and return it without them.
+
+    A code span opens with a run of backticks and closes at the next run of the
+    same length (CommonMark); ``{name}`` right before it makes it a role.
+    """
+    out: list[str] = []
+    i, n = 0, len(prose)
+    while i < n:
+        if prose[i] != "`":
+            out.append(prose[i])
+            i += 1
+            continue
+        j = i
+        while j < n and prose[j] == "`":
+            j += 1
+        k = j
+        close = -1
+        while k < n:
+            if prose[k] != "`":
+                k += 1
+                continue
+            m = k
+            while m < n and prose[m] == "`":
+                m += 1
+            if m - k == j - i:
+                close = k
+                break
+            k = m
+        if close < 0:
+            out.extend(prose[i:j])
+            i = j
+            continue
+        content = prose[j:close]
+        role = ROLE_NAME.search(prose, max(0, i - 64), i)
+        if role:
+            del out[len(out) - len(role.group(0)) :]
+            found[("role", f"{{{role.group('name')}}}{_role_target(content)}")] += 1
+        else:
+            found[("code", content.strip())] += 1
+        out.append(" ")
+        i = close + j - i
+    return "".join(out)
+
+
+def _take_display_math(prose: str, found: Counter) -> str:
+    """Record the ``$$ ... $$`` math of some prose, and return it without them."""
+    out = []
+    while (start := prose.find("$$")) >= 0 and (end := prose.find("$$", start + 2)) >= 0:
+        found[("math", prose[start + 2 : end].strip())] += 1
+        out.append(prose[:start] + " ")
+        prose = prose[end + 2 :]
+    out.append(prose)
+    return "".join(out)
 
 
 def _split_fences(text: str, found: Counter) -> str:
@@ -80,12 +147,12 @@ def _split_fences(text: str, found: Counter) -> str:
         stack.append((mark[0], mark))
         k += 1
         # The options right after the opening line.
-        while k < len(lines) and (option := OPTION.match(lines[k])):
-            key = option.group("key")
+        while k < len(lines) and (option := _option(lines[k])):
+            key, value = option
             if key in TRANSLATED_OPTIONS:
-                prose.append(option.group("value"))
+                prose.append(value)
             else:
-                found[("option", f"{key}: {option.group('value').strip()}")] += 1
+                found[("option", f"{key}: {value.strip()}")] += 1
             k += 1
         if name == "toctree":
             # Each entry links to a page: the title may change, the page may not.
@@ -111,14 +178,13 @@ def invariants(text: str) -> Counter:
 
         prose = pattern.sub(record, prose)
 
-    take(ROLE, "role", lambda m: f"{{{m.group('name')}}}{_role_target(m.group('content'))}")
-    take(CODE, "code", lambda m: m.group("content").strip())
-    take(DISPLAY_MATH, "math", lambda m: m.group("content").strip())
+    prose = _take_code(prose, found)
+    prose = _take_display_math(prose, found)
     take(INLINE_MATH, "math", lambda m: m.group("content").strip())
     take(LINK_TARGET, "link", lambda m: m.group("target"))
     take(AUTOLINK, "link", lambda m: m.group("target"))
     take(ATTRIBUTES, "attributes", lambda m: m.group("attrs").strip())
-    take(SUBSTITUTION, "substitution", lambda m: m.group("name"))
+    take(SUBSTITUTION, "substitution", lambda m: m.group("name").strip())
     for line in prose.split("\n"):
         if heading := HEADING.match(line):
             found[("heading", len(heading.group("marks")))] += 1

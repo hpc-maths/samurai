@@ -457,7 +457,7 @@ python docs/tools/sync_translations.py sync --backend claude-cli  # translate it
 ```
 
 `--backend claude-cli` uses the `claude` command, signed in to Claude Code.
-Without it, the sync calls the Claude API: install `docs/tools/requirements-translation.txt` and set `ANTHROPIC_API_KEY`.
+Without it, the sync calls the Claude API: install its client with `pip install --require-hashes -r docs/tools/requirements-translation.txt` and set `ANTHROPIC_API_KEY`.
 
 ### How the sync works
 
