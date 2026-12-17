@@ -495,6 +495,7 @@ python docs/tools/sync_translations.py add howto/mesh.md
 ```
 
 A page written in French first goes to `docs/fr/`, then `add howto/new_page.md --from fr` writes its English version in `docs/source/`.
+`add --all --jobs 6` translates every page that has no translation yet, six at a time.
 
 ## Check your changes with pre-commit
 

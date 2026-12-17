@@ -6,8 +6,9 @@ Commands:
     check               offline: report what a sync would do, conflicts and broken
                         translations; fails if anything is left
     sync                translate what changed on either side since the last sync
-    add PAGE...         translate an English page that has no translation yet;
-                        with --from fr, translate a new French page into English
+    add PAGE...         translate an English page that has no translation yet
+                        (--all: every such page); with --from fr, translate a
+                        new French page into English
     record PAGE...      accept both versions of a page as they are, after a person
                         edited both sides or fixed a translation by hand
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -106,13 +108,36 @@ def cmd_sync(tree: Tree, args) -> int:
     return status
 
 
+def _translate_page(translator: Translator, source: Page, origin: str, other: str) -> Page:
+    """Return the translation of a whole page; its verbatim blocks are copied."""
+    prose = [b for b in source.blocks if not b.verbatim]
+    (texts,) = translator.translate(
+        render(source), [Job([b.text for b in prose], [])], origin, other
+    )
+    it = iter(texts)
+    return Page(
+        source.prefix,
+        [b if b.verbatim else type(b)(next(it), b.sep, False) for b in source.blocks],
+    )
+
+
 def cmd_add(tree: Tree, args) -> int:
-    """Translate whole pages that have no counterpart yet."""
+    """Translate whole pages that have no counterpart yet, several at a time."""
     lock = read_lock(tree)
     translator = Translator(args.backend, tree.glossary, args.model)
     origin = args.origin
     other = tree.target if origin == tree.source_lang else tree.source_lang
-    for page in args.pages:
+    pages = list(args.pages)
+    if args.all:
+        root = tree.path(origin, "")
+        pages += [
+            p.relative_to(root).as_posix()
+            for p in sorted(root.rglob("*.md"))
+            if "_ext" not in p.relative_to(root).parts
+            and not tree.path(other, p.relative_to(root).as_posix()).exists()
+        ]
+    sources = {}
+    for page in pages:
         if page in lock:
             print(f"{page}: already translated")
             return 1
@@ -120,30 +145,35 @@ def cmd_add(tree: Tree, args) -> int:
         if not source_path.is_file():
             print(f"{page}: {source_path} is not a page")
             return 1
-        source = parse(source_path.read_text(encoding="utf-8"))
-        prose = [b for b in source.blocks if not b.verbatim]
-        try:
-            (texts,) = translator.translate(
-                render(source), [Job([b.text for b in prose], [])], origin, other
-            )
-        except TranslationError as error:
-            print(f"{page}: not written, {error}")
-            return 1
-        it = iter(texts)
-        translation = Page(
-            source.prefix,
-            [b if b.verbatim else type(b)(next(it), b.sep, False) for b in source.blocks],
-        )
-        target_path = tree.path(other, page)
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(render(translation), encoding="utf-8")
-        pages = {origin: source, other: translation}
-        lock[page] = pairs_of(pages[tree.source_lang], pages[tree.target])
-        write_lock(tree, lock)
-        for problem in check_pair(tree, page):
-            print(problem)
-        print(f"{page}: translated from {origin} into {other}")
-    return 0
+        sources[page] = parse(source_path.read_text(encoding="utf-8"))
+
+    status = 0
+    # The requests run in parallel; the pages and the lock are written here, one
+    # page at a time, as each translation arrives.
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = {
+            pool.submit(_translate_page, translator, source, origin, other): page
+            for page, source in sources.items()
+        }
+        for future in as_completed(futures):
+            page = futures[future]
+            try:
+                translation = future.result()
+            except TranslationError as error:
+                print(f"{page}: not written, {error}")
+                status = 1
+                continue
+            target_path = tree.path(other, page)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_text(render(translation), encoding="utf-8")
+            both = {origin: sources[page], other: translation}
+            lock[page] = pairs_of(both[tree.source_lang], both[tree.target])
+            write_lock(tree, lock)
+            for problem in check_pair(tree, page):
+                print(problem)
+                status = 1
+            print(f"{page}: translated from {origin} into {other}", flush=True)
+    return status
 
 
 def cmd_record(tree: Tree, args) -> int:
@@ -193,7 +223,9 @@ def main(argv=None) -> int:
     sync.set_defaults(run=cmd_sync)
     add = commands.add_parser("add")
     translating(add)
-    add.add_argument("pages", nargs="+")
+    add.add_argument("pages", nargs="*")
+    add.add_argument("--all", action="store_true", help="every page without a translation")
+    add.add_argument("--jobs", type=int, default=1, help="pages translated at the same time")
     add.add_argument("--from", dest="origin", choices=["en", "fr"], default="en")
     add.set_defaults(run=cmd_add)
     record = commands.add_parser("record")

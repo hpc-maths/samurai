@@ -9,7 +9,15 @@ from pathlib import Path
 
 from doc_i18n.invariants import compare
 from doc_i18n.markdown import parse, render
-from doc_i18n.sync import Tree, apply_plan, check_pair, pairs_of, plan_page, translated_pages
+from doc_i18n.sync import (
+    Tree,
+    apply_plan,
+    check_pair,
+    pairs_of,
+    plan_page,
+    translated_pages,
+    write_lock,
+)
 
 
 class FakeTranslator:
@@ -52,7 +60,9 @@ Troisième paragraphe.
 """
 
 
-class SyncTest(unittest.TestCase):
+class PageCase(unittest.TestCase):
+    """One English page, its French translation and their lock, in a temporary tree."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         docs = Path(self.tmp.name)
@@ -74,6 +84,8 @@ class SyncTest(unittest.TestCase):
         self.lock = apply_plan(self.tree, plan, translator, prefer)
         return translator
 
+
+class SyncTest(PageCase):
     def test_round_trip(self):
         self.assertEqual(render(parse(EN)), EN)
         self.assertEqual(len(parse(EN).blocks), 5)
@@ -142,6 +154,46 @@ class SyncTest(unittest.TestCase):
     def test_translated_pages(self):
         (self.tree.source / "other.md").write_text("# Other\n")
         self.assertEqual(translated_pages(self.tree), ["page.md"])
+
+
+class CheckCommandTest(PageCase):
+    """The command the CI runs: it fails while one language is behind the other."""
+
+    def check(self):
+        import contextlib
+        import io
+
+        from sync_translations import cmd_check
+
+        write_lock(self.tree, {"page.md": self.lock})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = cmd_check(self.tree, None)
+        return status, output.getvalue()
+
+    def test_passes_in_step(self):
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+
+    def test_fails_on_an_english_edit_alone(self):
+        self.en.write_text(EN.replace("Third paragraph.", "Third paragraph, changed."))
+        status, output = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("page.md", output)
+        self.assertIn("out of step", output)
+
+    def test_fails_on_a_french_edit_alone(self):
+        self.fr.write_text(FR.replace("Premier paragraphe", "Tout premier paragraphe"))
+        status, output = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("page.md", output)
+        self.assertIn("out of step", output)
+
+    def test_passes_after_the_sync(self):
+        self.fr.write_text(FR.replace("Premier paragraphe", "Tout premier paragraphe"))
+        self.sync()
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
 
 
 class InvariantTest(unittest.TestCase):
