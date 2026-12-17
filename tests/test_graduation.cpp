@@ -242,7 +242,7 @@ namespace samurai
         make_graduation(radius1, domain, no_neighbours, is_periodic, size_t{1}, 1);
         make_graduation(radius2, domain, no_neighbours, is_periodic, size_t{1}, 2);
 
-        for (std::size_t level = 0; level < CellArray<dim>::max_size; ++level)
+        for (std::size_t level = 0; level <= CellArray<dim>::max_size; ++level)
         {
             EXPECT_TRUE(same_lca(level, radius1[level], radius2[level])) << "level " << level;
         }

@@ -109,17 +109,17 @@ namespace samurai
             cl_t cl;
             for (const auto& [level, i, j] : held)
             {
-                const int pi = i >> 1;
-                const int pj = j >> 1;
-                bool group   = level > min_level;
-                for (int di = 0; di < 2 && group; ++di)
+                const int pi     = i >> 1;
+                const int pj     = j >> 1;
+                bool can_coarsen = level > min_level;
+                for (int di = 0; di < 2 && can_coarsen; ++di)
                 {
-                    for (int dj = 0; dj < 2 && group; ++dj)
+                    for (int dj = 0; dj < 2 && can_coarsen; ++dj)
                     {
-                        group = held.contains({level, 2 * pi + di, 2 * pj + dj});
+                        can_coarsen = held.contains({level, 2 * pi + di, 2 * pj + dj});
                     }
                 }
-                if (group && draw(seed + 1, level - 1, pi, pj) < p_coarsen)
+                if (can_coarsen && draw(seed + 1, level - 1, pi, pj) < p_coarsen)
                 {
                     cl[level - 1][{pj}].add_interval({pi, pi + 1});
                 }
@@ -303,7 +303,7 @@ namespace samurai
                 const double y          = decomposition == Decomposition::columns ? world.rank() : 0.;
                 const Box<double, dim> box({x, y}, {x + 1., y + 1.});
                 ca_t cells;
-                for (std::size_t level = 0; level < ca_t::max_size; ++level)
+                for (std::size_t level = 0; level <= ca_t::max_size; ++level)
                 {
                     cells[level].set_origin_point({0., 0.});
                     cells[level].set_scaling_factor(1.);
