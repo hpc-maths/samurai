@@ -9,6 +9,7 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <boost/mpi/communicator.hpp>
@@ -87,14 +88,17 @@ namespace samurai::detail
     /// - Memory: the buffers only grow. A context keeps, until it is destroyed, the largest message it
     ///   has sent to each neighbour slot and the largest one it has received.
     /// - Lifetime: a context must be built after MPI_Init and destroyed before MPI_Finalize, because
-    ///   its buffers are released by MPI_Free_mem (see world_neighbour_exchange_context()).
+    ///   its buffers are released by MPI_Free_mem (see world_neighbour_exchange_context()). A broken
+    ///   context may be destroyed at any time: MPI may still use its buffers and requests, so they are
+    ///   handed over to a process-lifetime storage and never released.
     /// - Threads: one exchange at a time per context, from one thread. An exchange started while
     ///   another one runs on the same context, from a callback for instance, is refused.
-    /// - Errors: an exception thrown by a callback leaves the context usable (see
-    ///   exchange_with_neighbours). An MPI error, including one raised by a packed archive in read, or
-    ///   any other exception thrown once the messages are in flight (a failed allocation, for
-    ///   instance), leaves its messages and requests in an unknown state: the context then refuses
-    ///   any further exchange.
+    /// - Errors: communication starts with the first send of an exchange. Any exception thrown before
+    ///   it, MPI errors included (from the packed archive given to write, for instance), leaves the
+    ///   context usable. Any MPI error or other exception thrown after it leaves the messages and
+    ///   requests in an unknown state, so the context is broken: it refuses any further exchange,
+    ///   with an empty neighbourhood too. The one exception is an exception from read that is not an
+    ///   MPI error: the exchange completes before throwing it, and the context stays usable.
     class NeighbourExchangeContext
     {
       public:
@@ -108,6 +112,17 @@ namespace samurai::detail
             m_tag_upper_bound = found != 0 ? *tag_ub : 32767; // the least value the standard allows
         }
 
+        // A broken context hands its communicator, buffers and requests over to the process-lifetime
+        // storage, since MPI may still use them.
+        ~NeighbourExchangeContext()
+        {
+            if (m_state == State::broken)
+            {
+                abandoned_workspaces().push_back(
+                    AbandonedWorkspace{std::move(m_comm), std::move(m_outgoing), std::move(m_incoming), std::move(m_requests)});
+            }
+        }
+
         NeighbourExchangeContext(const NeighbourExchangeContext&)            = delete;
         NeighbourExchangeContext& operator=(const NeighbourExchangeContext&) = delete;
 
@@ -117,6 +132,23 @@ namespace samurai::detail
         }
 
       private:
+
+        // What a broken context leaves behind. Moving the vectors and the buffer keeps their storage
+        // in place, where MPI may still read or write.
+        struct AbandonedWorkspace
+        {
+            boost::mpi::communicator comm;
+            std::vector<packed_buffer> outgoing;
+            packed_buffer incoming;
+            std::vector<MPI_Request> requests;
+        };
+
+        // Never destroyed, so that its content is never released, not even after MPI_Finalize.
+        static std::vector<AbandonedWorkspace>& abandoned_workspaces()
+        {
+            static auto& workspaces = *new std::vector<AbandonedWorkspace>();
+            return workspaces;
+        }
 
         // idle -> exchanging (an exchange has started, no message is in flight)
         //      -> communicating (from the first send until every message is sent and received)
@@ -352,13 +384,13 @@ namespace samurai::detail
     /// Several payloads for one neighbour go into one message by writing them one after the other in
     /// write, and reading them back in the same order in read.
     ///
-    /// Exceptions: an exception from takes_part or write is thrown before any message is sent; it
-    /// leaves the context usable, but the neighbours wait for messages that will not come, so it must
-    /// be thrown alike on every rank of the neighbourhood. An exception from read is thrown once every
-    /// other message is received and every send completed, and leaves the context usable. An MPI error
-    /// is thrown as boost::mpi::exception and leaves the context broken, also when it comes from the
-    /// packed archive given to read; so does any other exception thrown while messages are in flight,
-    /// such as a failed allocation of the incoming buffer.
+    /// Exceptions (see NeighbourExchangeContext): an exception thrown before the first send, from
+    /// takes_part or write for instance, MPI errors included, leaves the context usable, but the
+    /// neighbours wait for messages that will not come, so it must be thrown alike on every rank of
+    /// the neighbourhood. An exception from read that is not an MPI error is thrown once every other
+    /// message is received and every send completed, and leaves the context usable. Any other
+    /// exception thrown after the first send, MPI errors (boost::mpi::exception) included, also those
+    /// from the packed archive given to read, leaves the context broken.
     template <class Neighbourhood, class TakesPart, class Write, class Read>
     void exchange_with_neighbours(NeighbourExchangeContext& context,
                                   const Neighbourhood& neighbours,
@@ -367,11 +399,11 @@ namespace samurai::detail
                                   Write&& write,
                                   Read&& read)
     {
+        const NeighbourExchangeContext::Exchanging exchanging(context);
         if (neighbours.size() == 0)
         {
             return;
         }
-        const NeighbourExchangeContext::Exchanging exchanging(context);
         context.m_participants.clear();
         for (std::size_t k = 0; k < neighbours.size(); ++k)
         {
@@ -431,11 +463,11 @@ namespace samurai::detail
                                        Write&& write,
                                        Read&& read)
     {
+        const NeighbourExchangeContext::Exchanging exchanging(context);
         if (neighbours.size() == 0)
         {
             return;
         }
-        const NeighbourExchangeContext::Exchanging exchanging(context);
         context.m_participants.resize(neighbours.size());
         for (std::size_t k = 0; k < neighbours.size(); ++k)
         {

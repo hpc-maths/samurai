@@ -60,11 +60,32 @@ namespace samurai
             return comm;
         }
 
-        // A context left broken may still hold requests and buffers in use by MPI: it is never
-        // destroyed.
-        detail::NeighbourExchangeContext& context_never_destroyed(const boost::mpi::communicator& comm)
+        // Expects `context` to be broken: it refuses any exchange, with an empty neighbourhood too.
+        void expect_broken(detail::NeighbourExchangeContext& context)
         {
-            return *new detail::NeighbourExchangeContext(comm);
+            auto write = [](auto& oa, std::size_t)
+            {
+                oa << 1;
+            };
+            auto read = [](auto& ia, std::size_t)
+            {
+                int value = 0;
+                ia >> value;
+            };
+            const std::vector<int> self{context.communicator().rank()};
+            EXPECT_THROW(detail::exchange_with_neighbours(context, self, NeighbourMessageTag::fixed(1), write, read), std::logic_error);
+            EXPECT_THROW(detail::exchange_with_neighbours(context, std::vector<int>{}, NeighbourMessageTag::fixed(1), write, read),
+                         std::logic_error);
+            EXPECT_THROW(detail::exchange_same_with_neighbours(
+                             context,
+                             std::vector<int>{},
+                             NeighbourMessageTag::fixed(1),
+                             [](auto& oa)
+                             {
+                                 oa << 1;
+                             },
+                             read),
+                         std::logic_error);
         }
 
         // A neighbourhood whose element access throws once it has been accessed `limit` times, to
@@ -226,11 +247,13 @@ namespace samurai
         }
     }
 
-    // An exchange started from inside another one would overwrite the buffers in use: it is refused.
+    // An exchange started from inside another one would overwrite the buffers in use: it is refused,
+    // with an empty neighbourhood too.
     TEST_F(neighbour_exchange, nested_exchange_is_refused)
     {
         const std::vector<int> self{boost::mpi::communicator{}.rank()};
-        bool refused = false;
+        bool refused       = false;
+        bool refused_empty = false;
         detail::exchange_with_neighbours(
             detail::world_neighbour_exchange_context(),
             self,
@@ -250,6 +273,19 @@ namespace samurai
                 {
                     refused = true;
                 }
+                try
+                {
+                    detail::exchange_with_neighbours(
+                        detail::world_neighbour_exchange_context(),
+                        std::vector<int>{},
+                        NeighbourMessageTag::fixed(12),
+                        [](auto&, std::size_t) {},
+                        [](auto&, std::size_t) {});
+                }
+                catch (const std::logic_error&)
+                {
+                    refused_empty = true;
+                }
                 oa << 1;
             },
             [](auto& ia, std::size_t)
@@ -258,6 +294,7 @@ namespace samurai
                 ia >> value;
             });
         EXPECT_TRUE(refused);
+        EXPECT_TRUE(refused_empty);
     }
 
     // takes_part is asked once per neighbour, whatever it answers: the messages written, sent and
@@ -355,7 +392,7 @@ namespace samurai
     TEST_F(neighbour_exchange, mpi_error_is_thrown_and_breaks_the_context)
     {
         const auto comm = returning_errors();
-        auto& context   = context_never_destroyed(comm);
+        detail::NeighbourExchangeContext context(comm); // destroyed broken, at the end of the test
         const std::vector<int> outside{comm.size()};
         auto write = [](auto& oa, std::size_t)
         {
@@ -367,8 +404,7 @@ namespace samurai
             ia >> value;
         };
         EXPECT_THROW(detail::exchange_with_neighbours(context, outside, NeighbourMessageTag::fixed(1), write, read), boost::mpi::exception);
-        const std::vector<int> self{comm.rank()};
-        EXPECT_THROW(detail::exchange_with_neighbours(context, self, NeighbourMessageTag::fixed(1), write, read), std::logic_error);
+        expect_broken(context);
     }
 
     // A fixed tag is non-negative and at most MPI_TAG_UB: anything else is refused before any message
@@ -409,7 +445,7 @@ namespace samurai
     TEST_F(neighbour_exchange, failure_while_messages_are_in_flight_breaks_the_context)
     {
         const auto comm = returning_errors();
-        auto& context   = context_never_destroyed(comm);
+        detail::NeighbourExchangeContext context(comm); // destroyed broken, at the end of the test
         const auto ring = ring_neighbours(comm);
         if (ring.empty())
         {
@@ -428,7 +464,41 @@ namespace samurai
         };
         EXPECT_THROW(detail::exchange_with_neighbours(context, neighbours, NeighbourMessageTag::fixed(2), write, read), std::runtime_error);
         EXPECT_GT(neighbours.accesses, neighbours.limit); // the failure was injected, after the sends
-        EXPECT_THROW(detail::exchange_with_neighbours(context, ring, NeighbourMessageTag::fixed(2), write, read), std::logic_error);
+        expect_broken(context);
+    }
+
+    // Communication starts with the first send: an MPI error thrown before it, here by write as the
+    // packed archive would throw it on every rank, leaves the context usable.
+    TEST_F(neighbour_exchange, mpi_error_before_the_first_send_leaves_the_context_usable)
+    {
+        const auto comm = returning_errors();
+        detail::NeighbourExchangeContext context(comm);
+        const std::vector<int> self{comm.rank()};
+        int value = -1;
+        auto read = [&](auto& ia, std::size_t)
+        {
+            ia >> value;
+        };
+        EXPECT_THROW(detail::exchange_with_neighbours(
+                         context,
+                         self,
+                         NeighbourMessageTag::fixed(3),
+                         [](auto&, std::size_t)
+                         {
+                             throw boost::mpi::exception("MPI_Pack", MPI_ERR_OTHER);
+                         },
+                         read),
+                     boost::mpi::exception);
+        detail::exchange_with_neighbours(
+            context,
+            self,
+            NeighbourMessageTag::fixed(3),
+            [&](auto& oa, std::size_t)
+            {
+                oa << comm.rank();
+            },
+            read);
+        EXPECT_EQ(value, comm.rank());
     }
 
     // An MPI error raised by the packed archive inside read, as BOOST_MPI_CHECK_RESULT throws it
@@ -438,7 +508,7 @@ namespace samurai
     TEST_F(neighbour_exchange, mpi_error_in_read_breaks_the_context)
     {
         const auto comm = returning_errors();
-        auto& context   = context_never_destroyed(comm);
+        detail::NeighbourExchangeContext context(comm); // destroyed broken, at the end of the test
         const std::vector<int> self{comm.rank()};
         auto write = [](auto& oa, std::size_t)
         {
@@ -453,16 +523,7 @@ namespace samurai
                                                           throw boost::mpi::exception("MPI_Unpack", MPI_ERR_TRUNCATE);
                                                       }),
                      boost::mpi::exception);
-        EXPECT_THROW(detail::exchange_with_neighbours(context,
-                                                      self,
-                                                      NeighbourMessageTag::fixed(4),
-                                                      write,
-                                                      [](auto& ia, std::size_t)
-                                                      {
-                                                          int value = 0;
-                                                          ia >> value;
-                                                      }),
-                     std::logic_error);
+        expect_broken(context);
     }
 
     // Exchanges on the halves of MPI_COMM_WORLD, each with its own context and rings numbered in the
