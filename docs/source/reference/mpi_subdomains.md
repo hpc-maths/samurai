@@ -105,8 +105,14 @@ With `--load-balancing-at N`, `make_MRAdapt` rebalances every `N` adaptation cal
 ### Subdomain and level boxes
 
 The **subdomain** is the region covered by the cells owned by a rank.
-`construct_subdomain` projects all owned cells onto the maximum level, then builds a level pyramid by outward set projection (`.on(level)`).
+`construct_subdomain()` projects all owned cells onto the maximum level, then builds a level pyramid by outward set projection (`.on(level)`).
 The result is available through `Mesh_base::subdomain(level)` for every level from 0 to `max_level()`.
+
+`construct_subdomain(ref_mesh)`, used when `Mesh_base(ca, ref_mesh)` constructs an adapted or load-balanced mesh, first checks whether the new cells cover the same region as those of `ref_mesh`.
+The cells of a mesh do not overlap, so the two cell sets cover the same region exactly when the cells held only by the new mesh and those held only by `ref_mesh` have the same footprint on the maximum level.
+Only these two differences are projected onto the maximum level; after an adaptation they hold just the refined and coarsened cells.
+When the footprints are equal, the subdomain pyramid and its level boxes are copied from `ref_mesh`. This is the usual case, since adaptation moves no cell between ranks.
+Otherwise, for example after load balancing has migrated cells, the subdomain is built again from all owned cells as above.
 
 At the maximum level, subdomains are disjoint.
 At coarser levels, outward projection can make them overlap.
@@ -316,7 +322,7 @@ All ranks must invoke them in the same order.
 Constructors, cell-changing adaptation iterations, and load balancing create meshes.
 `Mesh_base` performs the following sequence:
 
-1. `construct_subdomain` builds the local subdomain pyramid and boxes without communication.
+1. `construct_subdomain` builds the local subdomain pyramid and boxes without communication. For a mesh adapted from a reference mesh, it copies them from the reference when the owned cells cover the same region, and builds them again otherwise ({ref}`partition and subdomain <reference-mpi-partition>`).
 2. `exchange_neighbour_meshes` either reuses a reference neighbourhood after one `all_reduce`, or runs `find_neighbourhood` and `update_neighbour_subdomain`.
 3. `finalize_mesh` invalidates obsolete entry tables and exchange plans, then exchanges:
    1. `cells`, before ghost construction;
@@ -477,6 +483,8 @@ Two qualifications remain:
 - **Restricted scope reduces mesh-exchange time.** For eight ranks, [#841](https://github.com/hpc-maths/samurai/pull/841) reports 15.5 s instead of 30.0 s for the samurai-euler double Mach reflection at levels 3 to 8, and 0.94 s instead of 1.94 s for `finite-volume-advection-2d` at maximum level 10.
   These are specific measurements, not general performance bounds.
 - **Plan construction has a fixed per-mesh cost.** `record_exchange_plan` traverses interfaces with each active neighbour at every level and exchanges verification counts, even if no ghost update follows.
+- **A migration pays the subdomain check before rebuilding.** `construct_subdomain(ref_mesh)` projects the migrated cells onto the maximum level before finding that the region changed and projecting all owned cells.
+  When `finite-volume-burgers-os-2d-mpi` on eight ranks at maximum level 12 rebalanced from stripes to a Hilbert curve, the check took at most 2 ms of the 661 ms mesh rebuild.
 - **Load balancing is not neighbourhood-local.** Migration counts use `all_to_all`, and strategies can assign cells to any rank.
 - **Full neighbour copies consume memory.** Strategies such as `Metis`, `Scotch`, and `Diffusion` request complete neighbour meshes.
   The load balancer releases them back to halos when no cell moves.

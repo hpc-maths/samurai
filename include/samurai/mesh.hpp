@@ -326,6 +326,7 @@ namespace samurai
 
         void construct_subdomain();
         void construct_subdomain(const self_type& ref_mesh);
+        void build_subdomain();
         template <class Index>
         void add_on_max_level(lcl_type& lcl, std::size_t level, const interval_t& i, const Index& index) const;
         bool covers_same_region(const self_type& ref_mesh) const;
@@ -1808,6 +1809,33 @@ namespace samurai
     SAMURAI_INLINE void Mesh_base<D, Config>::construct_subdomain()
     {
         ScopedTimer timer("construct_subdomain");
+        build_subdomain();
+    }
+
+    // The subdomain of the cells adapted from ref_mesh: that of ref_mesh when the cells cover the same
+    // region, as they do after an adaptation that moves no cell from a rank to another, and built
+    // again from the cells otherwise.
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::construct_subdomain([[maybe_unused]] const self_type& ref_mesh)
+    {
+        ScopedTimer timer("construct_subdomain");
+#ifdef SAMURAI_WITH_MPI
+        mpi::communicator world;
+        if (world.size() > 1 && covers_same_region(ref_mesh))
+        {
+            m_subdomain       = ref_mesh.m_subdomain;
+            m_subdomain_boxes = ref_mesh.m_subdomain_boxes;
+            return;
+        }
+#endif
+        build_subdomain();
+    }
+
+    // Builds the subdomain from the cells. Not timed: the construct_subdomain overloads time it, and
+    // nested timers of the same name would count it twice.
+    template <class D, class Config>
+    SAMURAI_INLINE void Mesh_base<D, Config>::build_subdomain()
+    {
 #ifdef SAMURAI_WITH_MPI
         mpi::communicator world;
         if (world.size() > 1 || domain_pyramid().empty())
@@ -1836,30 +1864,6 @@ namespace samurai
 #endif
     }
 
-    // The subdomain of the cells adapted from ref_mesh: that of ref_mesh when the cells cover the same
-    // region, as they do after an adaptation that moves no cell from a rank to another, and built
-    // again from the cells otherwise. Building it projects every cell on the max level, while the
-    // check only projects the cells that changed.
-    template <class D, class Config>
-    SAMURAI_INLINE void Mesh_base<D, Config>::construct_subdomain([[maybe_unused]] const self_type& ref_mesh)
-    {
-#ifdef SAMURAI_WITH_MPI
-        mpi::communicator world;
-        if (world.size() > 1)
-        {
-            ScopedTimer timer("construct_subdomain");
-            if (covers_same_region(ref_mesh))
-            {
-                m_subdomain       = ref_mesh.m_subdomain;
-                m_subdomain_boxes = ref_mesh.m_subdomain_boxes;
-                return;
-            }
-        }
-#endif
-        construct_subdomain();
-    }
-
-    // Adds the cells of the interval i at (level, index) to lcl, which is on the max level.
     template <class D, class Config>
     template <class Index>
     SAMURAI_INLINE void Mesh_base<D, Config>::add_on_max_level(lcl_type& lcl, std::size_t level, const interval_t& i, const Index& index) const
@@ -1877,10 +1881,8 @@ namespace samurai
                                     });
     }
 
-    // Whether the cells of this mesh cover the region the subdomain of ref_mesh was built from, its
-    // cells. The cells of a mesh do not overlap, so the two meshes cover the same region when the
-    // cells only one of them holds do, and these are few after an adaptation: only they are
-    // projected on the max level.
+    // For non-overlapping cell sets, A and B cover the same region iff the max-level footprints of
+    // A \ B and B \ A are equal. After an adaptation, these differences hold only the changed cells.
     template <class D, class Config>
     bool Mesh_base<D, Config>::covers_same_region(const self_type& ref_mesh) const
     {
