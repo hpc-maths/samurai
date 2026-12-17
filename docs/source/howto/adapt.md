@@ -48,7 +48,8 @@ Near a non-periodic boundary, the adaptation reads the ghosts outside the domain
 ## Adapt to the initial condition from a coarse mesh
 
 The mesh uniform at the maximum level is the largest mesh of the simulation: with a high maximum level, it may not fit in memory.
-To skip it, build the mesh at a coarse level and give the adaptation the initial condition as a function of a point:
+On a domain periodic in every direction and without hole, the adaptation can skip it: build the mesh at a coarse level and give it the initial condition as a function of a point.
+On any other domain, the same call gives the same result but builds the uniform mesh, with its memory.
 
 ```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
   :language: c++
@@ -69,8 +70,8 @@ The result is the one of the uniform mesh at the maximum level, cells and values
 
 The criterion only reads values that depend on the initial condition and on the cell, so the result depends neither on the start level nor on the order of the computation.
 The current mesh only gives the domain.
-On a domain without boundary, periodic in every direction and without hole, the call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
-On a domain with a boundary, it builds the uniform mesh at the maximum level: near a boundary, the adaptation reads ghosts that the boundary conditions fill from the coarser levels, which depend on cells far from any block.
+On a domain periodic in every direction and without hole, the call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
+On a domain with a boundary or a hole, it builds the uniform mesh at the maximum level: near a boundary, the adaptation reads ghosts that the boundary conditions fill from the coarser levels down to the min level, which depend on cells far from any block.
 
 Run the example, which builds a periodic mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
 

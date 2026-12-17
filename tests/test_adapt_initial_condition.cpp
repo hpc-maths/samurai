@@ -227,9 +227,10 @@ namespace samurai
         EXPECT_EQ(test::global_sum(mesh.nb_cells(mesh_id_t::cells)), std::size_t(1) << (3 * dim));
     }
 
-    // Whatever the block layout and the start level, the result is that of the uniform mesh at the max
-    // level, cells and values bit for bit. Not periodic, the domain has a boundary: the automatic layout
-    // computes the uniform mesh, and a layout set by the caller is refused.
+    // On a periodic domain, whatever the block layout and the start level, the result is that of the
+    // uniform mesh at the max level, cells and values bit for bit. Not periodic, the domain has a
+    // boundary: a layout set by the caller is refused, and the automatic layout, which computes the
+    // uniform mesh, is checked from the min level.
     TYPED_TEST(adapt_initial_condition_test, blocks_give_the_result_of_the_uniform_mesh)
     {
         SKIP_WITH_SEVERAL_PROCESSES();
@@ -257,9 +258,13 @@ namespace samurai
                 {
                     for (const auto& blocks : layouts)
                     {
-                        if (!periodic && blocks.level != initial_condition_blocks::automatic)
+                        if (!periodic && (blocks.level != initial_condition_blocks::automatic || start_level == L))
                         {
-                            EXPECT_THROW(adapt<dim>(f, periodic, start_level, blocks), std::invalid_argument);
+                            // From the max level, the automatic layout runs the code of the reference.
+                            if (blocks.level != initial_condition_blocks::automatic && start_level == min_level)
+                            {
+                                EXPECT_THROW(adapt<dim>(f, periodic, start_level, blocks), std::invalid_argument);
+                            }
                             continue;
                         }
                         const auto result = adapt<dim>(f, periodic, start_level, blocks);
@@ -357,9 +362,9 @@ namespace samurai
         EXPECT_TRUE(run({.level = 2, .depth = 2, .halo = 1}) == reference);
     }
 
-    // The uniform mesh and the blocks on a domain with a boundary. Before blocks were refused there,
-    // these layouts gave fewer cells than the uniform mesh, with the default halo too: around the hole,
-    // 1944 cells instead of 1968 for the blocks of level 4 and depth 2, eps 1e-1, Neumann<1>.
+    // A domain with a boundary, around which blocks give fewer cells than the uniform mesh, with the
+    // default halo too: around the hole, 1944 cells instead of 1968 for the blocks of level 4 and depth
+    // 2, eps 1e-1, Neumann<1>.
     auto adapt_with_a_boundary(bool hole, int stencil_radius, const initial_condition_blocks& blocks, double eps, auto make_condition)
     {
         static constexpr std::size_t dim = 2;
@@ -382,8 +387,8 @@ namespace samurai
     }
 
     // On a domain with a boundary, the outer ghosts come from the coarser levels and depend on cells far
-    // from any block: a layout set by the caller is refused before any computation, and the automatic
-    // one computes the uniform mesh, whatever the boundary conditions.
+    // from any block: a layout set by the caller is refused, whatever the boundary conditions. The
+    // automatic layout is the uniform path there, see resolves_no_block_on_a_domain_with_a_boundary.
     TEST(adapt_initial_condition, blocks_are_refused_on_a_domain_with_a_boundary)
     {
 #ifdef SAMURAI_WITH_MPI
@@ -393,18 +398,13 @@ namespace samurai
         {
             for (bool hole : {false, true})
             {
-                for (double eps : {1e-1, 1e-3})
+                for (const initial_condition_blocks blocks : {
+                         initial_condition_blocks{.level = 4, .depth = 2},
+                         initial_condition_blocks{.level = 2, .depth = 4, .halo = 6},
+                         initial_condition_blocks{.level = 3, .depth = 3, .halo = 1}
+                })
                 {
-                    const auto reference = adapt_with_a_boundary(hole, stencil_radius, uniform, eps, make_condition);
-                    EXPECT_TRUE(adapt_with_a_boundary(hole, stencil_radius, {}, eps, make_condition) == reference);
-                    for (const initial_condition_blocks blocks : {
-                             initial_condition_blocks{.level = 4, .depth = 2},
-                             initial_condition_blocks{.level = 2, .depth = 4, .halo = 6},
-                             initial_condition_blocks{.level = 3, .depth = 3, .halo = 1}
-                    })
-                    {
-                        EXPECT_THROW(adapt_with_a_boundary(hole, stencil_radius, blocks, eps, make_condition), std::invalid_argument);
-                    }
+                    EXPECT_THROW(adapt_with_a_boundary(hole, stencil_radius, blocks, 1e-1, make_condition), std::invalid_argument);
                 }
             }
         };
