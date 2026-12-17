@@ -18,7 +18,7 @@ unless all of its translations passed their checks.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -217,6 +217,29 @@ def plan_page(tree: Tree, page: str, lock_pairs: list[list[str]]) -> Plan:
     return Plan(page, langs, pages, len(lock_pairs), merge(hunks))
 
 
+@dataclass
+class Replacement:
+    """A change of a page: its blocks in the language it was made in, and what
+    replaces the matching blocks of the other language."""
+
+    origin: str
+    other: str
+    source: list[Block]
+    prose: list[int]  # the indices in ``source`` of the blocks to translate
+    job: Job
+    result: list[Block] = field(default_factory=list)
+
+    def __post_init__(self):
+        # Until translated, the other language gets a copy: right for the
+        # verbatim blocks, and the whole result of a change without prose.
+        self.result = [Block(b.text, b.sep, b.verbatim) for b in self.source]
+
+    def translate(self, texts: list[str]) -> None:
+        """Put the translations of the prose blocks in the result."""
+        for i, text in zip(self.prose, texts, strict=True):
+            self.result[i] = Block(text, self.source[i].sep, False)
+
+
 def apply_plan(
     tree: Tree, plan: Plan, translator: Translator, prefer: str | None = None
 ) -> list[list[str]]:
@@ -228,33 +251,28 @@ def apply_plan(
     if plan.conflicts() and prefer is None:
         raise ValueError(f"{plan.page} has conflicts")
     segments = list(plan.segments())
-    work = []  # (segment index, origin, other, new blocks, prose indices, job)
+    replacements: dict[int, Replacement] = {}
     for n, (change, ranges) in enumerate(segments):
         if change is None:
             continue
         origin = prefer if len(change.langs) == 2 else next(iter(change.langs))
         other = plan.langs[1] if origin == plan.langs[0] else plan.langs[0]
-        new = plan.pages[origin].blocks[slice(*ranges[origin])]
+        source = plan.pages[origin].blocks[slice(*ranges[origin])]
         previous = plan.pages[other].blocks[slice(*ranges[other])]
-        prose = [i for i, b in enumerate(new) if not b.verbatim]
-        job = Job([new[i].text for i in prose], [b.text for b in previous if not b.verbatim])
-        work.append((n, origin, other, new, prose, job))
+        prose = [i for i, b in enumerate(source) if not b.verbatim]
+        job = Job([source[i].text for i in prose], [b.text for b in previous if not b.verbatim])
+        replacements[n] = Replacement(origin, other, source, prose, job)
 
     # A change without prose (code, deletions) is copied without a request.
-    replaced: dict[int, list[Block]] = {w[0]: list(w[3]) for w in work if not w[5].sources}
     for origin in plan.langs:
-        items = [w for w in work if w[1] == origin and w[5].sources]
-        if not items:
+        todo = [r for r in replacements.values() if r.origin == origin and r.job.sources]
+        if not todo:
             continue
-        other = items[0][2]
         results = translator.translate(
-            render(plan.pages[origin]), [w[5] for w in items], origin, other
+            render(plan.pages[origin]), [r.job for r in todo], origin, todo[0].other
         )
-        for (n, _, _, new, prose, _), texts in zip(items, results):
-            out = [Block(b.text, b.sep, b.verbatim) for b in new]
-            for i, text in zip(prose, texts):
-                out[i] = Block(text, new[i].sep, False)
-            replaced[n] = out
+        for replacement, texts in zip(todo, results):
+            replacement.translate(texts)
 
     blocks: dict[str, list[Block]] = {lang: [] for lang in plan.langs}
     for n, (change, ranges) in enumerate(segments):
@@ -262,9 +280,9 @@ def apply_plan(
             for lang in plan.langs:
                 blocks[lang] += plan.pages[lang].blocks[slice(*ranges[lang])]
             continue
-        _, origin, other, new, _, _ = next(w for w in work if w[0] == n)
-        blocks[origin] += new
-        blocks[other] += replaced[n]
+        replacement = replacements[n]
+        blocks[replacement.origin] += replacement.source
+        blocks[replacement.other] += replacement.result
 
     _align_separators(blocks[plan.langs[0]], blocks[plan.langs[1]], plan)
     result = {lang: Page(plan.pages[lang].prefix, blocks[lang]) for lang in plan.langs}
