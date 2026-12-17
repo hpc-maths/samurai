@@ -426,6 +426,77 @@ Format the code you write with black at a line length of 100, and give every pub
 Follow the PEP 257 layout already used in the repository: a class docstring follows its `class` line with no blank line, and a multi-line summary starts on the first line.
 Write the first line of a new function or method docstring in the imperative ("Draw the mesh ...", "Raise ..."), even though older docstrings start with "The ...".
 
+## Translate the documentation
+
+The documentation exists in English and in French, and either language can be edited: a change in one is translated into the other.
+The English pages are in `docs/source/`.
+The French pages are in `docs/fr/`, at the same paths, and only for the pages that are translated: a page without a French file shows in English on the French site.
+
+### Build the French site
+
+From `docs/`, in the `samurai-doc` environment:
+
+```bash
+sphinx-build -b html -W --keep-going -c fr source build/html-fr
+```
+
+The build reads `docs/source` with the configuration of `docs/fr/conf.py`, and reads each translated page from `docs/fr/` instead.
+The extensions write their own words (plate numbers, the search field) in the language of the build; they come from `docs/source/_ext/localized.py`.
+
+### Change a page
+
+Edit the page in the language you write best, English or French, and open the pull request as usual.
+On a pull request from a branch of this repository, the `translation sync` workflow translates the change into the other language and pushes it as one commit: review it like the rest of the pull request.
+On a pull request from a fork, the workflow does not run; run the sync yourself, or ask a maintainer to.
+
+To run the sync locally, from the root of the repository:
+
+```bash
+python docs/tools/sync_translations.py check                    # what changed, offline
+python docs/tools/sync_translations.py sync --backend claude-cli  # translate it
+```
+
+`--backend claude-cli` uses the `claude` command, signed in to Claude Code.
+Without it, the sync calls the Claude API: install `docs/tools/requirements-translation.txt` and set `ANTHROPIC_API_KEY`.
+
+### How the sync works
+
+The two versions of a page have the same blocks in the same order: headings, paragraphs, lists, directives, code blocks.
+`docs/i18n/fr.lock.json` stores the fingerprint of every block, in both languages, as it was at the last sync.
+The sync compares each page with the lock: a block changed in one language is translated into the other, and a code block is copied as is.
+The translator gets the translation it replaces, and changes only what the new source requires, so the diff of a one-sentence change is one sentence.
+
+Every translated block keeps the code, the math, the link and role targets, the directive options and the substitutions of its source.
+The sync checks it, and the CI does too (`check`, in the `docs` job), so a translation can drop neither a formula nor a reference.
+The French headings keep the anchors of their English title, so `page.md#section` links and the language switch keep working.
+
+The terms come from `docs/i18n/glossary.toml`, which follows `CONTEXT.md`; add a term there before you translate pages that use it.
+
+### Resolve a conflict
+
+When the same block changed in both languages since the last sync, the sync stops for that page and names the blocks.
+Undo one of the two changes, or keep one side and translate it again into the other:
+
+```bash
+python docs/tools/sync_translations.py sync --prefer fr index.md
+```
+
+When you edited both languages yourself and they agree, or fixed a translation by hand, record the page as it is:
+
+```bash
+python docs/tools/sync_translations.py record index.md
+```
+
+### Translate a new page
+
+A new English page shows in English on the French site until it is translated:
+
+```bash
+python docs/tools/sync_translations.py add howto/mesh.md --backend claude-cli
+```
+
+A page written in French first goes to `docs/fr/`, then `add howto/new_page.md --from fr` writes its English version in `docs/source/`.
+
 ## Check your changes with pre-commit
 
 `.pre-commit-config.yaml` defines the hooks:

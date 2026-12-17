@@ -1,0 +1,72 @@
+name: translation sync
+
+# Keeps the English (docs/source) and the French (docs/fr) documentation in
+# step on a pull request: what changed in one language since the last sync is
+# translated into the other by docs/tools/sync_translations.py, and pushed to
+# the pull request as one commit, to review like the rest of it. A block
+# changed in both languages is a conflict: the job fails and says which one.
+#
+# It needs two secrets, which pull requests from forks do not get: for those,
+# the job is skipped and a maintainer runs the sync (locally, or with "Run
+# workflow" on the branch once it is pushed here).
+# - ANTHROPIC_API_KEY: the Claude API key of the translations.
+# - TRANSLATION_PUSH_TOKEN: a token allowed to push to the branch (a GitHub App
+#   or a fine-grained token with contents: write). A push made with the default
+#   GITHUB_TOKEN would not start the CI again on the new commit.
+on:
+    pull_request:
+        paths:
+            - "docs/source/**.md"
+            - "docs/fr/**"
+            - "docs/i18n/**"
+    workflow_dispatch:
+
+concurrency:
+    group: translation-sync-${{ github.head_ref || github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    sync:
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                shell: bash -l {0}
+                working-directory: docs
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ github.head_ref || github.ref }}
+                  token: ${{ secrets.TRANSLATION_PUSH_TOKEN }}
+
+            - name: Mamba and samurai-doc env installation
+              uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+              with:
+                  environment-file: docs/environment.yml
+                  environment-name: samurai-doc
+                  cache-environment: true
+                  cache-environment-key: docs-${{ runner.os }}-${{ hashFiles('docs/environment.yml') }}
+
+            - name: Translation client
+              run: python -m pip install -r tools/requirements-translation.txt
+
+            - name: Translate the changes
+              env:
+                  ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+              run: python tools/sync_translations.py sync
+
+            - name: Push the translations
+              if: always()
+              run: |
+                  if git diff --quiet; then
+                      echo "Nothing to translate."
+                      exit 0
+                  fi
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git add -A -- source fr i18n
+                  git commit -m "docs(i18n): translate the changes of the documentation"
+                  git push
