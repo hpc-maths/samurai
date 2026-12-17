@@ -5,6 +5,7 @@
 // in a build with MPI: it runs on one process and throws on several.
 
 #include <cmath>
+#include <functional>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -39,7 +40,17 @@ namespace
         boost::mpi::communicator world;
         if (world.size() > 1)
         {
-            EXPECT_THROW(samurai::make_MRAdapt(u).adapt_to_initial_condition(mra_config, f), std::runtime_error);
+            // Every process throws, before any communication: none waits for another.
+            bool throws = false;
+            try
+            {
+                samurai::make_MRAdapt(u).adapt_to_initial_condition(mra_config, f);
+            }
+            catch (const std::runtime_error&)
+            {
+                throws = true;
+            }
+            EXPECT_TRUE(boost::mpi::all_reduce(world, throws, std::logical_and<>()));
         }
         else
         {
