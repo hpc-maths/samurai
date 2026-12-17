@@ -38,6 +38,7 @@ ENGLISH = """\
 :hidden:
 
 other
+matter
 ```
 
 See [the second one](#same-1), [the code](#samuraithing) and [2D](#2d-example).
@@ -57,6 +58,10 @@ See [the second one](#same-1), [the code](#samuraithing) and [2D](#2d-example).
 ### Repeated
 
 #### Repeated
+
+## [The guide][guide]
+
+[guide]: https://example.com
 """
 
 FRENCH = """\
@@ -66,6 +71,7 @@ FRENCH = """\
 :hidden:
 
 other
+matter
 ```
 
 Voir [le second](#same-1), [le code](#samuraithing) et [2D](#2d-example).
@@ -85,6 +91,32 @@ Voir [le second](#same-1), [le code](#samuraithing) et [2D](#2d-example).
 ### Répété
 
 #### Différent
+
+## [Le guide][guide]
+
+[guide]: https://example.com
+"""
+
+MATTER = """\
+---
+myst:
+  substitutions:
+    thing: Widget
+---
+# Matter
+
+## The {{ thing }} part
+"""
+
+FRENCH_MATTER = """\
+---
+myst:
+  substitutions:
+    thing: Widget
+---
+# Matière
+
+## La partie {{ thing }}
 """
 
 UNTRANSLATED = """\
@@ -105,8 +137,13 @@ class TranslationExtensionTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         docs = Path(cls.tmp.name)
         for folder, files in {
-            "source": {"conf.py": CONF, "index.md": ENGLISH, "other.md": UNTRANSLATED},
-            "fr": {"conf.py": FRENCH_CONF, "index.md": FRENCH},
+            "source": {
+                "conf.py": CONF,
+                "index.md": ENGLISH,
+                "other.md": UNTRANSLATED,
+                "matter.md": MATTER,
+            },
+            "fr": {"conf.py": FRENCH_CONF, "index.md": FRENCH, "matter.md": FRENCH_MATTER},
         }.items():
             (docs / folder).mkdir()
             for name, text in files.items():
@@ -151,7 +188,7 @@ class TranslationExtensionTest(unittest.TestCase):
     def test_ids_of_repeated_titles_are_their_anchors(self):
         english = SECTION.findall(self.page("en", "index.html"))
         self.assertEqual(
-            english[-8:],
+            english[-9:],
             [
                 "same",
                 "same-1",
@@ -161,8 +198,14 @@ class TranslationExtensionTest(unittest.TestCase):
                 "the-x-coordinate",
                 "repeated",
                 "repeated-1",
+                "the-guide",
             ],
         )
+
+    def test_titles_that_need_their_page(self):
+        english = SECTION.findall(self.page("en", "matter.html"))
+        self.assertEqual(english[-1:], ["the-widget-part"])
+        self.assertEqual(SECTION.findall(self.page("fr", "matter.html")), english)
 
     def test_links_land_on_a_section(self):
         for lang in ("en", "fr"):

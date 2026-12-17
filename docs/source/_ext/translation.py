@@ -159,23 +159,32 @@ def stable_section_ids(doctree, text):
 def english_sections(app, docname, settings, text):
     """Return the MyST anchor and the first id of each section of an English page.
 
-    The English headings are parsed alone, by the Markdown parser of the build,
-    so their ids are those docutils makes from the rendered titles, then
+    The English headings are parsed with the front matter and the reference
+    definitions of their page, by the Markdown parser of the build, so their
+    ids are those docutils makes from the rendered titles, then
     stabilised like the English build does. MyST records the anchors of the page
     it parses in the metadata of the current page, the French one: they are put
     back afterwards.
     """
-    tokens = _parser().parse(text)
+    env: dict = {}
+    tokens = _parser().parse(text, env)
     lines = text.splitlines()
-    headings = [
-        "\n".join(lines[t.map[0] : t.map[1]]) for t in tokens if t.type == "heading_open" and t.map
-    ]
+
+    def source(line_range):
+        return "\n".join(lines[line_range[0] : line_range[1]])
+
+    # The headings, with what of the page they depend on: the front matter
+    # (its MyST configuration, its substitutions) first, the reference
+    # definitions after them.
+    parts = [source(t.map) for t in tokens if t.type == "front_matter" and t.map]
+    parts += [source(t.map) for t in tokens if t.type == "heading_open" and t.map]
+    parts += [source(r["map"]) for r in env.get("references", {}).values() if r.get("map")]
     parser = app.registry.create_source_parser(app, "markdown")
     document = new_document(str(Path(app.srcdir) / f"{docname}.md"), settings)
     metadata = app.env.metadata[docname]
     saved = {key: metadata[key] for key in ("myst_slugs",) if key in metadata}
     try:
-        parser.parse("\n\n".join(headings), document)
+        parser.parse("\n\n".join(parts), document)
     finally:
         metadata.pop("myst_slugs", None)
         metadata.update(saved)
