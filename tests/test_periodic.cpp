@@ -137,13 +137,12 @@ namespace samurai
         for (std::size_t d = 0; d < dim; ++d)
         {
             const detail::PeriodicBands<mesh_t> bands(mesh, level, d);
-            bands.for_each_pair(mesh[mesh_id_t::reference],
-                                mesh[mesh_id_t::reference],
-                                [&](const auto& i, const auto& index, const auto& i_image, const auto& index_image)
-                                {
-                                    expected(level, i, index) |= expected(level, i_image, index_image);
-                                    expected(level, i_image, index_image) |= expected(level, i, index);
-                                });
+            bands.for_each_ghost_with_image_in(mesh[mesh_id_t::reference],
+                                               [&](const auto& i, const auto& index, const auto& i_image, const auto& index_image)
+                                               {
+                                                   expected(level, i, index) |= expected(level, i_image, index_image);
+                                                   expected(level, i_image, index_image) |= expected(level, i, index);
+                                               });
         }
 
         for (const bool tables : {true, false})
