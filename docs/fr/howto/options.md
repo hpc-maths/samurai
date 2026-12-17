@@ -64,7 +64,7 @@ La valeur donnée sur la ligne de commande remplace le niveau maximal fixé dans
 | --- | --- | --- |
 | `--min-level` | entier | Niveau minimal du maillage. Remplace `mesh_config::min_level`. |
 | `--max-level` | entier | Niveau maximal du maillage. Remplace `mesh_config::max_level`. |
-| `--start-level` | entier | Niveau de départ d'un maillage AMR. Remplace `mesh_config::start_level`, qui vaut par défaut le niveau maximal. Un maillage multirésolution démarre toujours à son niveau maximal et ignore cette option. |
+| `--start-level` | entier | Niveau des cellules du maillage initial. Remplace `mesh_config::start_level`, qui vaut par défaut le niveau maximal. Un maillage multirésolution démarré en dessous de son niveau maximal est adapté avec `adapt_to_initial_condition` (voir le [guide pratique sur l'adaptation](adapt.md)). |
 | `--graduation-width` | entier | Largeur de graduation du maillage. Remplace `mesh_config::graduation_width`. |
 | `--max-stencil-radius` | entier | Plus grand rayon du stencil du schéma numérique. Remplace `mesh_config::max_stencil_radius`. |
 | `--load-balancing-at` | entier, 0 par défaut | Avec MPI, rééquilibre le maillage toutes les N adaptations multirésolution. 0 désactive l'équilibrage de charge. |
