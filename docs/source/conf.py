@@ -53,6 +53,7 @@ extensions = [
     "hyphenated_code",
     "statements",
     "plates",
+    "translation",
     "sphinx.ext.todo",
     "sphinx.ext.mathjax",
     "breathe",

@@ -32,6 +32,5 @@ breathe_projects = {
     for name, path in _english["breathe_projects"].items()
 }
 
-extensions = [*extensions, "translation"]  # noqa: F821 (from the English configuration)
 translation_dir = _here
 myst_heading_slug_func = "translation.slug"
