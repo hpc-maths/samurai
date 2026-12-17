@@ -128,24 +128,17 @@ Le programme se termine avec le code de retour 1.
 Sans `scaling_factor`, samurai choisit lui-même un facteur d'échelle adapté.
 Voir la [section de dépannage du guide sur les boîtes](box.md#troubleshooting).
 
-## Un DomainBuilder avec périodicité ou MPI
+## Un DomainBuilder avec périodicité
 
 ```text
 terminate called after throwing an instance of 'std::runtime_error'
   what():  Periodicity is not implemented with DomainBuilder.
 ```
 
-ou, dans une compilation MPI :
+**Cause** : `samurai::mra::make_mesh` a reçu un `DomainBuilder` (un domaine formé de plusieurs boîtes ou percé de trous) et une configuration de maillage périodique.
+La périodicité n'est pas prise en charge avec un `DomainBuilder`.
 
-```text
-terminate called after throwing an instance of 'std::runtime_error'
-  what():  MPI is not implemented with DomainBuilder.
-```
-
-**Cause** : `samurai::mra::make_mesh` a reçu un `DomainBuilder` (un domaine formé de plusieurs boîtes ou percé de trous) avec soit une configuration de maillage périodique, soit une compilation avec `SAMURAI_WITH_MPI`.
-Aucun de ces deux cas n'est pris en charge avec un `DomainBuilder`.
-
-**Correction** : construisez le maillage à partir d'une seule `samurai::Box` si vous avez besoin de la périodicité ou de MPI, ou exécutez le programme avec une compilation séquentielle.
+**Correction** : construisez le maillage à partir d'une seule `samurai::Box` si vous avez besoin de la périodicité.
 Voir [Construire le maillage](box.md#build-the-mesh) dans le guide sur les boîtes.
 
 ## Stencil de condition aux limites plus grand que ne le permet le maillage

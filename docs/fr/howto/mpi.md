@@ -9,8 +9,8 @@ L'exemple adapte un maillage, affiche le nombre de cellules de chaque processus 
 - Le programme appelle `samurai::initialize(argc, argv)` au début de `main` et `samurai::finalize()` à la fin.
   Dans une compilation MPI, `initialize` appelle `MPI_Init` et `finalize` appelle `MPI_Finalize`.
   Avec PETSc, ce sont `PetscInitialize` et `PetscFinalize` qui s'en chargent.
-- Le maillage est construit à partir d'une `samurai::Box`.
-  Dans une compilation MPI, un maillage construit à partir d'un `samurai::DomainBuilder` lève une `std::runtime_error` avec le message `MPI is not implemented with DomainBuilder.`.
+- Le maillage est un maillage de multirésolution, construit à partir d'une `samurai::Box` ou d'un `samurai::DomainBuilder` non périodique.
+  Les solveurs PETSc ne s'exécutent sur plusieurs processus que sur un domaine qui est une boîte : sur un domaine troué, ils lèvent une `std::runtime_error`.
 
 ## Installer les dépendances parallèles
 

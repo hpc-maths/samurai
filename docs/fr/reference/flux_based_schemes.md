@@ -161,7 +161,7 @@ Chaque spécialisation de `Explicit` redéfinit `apply(d, output, input)` :
 | `NonLinear` `FluxBasedScheme` | conditions aux limites de `d` ; le rapport de `d` ; les tables de flux si le rapport indique qu'elles sont utilisées, le parcours historique sinon |
 | `FluxKernelScheme` | de même, avec le noyau à la place de la fonction de flux |
 
-Les conditions aux limites de `d` sont appliquées par `FVScheme::apply_directional_bc(input, d)`, qui remplit les cellules fantômes de `d` hors du domaine seulement lorsque le domaine n'est pas une boîte (sur une boîte, la mise à jour des cellules fantômes de l'étape 1 les a déjà remplies).
+Les conditions aux limites de `d` sont appliquées par `FVScheme::apply_directional_bc(input, d)`, qui remplit les cellules fantômes de `d` hors du domaine seulement lorsque le domaine n'est pas une boîte (sur une boîte, la mise à jour des cellules fantômes de l'étape 1 les a déjà remplies) ; avec MPI, elle envoie ensuite les cellules fantômes d'un coin rentrant depuis le rang de leur cellule de bord (voir la {doc}`référence des sous-domaines MPI <mpi_subdomains>`).
 Les familles linéaires exécutent toujours le parcours historique ; le reste de la page porte sur la direction non linéaire.
 
 ### La direction non linéaire

@@ -36,8 +36,9 @@ Il affiche :
 L'aire couverte est celle du canal moins celle des deux obstacles, $2 - 2 \times 0.25^2 = 1.875$.
 {{ project }} déduit la longueur des cellules des boîtes : ici, la longueur au niveau 0 vaut 0,25, donc une cellule au niveau maximal 5 a pour côté $0.25 / 2^5 = 0.0078125$.
 
-Un maillage construit avec `DomainBuilder` ne peut pas être périodique ni être construit avec MPI.
-Le [guide pratique sur les boîtes](box.md) détaille ces limites et la taille minimale d'un trou.
+Un maillage construit avec `DomainBuilder` ne peut pas être périodique.
+Avec MPI, les solveurs PETSc refusent un domaine troué : les schémas explicites y tournent sur un nombre quelconque de processus.
+Le [guide pratique sur les boîtes](box.md) détaille cette limite et la taille minimale d'un trou.
 
 ## Creuser un obstacle à partir d'une fonction level-set
 

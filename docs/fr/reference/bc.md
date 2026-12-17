@@ -249,6 +249,31 @@ Les schémas volumes finis explicites appellent `samurai::update_ghost_if_needed
 Sur un maillage adapté, une mise à jour des cellules fantômes applique les conditions à chaque niveau qui contient des cellules.
 Les cellules fantômes extérieures d'un niveau sont aussi remplies depuis le niveau plus fin, par la moyenne de leurs enfants, et depuis le niveau plus grossier par copie de la valeur du parent, c'est-à-dire la prédiction de rayon du stencil 0 (ordre 1).
 
+### Domaines qui ne sont pas une boîte
+
+Un domaine n'est pas une boîte lorsqu'il est construit à partir d'un `samurai::DomainBuilder` comportant des trous ou des boîtes retirées, ou à partir d'une liste de cellules (cell list) dont les cellules ne remplissent pas une boîte.
+Hors d'un tel domaine, les couches extérieures de plusieurs directions se chevauchent aux coins rentrants, et chacune de ces directions peut écrire une même cellule fantôme située à ces coins.
+À chaque niveau, du niveau minimal au niveau maximal, `samurai::update_outer_ghosts` remplit d'abord les cellules fantômes de coin par extrapolation polynomiale et les copie sur les deux niveaux plus grossiers.
+Elle traite ensuite les directions cartésiennes l'une après l'autre et, pour chaque direction :
+
+1. sous le niveau maximal, elle projette la condition depuis le niveau plus fin ;
+2. à partir du niveau minimal, elle applique la condition ;
+3. à partir du niveau minimal, elle extrapole les couches situées au-delà de celles que remplit la condition ;
+4. à partir du niveau minimal et sous le niveau maximal, elle prédit les cellules fantômes du niveau plus fin à partir de celles du niveau courant.
+
+Sous le niveau minimal, aux niveaux `min_level - 1` et `min_level - 2`, où la prédiction des cellules du niveau minimal place des cellules fantômes, seule la projection de champ de l'étape 1 écrit les cellules fantômes de face, à partir de leurs enfants, et les cellules fantômes de coin contiennent les copies des cellules fantômes de coin du niveau minimal et du niveau immédiatement supérieur.
+
+Une cellule fantôme située au-delà de plusieurs faces prend la valeur de la dernière direction qui l'écrit.
+La projection de champ couvre la moitié de la largeur de fantômes sous le niveau minimal et la prédiction couvre les cellules fantômes situées dans la largeur de fantômes des faces, quel que soit le nombre de couches que remplit la condition, de sorte que c'est la même direction qui fixe une cellule fantôme donnée pour tous les champs.
+En MPI, le rang qui traite cette direction calcule la cellule fantôme et l'envoie aux autres rangs.
+Les tests MPI des cellules fantômes extérieures (`tests/mpi/test_outer_ghosts.cpp`) vérifient qu'un découpage en colonnes sur 2 rangs, ainsi que des découpages qui dispersent les cellules sur 2, 3 et 4 rangs, donnent les mêmes valeurs qu'un seul processus, autour d'un trou dont une face est raffinée sur quatre niveaux et autour d'un trou cubique en 3D.
+
+```{note}
+Jusqu'à la version 0.36, toutes les conditions d'un niveau s'exécutaient avant toutes les extrapolations, et la prédiction depuis le niveau plus grossier venait après les unes et les autres : la valeur d'une cellule fantôme de coin dépendait du nombre de couches que remplit la condition.
+Sur un domaine qui n'est pas une boîte, une condition qui remplit moins de couches que la largeur de fantômes (`samurai::Dirichlet<1>` avec la largeur de fantômes par défaut de 2) donne désormais d'autres valeurs aux coins des trous, et le maillage adapté peut changer : le maillage final de la démo `finite-volume-linear-convection-obstacle` passe de 4032 à 3966 cellules.
+Les domaines en forme de boîte ne changent pas : leurs couches extérieures ne se chevauchent pas.
+```
+
 Les schémas implicites assemblés avec PETSc lisent les conditions pour écrire les équations de bord dans la matrice.
 Ils n'assemblent que `samurai::Dirichlet` et `samurai::Neumann`, avec un ordre égal au nombre de cellules fantômes de bord du schéma.
 Toute autre condition est ignorée avec le message `Unknown boundary condition type. Only Dirichlet and Neumann are implemented at the moment.`
