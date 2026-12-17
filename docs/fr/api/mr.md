@@ -52,6 +52,19 @@ Sur tout autre domaine, elle construit le maillage uniforme au niveau maximal.
 :members:
 ```
 
+Une condition initiale enveloppée dans `samurai::box_evaluable` est aussi évaluée sur des boîtes, avec des coordonnées `samurai::enclosure`, de sorte que l'appel saute les régions où elle est constante, avec le même résultat.
+
+```{doxygenfunction} samurai::box_evaluable
+```
+
+```{doxygenclass} samurai::enclosure
+:members:
+```
+
+```{doxygenclass} samurai::decision
+:members:
+```
+
 ```{doxygenclass} samurai::Adapt
 :members:
 :undoc-members:

@@ -97,6 +97,45 @@ Gardez en tête les points suivants :
 - Le domaine est celui du maillage, construit à son niveau de départ : une boîte dont les coins ne tombent pas sur les cellules de ce niveau est arrondie à ces cellules.
 - L'appel n'est pas implémenté avec plusieurs processus MPI : il lève `std::runtime_error`.
 
+### Ignorer les régions où la condition initiale est constante
+
+Une condition initiale faite de plateaux, comme un choc ou un problème de Riemann, est constante sur la plus grande partie du domaine, et les cellules y portent la même moyenne.
+Enveloppez-la dans `samurai::box_evaluable` pour ignorer ces régions :
+
+```c++
+auto initial_condition = [](const auto& x)
+{
+    const auto r2 = (x[0] - 0.5) * (x[0] - 0.5) + (x[1] - 0.5) * (x[1] - 0.5);
+    return r2 < 0.09 ? 1.0 : 0.1;
+};
+MRadaptation.adapt_to_initial_condition(mra_config, samurai::box_evaluable(initial_condition));
+```
+
+L'appel évalue alors aussi la condition initiale sur des boîtes, avec des bornes sur les coordonnées au lieu d'un point, et détermine où elle ne prend qu'une seule valeur.
+Là, il ne calcule aucune quadrature et ne descend pas jusqu'au niveau maximal.
+Le résultat est le même, cellules et valeurs bit à bit : une cellule du résultat n'est laissée entière que si la condition initiale est constante autour d'elle, sur les cellules que lisent ses détails, et si un champ constant n'y a aucun détail significatif.
+
+La condition initiale est donc aussi évaluée sur des boîtes : écrivez-la pour les points comme pour les boîtes :
+
+- prenez le point sous la forme `const auto& x` ;
+- déclarez avec `auto`, et non avec `double`, les valeurs calculées à partir de `x` ; les constantes peuvent rester `double` ;
+- utilisez l'arithmétique, les comparaisons, `&&`, `||`, `!`, `?:`, et les fonctions `sqrt`, `abs`, `fabs`, `min`, `max`, `fmin`, `fmax`, `floor`, `ceil`, `exp` et `tanh`, appelées sans qualification : `tanh(x[0])`, et non `std::tanh(x[0])`.
+
+Tout le reste ne compile pas avec l'enveloppe : retirez l'enveloppe pour revenir à l'appel ci-dessus.
+Une comparaison vraie sur une partie seulement d'une boîte, ou une valeur qui varie sur la boîte, fait descendre l'appel dans cette boîte : une condition initiale régulière coûte donc ce qu'elle coûte sans l'enveloppe, plus les évaluations sur les boîtes.
+`tanh` d'un argument supérieur à 22 est pris égal à exactement 1, comme le renvoie la bibliothèque C, si bien que les plateaux d'un front régulier sont eux aussi ignorés.
+
+En 3D jusqu'au niveau 7, la condition initiale d'une sphère est appelée en 1,8 million de points au lieu de 350 millions, et l'appel prend 0,35 s au lieu de 0,89 s ; le reste du temps est passé à déraffiner les niveaux, ce qui est commun aux deux.
+
+Gardez ces points en tête :
+
+- Le champ doit être scalaire.
+- Le programme doit utiliser l'arithmétique IEEE : avec `-ffast-math`, l'appel enveloppé ne compile pas.
+- La condition initiale doit être pure, comme plus haut : les évaluations sur des boîtes supposent qu'un point donne toujours la même valeur.
+- `tanh` suppose que la bibliothèque C renvoie exactement 1 à partir de 22, comme le font les bibliothèques dérivées de fdlibm, glibc comprise.
+- Près d'un bord non périodique, les détails lisent les cellules fantômes que remplissent les conditions aux limites : l'appel descend jusqu'au niveau maximal le long du bord.
+- Même sur un domaine avec un bord ou un trou, la disposition des blocs n'est pas lue et le maillage uniforme n'est jamais construit : la mémoire de l'appel suit la taille du résultat.
+
 ## Créer l'adaptation
 
 Passez à `samurai::make_MRAdapt` le champ qui pilote l'adaptation :
