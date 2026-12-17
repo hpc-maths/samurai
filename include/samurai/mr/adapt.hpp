@@ -356,6 +356,9 @@ namespace samurai
             std::size_t first_level;
             std::size_t last_level;
             bool refine;
+            /// Whether the current mesh is graded, so that tags that leave its cells unchanged make a fixed
+            /// point without a graduation.
+            bool graded = false;
         };
 
         template <class... Fields>
@@ -499,7 +502,9 @@ namespace samurai
         const auto& mesh = m_fields.mesh();
         for (std::size_t level = mesh.max_level(); level >= last_level && level > mesh.min_level(); --level)
         {
-            const pass_t coarsening{.first_level = level, .last_level = level, .refine = false};
+            // The mesh comes out of a graduation: the uniform mesh, the assembled blocks or the cells left whole, then
+            // the previous pass.
+            const pass_t coarsening{.first_level = level, .last_level = level, .refine = false, .graded = true};
             do
             {
                 reset_detail_and_tag();
@@ -1039,7 +1044,30 @@ namespace samurai
         times::timers.start("mesh update");
         using ca_type = typename mesh_t::ca_type;
 
+        // Fixed-point detection BEFORE constructing the new mesh: the
+        // construction builds every derived mesh id and, with MPI, exchanges
+        // the full meshes with the neighbouring subdomains - all of it thrown
+        // away when the adaptation has converged.
+        auto unchanged = [&](const ca_type& cells)
+        {
+            times::timers.start("fixed-point check");
+#ifdef SAMURAI_WITH_MPI
+            mpi::communicator world;
+            const bool same = mpi::all_reduce(world, mesh[mesh_id_t::cells] == cells, std::logical_and());
+#else
+            const bool same = (mesh[mesh_id_t::cells] == cells);
+#endif // SAMURAI_WITH_MPI
+            times::timers.stop("fixed-point check");
+            return same;
+        };
+
         ca_type new_ca = update_cell_array_from_tag(mesh[mesh_id_t::cells], m_tag);
+        // The graduation of a graded mesh gives it back.
+        if (pass.graded && unchanged(new_ca))
+        {
+            times::timers.stop("mesh update");
+            return true;
+        }
         make_graduation(new_ca,
                         mesh.domain_pyramid(),
                         mesh.mpi_neighbourhood(),
@@ -1047,23 +1075,7 @@ namespace samurai
                         mesh.graduation_width(),
                         mesh.max_stencil_radius(),
                         mesh.neighbourhood_scope());
-
-        // Fixed-point detection BEFORE constructing the new mesh: the
-        // construction builds every derived mesh id and, with MPI, exchanges
-        // the full meshes with the neighbouring subdomains - all of it thrown
-        // away when the adaptation has converged.
-        bool fixed_point;
-        {
-            times::timers.start("fixed-point check");
-#ifdef SAMURAI_WITH_MPI
-            mpi::communicator world;
-            fixed_point = mpi::all_reduce(world, mesh[mesh_id_t::cells] == new_ca, std::logical_and());
-#else
-            fixed_point = (mesh[mesh_id_t::cells] == new_ca);
-#endif // SAMURAI_WITH_MPI
-            times::timers.stop("fixed-point check");
-        }
-        if (fixed_point)
+        if (unchanged(new_ca))
         {
             times::timers.stop("mesh update");
             return true;
