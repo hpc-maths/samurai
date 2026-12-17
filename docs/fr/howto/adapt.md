@@ -40,9 +40,62 @@ L'exemple ci-dessous construit un maillage 2D avec les niveaux 3 à 7, donne au 
 
 Donnez ses valeurs au champ avant la première adaptation.
 `samurai::mra::make_mesh` place toutes les cellules au niveau maximal, et l'adaptation a besoin de la solution à ce niveau pour décider quelles cellules elle peut déraffiner.
+Si le maillage uniforme au niveau maximal est trop gros, adaptez plutôt le maillage à la condition initiale à partir d'un maillage grossier, comme l'explique la section suivante.
 
 Attachez aussi les conditions aux limites du champ avec `samurai::make_bc` avant d'adapter, comme l'explique le [guide pratique sur les conditions aux limites](bc.md).
 Près d'un bord non périodique, l'adaptation lit les cellules fantômes situées hors du domaine, et ce sont les conditions aux limites qui les remplissent.
+
+## Adapter à la condition initiale à partir d'un maillage grossier
+
+Le maillage uniforme au niveau maximal est le plus gros maillage de la simulation : si le niveau maximal est élevé, il peut ne pas tenir en mémoire.
+Sur un domaine périodique dans toutes les directions et sans trou, l'adaptation peut s'en passer : construisez le maillage à un niveau grossier et fournissez-lui la condition initiale sous la forme d'une fonction d'un point.
+Sur tout autre domaine, le même appel donne le même résultat, mais il construit le maillage uniforme et occupe la mémoire correspondante.
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
+  :language: c++
+  :start-after: // Create a mesh uniform at the min level
+  :end-before: std::cout << "After
+  :dedent:
+```
+
+1. Fixez `start_level` dans la configuration du maillage : `samurai::mra::make_mesh` place alors toutes les cellules à ce niveau au lieu du niveau maximal.
+2. Écrivez la condition initiale sous la forme d'un objet appelable qui prend un point (`x[0]`, `x[1]`, ...) et renvoie la valeur en ce point : un nombre pour un champ scalaire, ou une valeur par composante pour un champ vectoriel.
+3. Appelez `adapt_to_initial_condition` sur l'adaptation, avec la configuration et l'objet appelable.
+
+Le résultat est celui qu'on obtient à partir du maillage uniforme au niveau maximal, à l'identique bit à bit pour les cellules comme pour les valeurs :
+
+- chaque cellule du niveau maximal contient la moyenne de la condition initiale sur la cellule, calculée par une quadrature de Gauss-Legendre ;
+- chaque cellule plus grossière contient la projection de champ de ses enfants, c'est-à-dire la moyenne de leurs valeurs, et jamais une quadrature sur la cellule grossière ;
+- à partir de là, les niveaux sont déraffinés un par un, du niveau maximal vers les niveaux grossiers, avec le critère et la graduation de `MRadaptation(mra_config)`, jusqu'à ce que chaque niveau ne change plus.
+
+Le critère ne lit que des valeurs qui dépendent de la condition initiale et de la cellule : le résultat ne dépend donc ni du niveau de départ ni de l'ordre du calcul.
+Le maillage courant ne sert qu'à fournir le domaine.
+Sur un domaine périodique dans toutes les directions et sans trou, l'appel ne construit pas le maillage uniforme : il calcule les niveaux les plus fins un bloc du domaine à la fois, puis déraffine le maillage assemblé à partir des blocs.
+Sur un domaine avec un bord ou un trou, il construit le maillage uniforme au niveau maximal : près d'un bord, l'adaptation lit des cellules fantômes que les conditions aux limites remplissent à partir des niveaux plus grossiers, jusqu'au niveau minimal, et qui dépendent donc de cellules éloignées de tout bloc.
+
+Lancez l'exemple, qui construit un maillage périodique au niveau 3 et l'adapte jusqu'au niveau 10 avec $\epsilon = 10^{-5}$ :
+
+```bash
+./mr_adapt_initial_condition
+```
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition_output.txt
+  :language: text
+```
+
+Avec `--start-level 10`, le même programme construit d'abord le maillage uniforme de $1024 \times 1024$ cellules et affiche le même maillage adapté.
+
+Gardez en tête les points suivants :
+
+- La condition initiale est appelée en chaque point de quadrature de chaque cellule du niveau maximal, puis de nouveau dans les halos des blocs : cela représente environ 1,4 fois les appels d'un maillage uniforme en 2D. Elle doit rester peu coûteuse et pure : un point doit donner la même valeur à chaque appel. Ne comptez pas sur un appel par cellule.
+- Le champ passé à `make_MRAdapt` doit être le seul à piloter l'adaptation. Les autres champs du maillage ne sont pas transférés : redimensionnez-les et donnez-leur leurs valeurs après l'appel.
+- Les détails doivent être absolus : avec `relative_detail(true)` ou `--mr-rel-detail`, qui les normalisent sur le maillage courant, l'appel lève `std::invalid_argument`.
+- La quadrature par défaut est exacte pour les polynômes de degré $2(2s+1)+1$, où $s$ est le rayon du stencil de prédiction : 4 points par direction pour $s = 1$. Pour en choisir une autre, passez un objet `samurai::GaussLegendre<degree>` après l'objet appelable : `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<5>{})`.
+- Le découpage en blocs, un objet `samurai::initial_condition_blocks` passé en dernier, détermine la mémoire et le temps de l'appel, jamais son résultat. La valeur par défaut convient dans la plupart des cas ; `{.level = 0}` construit à la place le maillage uniforme.
+  Un découpage qui fixe un niveau ou une profondeur sur un domaine avec un bord, ou un halo plus petit que le rayon du stencil de prédiction, lève `std::invalid_argument` avant tout calcul ; il en va de même, une fois les blocs calculés, pour un halo qui donne un maillage non gradué.
+- `max_iterations` n'est pas lu : chaque niveau est déraffiné jusqu'à ce qu'il ne change plus. Le maillage peut donc différer légèrement de celui que donne `MRadaptation(mra_config)` à partir du même maillage uniforme, qui s'arrête après `max_level - min_level` passes.
+- Le domaine est celui du maillage, construit à son niveau de départ : une boîte dont les coins ne tombent pas sur les cellules de ce niveau est arrondie à ces cellules.
+- L'appel n'est pas implémenté avec plusieurs processus MPI : il lève `std::runtime_error`.
 
 ## Créer l'adaptation
 
