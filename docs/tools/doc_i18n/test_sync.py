@@ -399,22 +399,22 @@ class InvariantTest(unittest.TestCase):
         )
 
     def test_reference_used_in_another_block(self):
-        from doc_i18n.invariants import page_references
+        from doc_i18n.invariants import page_definitions
 
         page = "See [the guide][guide].\n\nMore text.\n\n[guide]: howto/mesh.md\n"
-        references = page_references(page)
+        definitions = page_definitions(page)
         self.assertEqual(
-            compare("See [the guide][guide].", "Voir [le guide][guide].", references), []
+            compare("See [the guide][guide].", "Voir [le guide][guide].", definitions), []
         )
-        self.assertTrue(compare("See [the guide][guide].", "Voir [le guide][gids].", references))
+        self.assertTrue(compare("See [the guide][guide].", "Voir [le guide][gids].", definitions))
 
     def test_answer_checked_with_the_references_of_the_page(self):
-        from doc_i18n.invariants import page_references
+        from doc_i18n.invariants import page_definitions
         from doc_i18n.translator import _check, parse_answer
 
-        references = page_references("[guide]: howto/mesh.md\n")
+        definitions = page_definitions("[guide]: howto/mesh.md\n")
         answer = parse_answer('<block id="0">Voir [le guide][gids].</block>')
-        self.assertTrue(_check(["See [the guide][guide]."], answer, references))
+        self.assertTrue(_check(["See [the guide][guide]."], answer, definitions))
 
     def test_math_code_and_roles_of_a_directive_title(self):
         source = "```{plate} The mesh at $t = 1.5$ with `mesh` and {ref}`fig <fig-mesh>`\n:figure: mesh\n\nCaption.\n```"
@@ -433,6 +433,21 @@ class InvariantTest(unittest.TestCase):
             "```{remark} Un terme\nTexte.\n```",
             "```{remark}\nTexte.\n```",
         )
+
+    def test_footnote_labels(self):
+        source = "A note[^note].\n\n[^note]: Text"
+        self.assertEqual(compare(source, "Une note[^note].\n\n[^note]: Texte"), [])
+        self.assertTrue(compare(source, "Une note[^other].\n\n[^note]: Texte"))
+        self.assertTrue(compare(source, "Une note[^other].\n\n[^other]: Texte"))
+
+    def test_footnote_defined_in_another_block(self):
+        from doc_i18n.invariants import page_definitions
+
+        definitions = page_definitions("A note[^note].\n\nMore.\n\n[^note]: Text\n")
+        self.assertEqual(compare("A note[^note].", "Une note[^note].", definitions), [])
+        self.assertTrue(compare("A note[^note].", "Une note[^other].", definitions))
+        self.assertEqual(compare("[^note]: Text", "[^note]: Texte", definitions), [])
+        self.assertTrue(compare("[^note]: Text", "[^other]: Texte", definitions))
 
 
 class PrefixTest(PageCase):

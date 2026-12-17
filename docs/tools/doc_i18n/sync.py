@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from .invariants import compare, page_references
+from .invariants import compare, page_definitions
 from .markdown import Block, Page, parse, render
 from .translator import Job, Translator
 
@@ -321,7 +321,7 @@ def check_pair(tree: Tree, page: str) -> list[str]:
     """Return the structural problems between a page and its translation, offline."""
     source = parse(tree.path(tree.source_lang, page).read_text(encoding="utf-8"))
     translation = parse(tree.path(tree.target, page).read_text(encoding="utf-8"))
-    references = page_references(render(source))
+    definitions = page_definitions(render(source))
     if len(source.blocks) != len(translation.blocks):
         return [
             f"{page}: {len(source.blocks)} blocks in {tree.source_lang}, {len(translation.blocks)} in {tree.target}"
@@ -330,7 +330,7 @@ def check_pair(tree: Tree, page: str) -> list[str]:
     for k, (a, b) in enumerate(zip(source.blocks, translation.blocks)):
         if a.verbatim != b.verbatim or (a.verbatim and a.text != b.text):
             problems.append(f"{page}, block {k + 1}: the verbatim block differs")
-        for problem in compare(a.text, b.text, references):
+        for problem in compare(a.text, b.text, definitions):
             first = a.text.splitlines()[0][:60] if a.text else ""
             problems.append(f"{page}, block {k + 1} ({first!r}): {problem}")
     return problems

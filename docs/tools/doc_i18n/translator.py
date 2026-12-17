@@ -25,7 +25,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from .invariants import compare, page_references
+from .invariants import Definitions, compare, page_definitions
 
 LANGUAGES = {"en": "English", "fr": "French"}
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -164,9 +164,9 @@ class Translator:
             return [list(job.sources) for job in jobs]
         system = system_prompt(source, target, glossary_text(self.glossary, source, target))
         prompt, sources = request_text(page, jobs, source, target)
-        references = page_references(page)
+        definitions = page_definitions(page)
         answers = parse_answer(self.complete(system, prompt))
-        failures = _check(sources, answers, references)
+        failures = _check(sources, answers, definitions)
         if failures:
             retry = prompt + "\n\nA first answer broke these rules:\n"
             retry += "\n".join(
@@ -176,7 +176,7 @@ class Translator:
             )
             retry += "\nAnswer again for every block, fixing them."
             answers = parse_answer(self.complete(system, retry))
-            failures = _check(sources, answers, references)
+            failures = _check(sources, answers, definitions)
         if failures:
             details = "\n".join(
                 f"  block {i}:\n" + "\n".join(f"    {p}" for p in problems)
@@ -192,11 +192,11 @@ class Translator:
 
 
 def _check(
-    sources: list[str], answers: list[tuple[int, str]], references: dict | None = None
+    sources: list[str], answers: list[tuple[int, str]], definitions: Definitions | None = None
 ) -> dict[int, list[str]]:
     """Return the problems of each block: every id once, and the invariants kept.
 
-    ``references`` holds the reference definitions of the source page.
+    ``definitions`` holds the definitions of the source page.
     """
     failures: dict[int, list[str]] = {}
     texts: dict[int, list[str]] = {}
@@ -210,7 +210,7 @@ def _check(
             failures[i] = ["missing from the answer"]
         elif len(found) > 1:
             failures[i] = [f"answered {len(found)} times"]
-        elif problems := compare(source, found[0], references):
+        elif problems := compare(source, found[0], definitions):
             failures[i] = problems
     return failures
 

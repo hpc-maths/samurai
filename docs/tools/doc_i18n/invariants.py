@@ -16,16 +16,18 @@ that cuts the pages (``markdown.py``), so they follow the syntax Sphinx reads:
   they are prose. The body of a prose directive is read like a page; the body
   of any other directive must be copied as is.
 
-A block is read with the reference definitions of its whole page
-(``page_references``), so that ``[text][label]`` is a link even when its
-definition lies in another block, and a translation that changes the label
-loses the link. A block and its translation, read with the same definitions,
-must give the same invariants.
+A block is read with the definitions of its whole page (``page_definitions``):
+the parser makes ``[text][label]`` a link and ``[^label]`` a footnote reference
+only when it knows their definition, which may lie in another block. A
+translation that changes the label then loses the link or the reference. A
+block and its translation, read with the same definitions, must give the same
+invariants, the labels of the footnotes among them.
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass, field
 
 from myst_parser.parsers.options import TokenizeError, options_to_items
 
@@ -88,31 +90,51 @@ def split_directive(content: str) -> tuple[list[tuple[str, str]] | None, str, st
     return options, text, "\n".join(rest)
 
 
-def page_references(text: str) -> dict:
-    """Return the reference definitions of a page, as the parser keeps them."""
+@dataclass(frozen=True)
+class Definitions:
+    """The link references and the footnote labels that a page defines."""
+
+    references: dict = field(default_factory=dict)
+    footnotes: frozenset = frozenset()
+
+    def merged(self, other: "Definitions") -> "Definitions":
+        return Definitions(
+            {**other.references, **self.references}, self.footnotes | other.footnotes
+        )
+
+    def env(self) -> dict:
+        """Return a fresh parser environment that knows these definitions."""
+        return {
+            "references": dict(self.references),
+            "footnotes": {"refs": {f":{label}": -1 for label in self.footnotes}, "list": {}},
+        }
+
+
+def page_definitions(text: str) -> Definitions:
+    """Return the definitions of a page, as the parser keeps them."""
     env: dict = {}
     _parser().parse(text, env)
-    return env.get("references", {})
+    labels = env.get("footnotes", {}).get("refs", {})
+    return Definitions(env.get("references", {}), frozenset(k[1:] for k in labels))
 
 
 class _Signature:
     """The invariants of a text, collected token by token."""
 
-    def __init__(self, references: dict):
+    def __init__(self, definitions: Definitions):
         self.found: Counter = Counter()
         self.structure: list[str] = []
-        self.references = references
+        self.definitions = definitions
 
     def add(self, kind: str, value: str) -> None:
         self.found[(kind, value)] += 1
 
     def text(self, text: str) -> None:
         # The definitions of this text, then its tokens with those of the page.
-        definitions = page_references(text)
-        for label, reference in sorted(definitions.items()):
+        own = page_definitions(text)
+        for label, reference in sorted(own.references.items()):
             self.add("reference", f"[{label}]: {reference['href']}")
-        env = {"references": {**definitions, **self.references}}
-        for token in _parser().parse(text, env):
+        for token in _parser().parse(text, self.definitions.merged(own).env()):
             self.token(token)
 
     def token(self, token) -> None:
@@ -122,6 +144,8 @@ class _Signature:
         if token.nesting >= 0:
             self.structure.append(f"{token.type}:{token.tag}" if token.tag else token.type)
         self.attributes(token)
+        if token.type == "footnote_reference_open":
+            self.add("footnote definition", token.meta["label"])
         if token.type in ("fence", "colon_fence"):
             self.fence(token)
         elif token.type in VERBATIM_CONTENT:
@@ -143,6 +167,8 @@ class _Signature:
                 self.add(child.type, child.content.strip())
             elif child.type == "myst_role":
                 self.add("role", f"{{{child.meta['name']}}}{_role_target(child.content)}")
+            elif child.type == "footnote_ref":
+                self.add("footnote reference", child.meta["label"])
             elif child.type == "substitution_inline":
                 self.add("substitution", child.content.strip())
             elif child.type == "image":
@@ -163,7 +189,7 @@ class _Signature:
         elif argument:
             # A title: its words are prose, its code, math, roles and links are not.
             self.add("argument", f"{name} (prose)")
-            for inline in _parser().parseInline(argument, {"references": self.references}):
+            for inline in _parser().parseInline(argument, self.definitions.env()):
                 self.inline(inline.children or [])
         options, raw, body = split_directive(token.content)
         if options is None:
@@ -182,23 +208,23 @@ class _Signature:
         self.structure.append("]")
 
 
-def invariants(text: str, references: dict | None = None) -> Counter:
+def invariants(text: str, definitions: Definitions | None = None) -> Counter:
     """Return the elements of a block that its translation must keep, with their counts.
 
-    ``references`` holds the reference definitions of the page of the block.
+    ``definitions`` holds the definitions of the page of the block.
     """
-    signature = _Signature(references or {})
+    signature = _Signature(definitions or Definitions())
     signature.text(text)
     signature.add("structure", " ".join(signature.structure))
     return signature.found
 
 
-def compare(source: str, translation: str, references: dict | None = None) -> list[str]:
+def compare(source: str, translation: str, definitions: Definitions | None = None) -> list[str]:
     """Return the differences between the invariants of a block and of its translation.
 
-    Both are read with ``references``, the definitions of the page of the source.
+    Both are read with ``definitions``, those of the page of the source.
     """
-    expected, actual = invariants(source, references), invariants(translation, references)
+    expected, actual = invariants(source, definitions), invariants(translation, definitions)
     problems = []
     for key in sorted(expected.keys() | actual.keys(), key=repr):
         if expected[key] != actual[key]:
