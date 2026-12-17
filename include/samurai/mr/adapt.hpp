@@ -19,6 +19,7 @@
 #include "../algorithm/update.hpp"
 #include "../arguments.hpp"
 #include "../boundary.hpp"
+#include "../box.hpp"
 #include "../field.hpp"
 #include "../field/concepts.hpp"
 #include "../load_balancing/load_balancer.hpp"
@@ -109,6 +110,15 @@ namespace samurai
     /// cell of `level`, held at the max level with a halo of `halo` cells of level `level + depth - 2`
     /// around it. A member left at `automatic` is chosen from the levels of the mesh. Level 0 computes
     /// the uniform mesh at the max level instead, without blocks.
+    ///
+    /// The halo carries the cells that the decisions of the block read: the details of the cells next
+    /// to the block, through the prediction stencil, and the graduation. It must hold at least the
+    /// prediction stencil radius, the minimal halo away from the boundary of the domain when the
+    /// prediction stencil radius and the graduation width are 1; the call checks this bound first.
+    /// Near the boundary, the stencils of the boundary conditions read deeper: the default halo, 3,
+    /// leaves room for them, and the coarsening of the whole mesh goes over the levels of the blocks
+    /// again, which completes the cells that a smaller halo leaves too fine there. Once the blocks are
+    /// assembled, a mesh that is not graded means a halo too small and throws std::invalid_argument.
     struct initial_condition_blocks
     {
         static constexpr std::size_t automatic = std::numeric_limits<std::size_t>::max();
@@ -125,18 +135,25 @@ namespace samurai
         /// the halo overhead 1 + 2 halo 2^(2 - depth) per direction low; an automatic level balances a
         /// block, 2^(dim (max_level - level)) cells, with the level level + depth - 1, 2^(dim (level +
         /// depth - 1)) cells.
-        /// @throws std::invalid_argument if the members set by the caller give no layout
-        SAMURAI_INLINE std::optional<initial_condition_blocks>
-        resolve_initial_condition_blocks(const initial_condition_blocks& blocks, std::size_t min_level, std::size_t max_level)
+        /// @param min_halo the smallest halo, the prediction stencil radius
+        /// @throws std::invalid_argument if the members set by the caller give no layout, or if the halo is
+        ///         smaller than `min_halo` or than one cell
+        SAMURAI_INLINE std::optional<initial_condition_blocks> resolve_initial_condition_blocks(const initial_condition_blocks& blocks,
+                                                                                                std::size_t min_level,
+                                                                                                std::size_t max_level,
+                                                                                                std::size_t min_halo)
         {
             constexpr std::size_t automatic = initial_condition_blocks::automatic;
             if (blocks.level == 0)
             {
                 return std::nullopt;
             }
-            if (blocks.halo == 0)
+            if (blocks.halo < std::max(min_halo, std::size_t{1}))
             {
-                throw std::invalid_argument("initial_condition_blocks: the halo must hold at least one cell");
+                throw std::invalid_argument(fmt::format("initial_condition_blocks: the halo of {} cells is smaller than the prediction "
+                                                        "stencil radius, {}; it must hold at least max(1, radius) cells",
+                                                        blocks.halo,
+                                                        min_halo));
             }
             const std::vector<std::size_t> depths = blocks.depth == automatic ? std::vector<std::size_t>{7, 6, 5}
                                                                               : std::vector<std::size_t>{blocks.depth};
@@ -224,7 +241,9 @@ namespace samurai
         /// @param quadrature the Gauss-Legendre quadrature of the cell averages
         /// @param blocks the block layout
         /// @throws std::invalid_argument if `config` uses relative details, which depend on the mesh,
-        ///         or if `blocks` gives no layout
+        ///         if `blocks` gives no layout, or if its halo is too small: smaller than the prediction
+        ///         stencil radius, checked first, or giving an assembled mesh that is not graded, checked
+        ///         once all the blocks are computed
         /// @throws std::runtime_error with more than one MPI process
         template <class InitialCondition, std::size_t quadrature_degree>
         void adapt_to_initial_condition(mra_config& config,
@@ -292,6 +311,46 @@ namespace samurai
                              const GaussLegendre<quadrature_degree>& quadrature,
                              const initial_condition_blocks& blocks);
 
+        using indices_t = typename mesh_t::cell_t::indices_t;
+        using shift_t   = DirectionVector<dim>;
+
+        /// A cell of a block kept for the assembled mesh, with its value.
+        template <class Value>
+        struct kept_cell
+        {
+            std::size_t level;
+            indices_t indices;
+            Value value;
+        };
+
+        /// The translations of the domain that bring its cells across a periodic boundary next to it, the
+        /// identity included.
+        std::vector<shift_t> periodic_domain_shifts() const;
+
+        /// The mesh of the block `block`, a cell of level blocks.level: the cells of the max level of the
+        /// block and its halo, on a non-periodic domain made of them only, with the cells across a periodic
+        /// boundary brought back next to the block by `shifts`.
+        mesh_t make_block_mesh(const indices_t& block, const initial_condition_blocks& blocks, const std::vector<shift_t>& shifts) const;
+
+        /// Sets each cell of `block_field`, all of the max level, to the cell average of `initial_condition`,
+        /// over the cell of the domain that it stands for when it lies across a periodic boundary.
+        template <class InitialCondition, std::size_t quadrature_degree>
+        void fill_block_with_max_level_averages(TField& block_field,
+                                                InitialCondition& initial_condition,
+                                                const GaussLegendre<quadrature_degree>& quadrature) const;
+
+        /// Adds to `kept_cells` and `kept` the cells of `block_field` inside the block `block` of level `level`.
+        template <class Value>
+        static void keep_cells_owned_by_block(const TField& block_field,
+                                              const indices_t& block,
+                                              std::size_t level,
+                                              cl_type& kept_cells,
+                                              std::vector<kept_cell<Value>>& kept);
+
+        /// @throws std::invalid_argument if the graduation changes `assembled`, which means a halo of
+        ///         `blocks` too small
+        void check_assembled_mesh_is_graded(const typename mesh_t::ca_type& assembled, const initial_condition_blocks& blocks) const;
+
         void reset_detail_and_tag();
 
         template <class... Fields>
@@ -305,6 +364,10 @@ namespace samurai
         load_balancing::LoadBalancer<load_balancing::SFC<load_balancing::Hilbert>> m_balancer;
         std::size_t m_adapt_ite{0};
 #endif
+
+        // A block runs an adaptation that holds the prediction function of this one by reference.
+        template <bool, class, class, class...>
+        friend class Adapt;
     };
 
     template <bool enlarge_, class PredictionFn, class TField, class... TFields>
@@ -416,7 +479,8 @@ namespace samurai
         const std::size_t min_level = mesh.min_level();
         const std::size_t max_level = mesh.max_level();
 
-        if (const auto layout = detail::resolve_initial_condition_blocks(blocks, min_level, max_level))
+        constexpr auto prediction_radius = static_cast<std::size_t>(mesh_t::config_t::prediction_stencil_radius);
+        if (const auto layout = detail::resolve_initial_condition_blocks(blocks, min_level, max_level, prediction_radius))
         {
             assemble_blocks(cfg, initial_condition, quadrature, *layout);
         }
@@ -435,6 +499,9 @@ namespace samurai
                               m_fields[cell] = cell_average(quadrature, cell, initial_condition);
                           });
         }
+        // From the max level again, after blocks too. The levels that the blocks decided are only
+        // confirmed, in one pass each, but near a boundary of the domain a block can leave cells of level
+        // level + depth that the whole mesh coarsens: these passes complete them.
         coarsen_level_by_level(cfg, min_level + 1);
     }
 
@@ -445,65 +512,17 @@ namespace samurai
                                                                             const GaussLegendre<quadrature_degree>& quadrature,
                                                                             const initial_condition_blocks& blocks)
     {
-        using ca_type    = typename mesh_t::ca_type;
-        using lca_type   = typename mesh_t::lca_type;
-        using lcl_type   = typename mesh_t::lcl_type;
-        using cell_t     = typename mesh_t::cell_t;
-        using indices_t  = typename cell_t::indices_t;
-        using value_t    = decltype(cell_average(quadrature, std::declval<const cell_t&>(), initial_condition));
-        using index_yz_t = xt::xtensor_fixed<coord_index_t, xt::xshape<dim - 1>>;
-        using shift_t    = DirectionVector<dim>;
+        using ca_type = typename mesh_t::ca_type;
+        using cell_t  = typename mesh_t::cell_t;
+        using value_t = decltype(cell_average(quadrature, std::declval<const cell_t&>(), initial_condition));
 
-        auto& mesh                   = m_fields.mesh();
-        const std::size_t max_level  = mesh.max_level();
-        const std::size_t level      = blocks.level;
-        const std::size_t decided    = blocks.level + blocks.depth; // the blocks decide the levels decided to max_level
-        const std::size_t halo_level = decided - 2;                 // the halo is made of cells of this level
-        const auto origin            = mesh.origin_point();
-        const double scaling         = mesh.scaling_factor();
-        const lca_type& domain       = mesh.domain();
-        const auto& periodic         = mesh.periodicity();
-        const auto domain_min        = domain.min_indices();
-        const auto domain_max        = domain.max_indices();
-        const auto block_width       = static_cast<coord_index_t>(coord_index_t{1} << (max_level - level));
-        const auto halo_width        = static_cast<coord_index_t>(static_cast<coord_index_t>(blocks.halo) << (max_level - halo_level));
+        auto& mesh                = m_fields.mesh();
+        const std::size_t decided = blocks.level + blocks.depth; // the blocks decide the levels decided to max_level
+        const auto shifts         = periodic_domain_shifts();
 
-        // The translations of the domain that bring the cells across a periodic boundary into the halos.
-        std::vector<shift_t> shifts;
-        {
-            shift_t shift;
-            shift.fill(0);
-            static_nested_loop<dim, -1, 2>(
-                [&](const auto& direction)
-                {
-                    for (std::size_t d = 0; d < dim; ++d)
-                    {
-                        if (direction[d] != 0 && !periodic[d])
-                        {
-                            return;
-                        }
-                        shift[d] = direction[d] * (domain_max[d] - domain_min[d]);
-                    }
-                    shifts.push_back(shift);
-                });
-        }
-
-        // The mesh of a block: the cells of the max level of the block and its halo, on a domain made of
-        // them only. The halo absorbs what differs from the whole domain near its outer boundary.
-        auto block_config = mesh.cfg();
-        block_config.min_level(halo_level).start_level(max_level).periodic(false);
-
-        struct kept_cell
-        {
-            std::size_t level;
-            indices_t indices;
-            value_t value;
-        };
-
-        std::vector<kept_cell> kept;
-        cl_type kept_cells(origin, scaling);
-
-        for_each_interval(mesh.domain(level),
+        std::vector<kept_cell<value_t>> kept;
+        cl_type kept_cells(mesh.origin_point(), mesh.scaling_factor());
+        for_each_interval(mesh.domain(blocks.level),
                           [&](std::size_t, const auto& interval, const auto& index)
                           {
                               for (auto i = interval.start; i < interval.end; ++i)
@@ -515,123 +534,179 @@ namespace samurai
                                       block[d] = index[d - 1];
                                   }
 
-                                  // The cells of the max level in the block and its halo.
-                                  std::array<coord_index_t, dim> lo;
-                                  std::array<coord_index_t, dim> hi;
-                                  for (std::size_t d = 0; d < dim; ++d)
-                                  {
-                                      lo[d] = block[d] * block_width - halo_width;
-                                      hi[d] = (block[d] + 1) * block_width + halo_width;
-                                  }
-                                  lcl_type box_list(max_level, origin, scaling);
-                                  index_yz_t yz;
-                                  if constexpr (dim == 1)
-                                  {
-                                      box_list[yz].add_interval({lo[0], hi[0]});
-                                  }
-                                  else if constexpr (dim == 2)
-                                  {
-                                      for (yz[0] = lo[1]; yz[0] < hi[1]; ++yz[0])
-                                      {
-                                          box_list[yz].add_interval({lo[0], hi[0]});
-                                      }
-                                  }
-                                  else
-                                  {
-                                      for (yz[1] = lo[2]; yz[1] < hi[2]; ++yz[1])
-                                      {
-                                          for (yz[0] = lo[1]; yz[0] < hi[1]; ++yz[0])
-                                          {
-                                              box_list[yz].add_interval({lo[0], hi[0]});
-                                          }
-                                      }
-                                  }
-                                  const lca_type box{box_list};
-
-                                  cl_type block_list(origin, scaling);
-                                  for (const auto& shift : shifts)
-                                  {
-                                      intersection(translate(domain, shift), box)(
-                                          [&](const auto& cells, const auto& cells_index)
-                                          {
-                                              block_list[max_level][cells_index].add_interval(cells);
-                                          });
-                                  }
-                                  mesh_t block_mesh{
-                                      ca_type{block_list, false},
-                                      block_config
-                                  };
-
-                                  // The cell averages, on the cell of the domain for a halo cell across a periodic boundary.
+                                  auto block_mesh = make_block_mesh(block, blocks, shifts);
                                   TField block_field(m_fields.name(), block_mesh);
                                   block_field.copy_bc_from(m_fields);
-                                  for_each_cell(block_mesh,
-                                                [&](const auto& cell)
-                                                {
-                                                    indices_t indices = cell.indices;
-                                                    bool across       = false;
-                                                    for (std::size_t d = 0; d < dim; ++d)
-                                                    {
-                                                        if (periodic[d] && (indices[d] < domain_min[d] || indices[d] >= domain_max[d]))
-                                                        {
-                                                            indices[d] += indices[d] < domain_min[d] ? domain_max[d] - domain_min[d]
-                                                                                                     : domain_min[d] - domain_max[d];
-                                                            across = true;
-                                                        }
-                                                    }
-                                                    block_field[cell] = across ? cell_average(quadrature,
-                                                                                              cell_t(origin, scaling, max_level, indices, 0),
-                                                                                              initial_condition)
-                                                                               : cell_average(quadrature, cell, initial_condition);
-                                                });
+                                  fill_block_with_max_level_averages(block_field, initial_condition, quadrature);
 
-                                  Adapt block_adapt(PredictionFn(m_prediction_fn), block_field);
+                                  // The prediction function is shared, not copied: it may be move-only or hold a state.
+                                  Adapt<enlarge_, std::remove_reference_t<PredictionFn>&, TField> block_adapt(m_prediction_fn, block_field);
                                   block_adapt.coarsen_level_by_level(cfg, decided);
 
-                                  // The cells of the block itself, levels decided - 1 to max_level.
-                                  for_each_cell(block_mesh,
-                                                [&](const auto& cell)
-                                                {
-                                                    for (std::size_t d = 0; d < dim; ++d)
-                                                    {
-                                                        if ((cell.indices[d] >> (cell.level - level)) != block[d])
-                                                        {
-                                                            return;
-                                                        }
-                                                    }
-                                                    kept_cells[cell.level].add_cell(cell);
-                                                    kept.push_back({cell.level, cell.indices, block_field[cell]});
-                                                });
+                                  keep_cells_owned_by_block(block_field, block, blocks.level, kept_cells, kept);
                               }
                           });
 
         ca_type assembled{kept_cells, false};
-        {
-            // The blocks give the graded mesh of the result above the level decided - 1: a graduation that
-            // changes it means a halo too small.
-            ca_type graded = assembled;
-            make_graduation(graded,
-                            mesh.domain_pyramid(),
-                            mesh.mpi_neighbourhood(),
-                            mesh.periodicity(),
-                            mesh.graduation_width(),
-                            mesh.max_stencil_radius(),
-                            mesh.neighbourhood_scope());
-            if (!(graded == assembled))
-            {
-                throw std::logic_error(fmt::format("Adapt::adapt_to_initial_condition: the blocks of level {} and depth {} give a mesh "
-                                                   "that is not graded; the halo of {} cells is too small.",
-                                                   blocks.level,
-                                                   blocks.depth,
-                                                   blocks.halo));
-            }
-        }
+        check_assembled_mesh_is_graded(assembled, blocks);
+
         mesh_t assembled_mesh{assembled, mesh};
         mesh.swap(assembled_mesh);
         m_fields.resize();
         for (const auto& cell : kept)
         {
-            m_fields[cell_t(origin, scaling, cell.level, cell.indices, mesh.get_index(cell.level, cell.indices))] = cell.value;
+            m_fields[cell_t(mesh.origin_point(), mesh.scaling_factor(), cell.level, cell.indices, mesh.get_index(cell.level, cell.indices))] = cell.value;
+        }
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    auto Adapt<enlarge_, PredictionFn, TField, TFields...>::periodic_domain_shifts() const -> std::vector<shift_t>
+    {
+        const auto& mesh      = m_fields.mesh();
+        const auto& periodic  = mesh.periodicity();
+        const auto domain_min = mesh.domain().min_indices();
+        const auto domain_max = mesh.domain().max_indices();
+        std::vector<shift_t> shifts;
+        static_nested_loop<dim, -1, 2>(
+            [&](const auto& direction)
+            {
+                shift_t shift;
+                for (std::size_t d = 0; d < dim; ++d)
+                {
+                    if (direction[d] != 0 && !periodic[d])
+                    {
+                        return;
+                    }
+                    shift[d] = direction[d] * (domain_max[d] - domain_min[d]);
+                }
+                shifts.push_back(shift);
+            });
+        return shifts;
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    auto Adapt<enlarge_, PredictionFn, TField, TFields...>::make_block_mesh(const indices_t& block,
+                                                                            const initial_condition_blocks& blocks,
+                                                                            const std::vector<shift_t>& shifts) const -> mesh_t
+    {
+        using lca_type = typename mesh_t::lca_type;
+        using box_t    = Box<coord_index_t, dim>;
+        using point_t  = typename box_t::point_t;
+
+        const auto& mesh             = m_fields.mesh();
+        const std::size_t max_level  = mesh.max_level();
+        const std::size_t halo_level = blocks.level + blocks.depth - 2; // the halo is made of cells of this level
+        const auto block_width       = static_cast<coord_index_t>(coord_index_t{1} << (max_level - blocks.level));
+        const auto halo_width        = static_cast<coord_index_t>(static_cast<coord_index_t>(blocks.halo) << (max_level - halo_level));
+
+        point_t lo;
+        point_t hi;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            lo[d] = block[d] * block_width - halo_width;
+            hi[d] = (block[d] + 1) * block_width + halo_width;
+        }
+        lca_type box(max_level, box_t{lo, hi});
+        box.set_origin_point(mesh.origin_point());
+        box.set_scaling_factor(mesh.scaling_factor());
+
+        cl_type block_list(mesh.origin_point(), mesh.scaling_factor());
+        for (const auto& shift : shifts)
+        {
+            intersection(translate(mesh.domain(), shift), box)(
+                [&](const auto& cells, const auto& index)
+                {
+                    block_list[max_level][index].add_interval(cells);
+                });
+        }
+
+        // The halo absorbs what differs from the whole domain near its outer boundary.
+        auto block_config = mesh.cfg();
+        block_config.min_level(halo_level).start_level(max_level).periodic(false);
+        return mesh_t{
+            typename mesh_t::ca_type{block_list, false},
+            block_config
+        };
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    template <class InitialCondition, std::size_t quadrature_degree>
+    void
+    Adapt<enlarge_, PredictionFn, TField, TFields...>::fill_block_with_max_level_averages(TField& block_field,
+                                                                                          InitialCondition& initial_condition,
+                                                                                          const GaussLegendre<quadrature_degree>& quadrature) const
+    {
+        using cell_t = typename mesh_t::cell_t;
+
+        const auto& mesh      = m_fields.mesh();
+        const auto& periodic  = mesh.periodicity();
+        const auto domain_min = mesh.domain().min_indices();
+        const auto domain_max = mesh.domain().max_indices();
+        for_each_cell(block_field.mesh(),
+                      [&](const auto& cell)
+                      {
+                          indices_t indices = cell.indices;
+                          bool across       = false;
+                          for (std::size_t d = 0; d < dim; ++d)
+                          {
+                              if (periodic[d] && (indices[d] < domain_min[d] || indices[d] >= domain_max[d]))
+                              {
+                                  indices[d] += indices[d] < domain_min[d] ? domain_max[d] - domain_min[d] : domain_min[d] - domain_max[d];
+                                  across = true;
+                              }
+                          }
+                          block_field[cell] = across
+                                                ? cell_average(quadrature,
+                                                               cell_t(mesh.origin_point(), mesh.scaling_factor(), cell.level, indices, 0),
+                                                               initial_condition)
+                                                : cell_average(quadrature, cell, initial_condition);
+                      });
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    template <class Value>
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::keep_cells_owned_by_block(const TField& block_field,
+                                                                                      const indices_t& block,
+                                                                                      std::size_t level,
+                                                                                      cl_type& kept_cells,
+                                                                                      std::vector<kept_cell<Value>>& kept)
+    {
+        for_each_cell(block_field.mesh(),
+                      [&](const auto& cell)
+                      {
+                          for (std::size_t d = 0; d < dim; ++d)
+                          {
+                              if ((cell.indices[d] >> (cell.level - level)) != block[d])
+                              {
+                                  return;
+                              }
+                          }
+                          kept_cells[cell.level].add_cell(cell);
+                          kept.push_back({cell.level, cell.indices, block_field[cell]});
+                      });
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::check_assembled_mesh_is_graded(const typename mesh_t::ca_type& assembled,
+                                                                                           const initial_condition_blocks& blocks) const
+    {
+        const auto& mesh = m_fields.mesh();
+        auto graded      = assembled;
+        make_graduation(graded,
+                        mesh.domain_pyramid(),
+                        mesh.mpi_neighbourhood(),
+                        mesh.periodicity(),
+                        mesh.graduation_width(),
+                        mesh.max_stencil_radius(),
+                        mesh.neighbourhood_scope());
+        if (!(graded == assembled))
+        {
+            throw std::invalid_argument(
+                fmt::format("Adapt::adapt_to_initial_condition: the blocks of level {} and depth {} give a mesh that "
+                            "is not graded: the halo of {} cells is too small; increase initial_condition_blocks::halo",
+                            blocks.level,
+                            blocks.depth,
+                            blocks.halo));
         }
     }
 

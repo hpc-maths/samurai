@@ -90,6 +90,7 @@ Keep these points in mind:
 - The details must be absolute: with `relative_detail(true)` or `--mr-rel-detail`, which normalise them over the current mesh, the call throws `std::invalid_argument`.
 - The default quadrature is exact for polynomials of degree $2(2s+1)+1$, with $s$ the prediction stencil radius: 4 points per direction for $s = 1$. To choose another one, pass a `samurai::GaussLegendre<degree>` object after the callable: `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<5>{})`.
 - The block layout, a `samurai::initial_condition_blocks` passed last, sets the memory and the time of the call, never its result. The default suits most cases; `{.level = 0}` builds the uniform mesh instead.
+  A halo smaller than the prediction stencil radius throws `std::invalid_argument` before any computation; so does, once the blocks are computed, a halo that gives a mesh that is not graded.
 - `max_iterations` is not read: each level is coarsened until it stops changing. The mesh can therefore differ slightly from the one of `MRadaptation(mra_config)` from the same uniform mesh, which stops after `max_level - min_level` passes.
 - The domain is the one of the mesh, built at its start level: a box whose corners do not fall on the cells of that level is rounded to them.
 - The call is not implemented with several MPI processes: it throws `std::runtime_error`.
