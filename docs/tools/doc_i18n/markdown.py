@@ -146,16 +146,29 @@ def heading_titles(text: str) -> list[str]:
     MyST joins the text and the inline code of a heading and slugifies the
     result (``myst_parser.mdit_to_docutils.base.compute_unique_slug``).
     """
-    titles = []
+    return [anchor for anchor, _ in heading_texts(text, {})]
+
+
+def heading_texts(text: str, substitutions: dict[str, str]) -> list[tuple[str, str]]:
+    """Return, for each heading, the title of its MyST anchor and its displayed text.
+
+    The displayed text also holds the values of the substitutions; docutils
+    makes the id of the section from it.
+    """
+    headings = []
     tokens = _parser().parse(text)
     for k, token in enumerate(tokens):
         if token.type == "heading_open":
-            inline = tokens[k + 1]
-            titles.append(
-                "".join(
-                    child.content
-                    for child in (inline.children or [])
-                    if child.type in ("text", "code_inline")
+            children = tokens[k + 1].children or []
+            anchor = "".join(c.content for c in children if c.type in ("text", "code_inline"))
+            shown = "".join(
+                (
+                    str(substitutions.get(c.content.strip(), ""))
+                    if c.type == "substitution_inline"
+                    else c.content
                 )
+                for c in children
+                if c.type in ("text", "code_inline", "substitution_inline")
             )
-    return titles
+            headings.append((anchor, shown))
+    return headings

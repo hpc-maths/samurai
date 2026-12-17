@@ -11,9 +11,11 @@ derives an anchor from the title of its heading, so a translated title would
 change it and break the ``[](#anchor)`` and ``page.md#anchor`` links, which the
 translations copy unchanged. The two versions of a page have the same blocks in
 the same order (docs/tools/sync_translations.py checks it), so ``slug`` maps a
-translated title to the English title of the same heading and slugifies that
-one, and ``anchor_sections`` makes that anchor the HTML id of the section, so
-switching language keeps the reader at the same section.
+translated title to the English title of the same heading in the same page and
+slugifies that one. ``anchor_sections`` then gives the section the ids of its English section:
+the id docutils makes from the English title, which the HTML and the tables of
+contents use, and the MyST anchor. Switching language keeps the reader at the
+same section.
 
 Configuration (docs/fr/conf.py)::
 
@@ -31,14 +33,19 @@ from myst_parser.mdit_to_docutils.base import default_slugify
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-from doc_i18n.markdown import heading_titles  # noqa: E402
+from doc_i18n.markdown import heading_texts, heading_titles  # noqa: E402
 
 SOURCE = Path(__file__).resolve().parents[1]
 _translation_dir: Path | None = None
+# The page being read. Sphinx parses a page right after its source-read event,
+# in the same process, and MyST calls ``slug`` with the title alone.
+_docname: str | None = None
 
 
 def read_translation(app, docname, source):
     """Swap the text of a page for its translation, when there is one."""
+    global _docname  # pylint: disable=global-statement
+    _docname = docname
     path = Path(app.config.translation_dir) / f"{docname}.md"
     if path.is_file():
         source[0] = path.read_text(encoding="utf-8")
@@ -46,52 +53,79 @@ def read_translation(app, docname, source):
         app.env.note_dependency(str(path))
 
 
-@lru_cache(maxsize=1)
-def english_titles():
-    """Map each translated title to the English titles it translates."""
+@lru_cache(maxsize=None)
+def english_titles(docname):
+    """Map each translated title of a page to the English titles it translates."""
     titles = {}
-    if _translation_dir is None:
+    if _translation_dir is None or docname is None:
         return titles
-    for path in sorted(_translation_dir.rglob("*.md")):
-        english = SOURCE / path.relative_to(_translation_dir)
-        if not english.is_file():
-            continue
-        translated = heading_titles(path.read_text(encoding="utf-8"))
-        original = heading_titles(english.read_text(encoding="utf-8"))
-        if len(translated) != len(original):
-            continue  # docs/tools/sync_translations.py check reports the page
-        for title, source in zip(translated, original):
-            titles.setdefault(title, set()).add(source)
+    path = _translation_dir / f"{docname}.md"
+    english = SOURCE / f"{docname}.md"
+    if not (path.is_file() and english.is_file()):
+        return titles
+    translated = heading_titles(path.read_text(encoding="utf-8"))
+    original = heading_titles(english.read_text(encoding="utf-8"))
+    if len(translated) != len(original):
+        return titles  # docs/tools/sync_translations.py check reports the page
+    for title, source in zip(translated, original):
+        titles.setdefault(title, set()).add(source)
     return titles
 
 
 def slug(title):
     """Return the anchor of a translated heading: the anchor of its English title."""
-    sources = english_titles().get(title)
+    sources = english_titles(_docname).get(title)
     if not sources:
         return default_slugify(title)
     if len(sources) > 1:
         raise ValueError(
-            f"the heading {title!r} translates several English headings "
+            f"{_docname}: the heading {title!r} translates several English headings "
             f"({', '.join(sorted(sources))}): give them different titles"
         )
     return default_slugify(next(iter(sources)))
 
 
-def anchor_sections(app, doctree):
-    """Give each section of a translated page the id of its English section.
+def english_headings(docname, substitutions):
+    """Return the MyST anchor and the docutils id of each English heading of a page."""
+    text = (SOURCE / f"{docname}.md").read_text(encoding="utf-8")
+    return [
+        (default_slugify(anchor), nodes.make_id(shown))
+        for anchor, shown in heading_texts(text, substitutions)
+    ]
 
-    Docutils builds the id of a section from its (translated) title; MyST keeps
-    the anchor computed by ``slug`` aside. That anchor becomes the first id, the
-    one the HTML writer puts on the section; the translated id stays as well.
+
+def anchor_sections(app, doctree):
+    """Give each section of a translated page the ids of its English section.
+
+    Docutils builds the id of a section from its (translated) title. The id it
+    makes from the English title becomes the first id, the one the HTML writer
+    puts on the section and the tables of contents link to, followed by the MyST
+    anchor of the English title; the translated id stays as well. The sections
+    and the English headings are paired in order: the two versions of a page
+    have the same headings (docs/tools/sync_translations.py checks it). Should
+    their numbers differ, the sections are paired by their MyST anchor instead.
     """
-    if not (Path(app.config.translation_dir) / f"{app.env.docname}.md").is_file():
+    docname = app.env.docname
+    if not (Path(app.config.translation_dir) / f"{docname}.md").is_file():
         return
-    for section in doctree.findall(nodes.section):
-        anchor = section.get("slug")
-        if anchor and anchor not in section["ids"] and anchor not in doctree.ids:
-            section["ids"].insert(0, anchor)
-            doctree.ids[anchor] = section
+    headings = english_headings(docname, dict(app.config.myst_substitutions))
+    sections = list(doctree.findall(nodes.section))
+    if len(sections) == len(headings):
+        pairs = zip(sections, headings)
+    else:
+        by_anchor = {anchor: (anchor, id_) for anchor, id_ in headings}
+        pairs = ((s, by_anchor.get(s.get("slug"), (None, None))) for s in sections)
+    for section, (anchor, english_id) in pairs:
+        # Inserted in reverse order: the docutils id ends up first.
+        for new in (anchor, english_id):
+            if not new:
+                continue
+            if new in section["ids"]:
+                section["ids"].remove(new)
+            elif new in doctree.ids:
+                continue  # the id of another node
+            section["ids"].insert(0, new)
+            doctree.ids[new] = section
 
 
 def remember_translation_dir(app, config):
