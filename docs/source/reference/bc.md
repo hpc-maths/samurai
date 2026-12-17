@@ -253,13 +253,15 @@ The outer ghosts of a level are also filled from the finer level, as the average
 
 A domain is not a box when it is built from a `samurai::DomainBuilder` with holes or removed boxes, or from a cell list whose cells do not fill a box.
 Outside such a domain, the outer layers of several directions overlap at the re-entrant corners, and a ghost there can be written by each of them.
-At each level, `samurai::update_outer_ghosts` first fills the corner ghosts by polynomial extrapolation and projects them to the two coarser levels.
+At each level from the min level to the max level, `samurai::update_outer_ghosts` first fills the corner ghosts by polynomial extrapolation and copies them to the two coarser levels.
 It then treats the cartesian directions one after the other, and for each direction:
 
-1. it projects the condition from the finer level, when the level is below the max level;
-2. it applies the condition, when the level holds cells;
-3. it extrapolates the layers beyond those the condition fills;
-4. it predicts the ghosts of the finer level from those of this level.
+1. below the max level, it projects the condition from the finer level;
+2. from the min level on, it applies the condition;
+3. from the min level on, it extrapolates the layers beyond those the condition fills;
+4. from the min level on and below the max level, it predicts the ghosts of the finer level from those of this level.
+
+Below the min level, at `min_level - 1` and `min_level - 2` where the prediction of the cells of the min level puts ghosts, only the projection of step 1 writes the face ghosts, from their children, and the corner ghosts hold the copies of the corner ghosts of the min level and the level above it.
 
 A ghost beyond several faces holds the value of the last direction that writes it.
 The projection covers half the ghost width below the min level and the prediction covers the ghosts within the ghost width of the faces, whatever the number of layers the condition fills, so that the same direction gives a ghost for every field.
