@@ -439,6 +439,37 @@ namespace samurai
         EXPECT_EQ(value, world.rank());
     }
 
+    // Communication starts with the first successful send: a failure in the loop of the sends, before
+    // any message is sent, leaves the context usable.
+    TEST_F(neighbour_exchange, failure_before_the_first_send_leaves_the_context_usable)
+    {
+        const auto comm = returning_errors();
+        detail::NeighbourExchangeContext context(comm);
+        const auto ring = ring_neighbours(comm);
+        if (ring.empty())
+        {
+            GTEST_SKIP() << "needs at least 2 ranks";
+        }
+        // each neighbour is accessed once to check its tag: the next access, for the first send, fails
+        const FailingNeighbourhood neighbours{ring, ring.size()};
+        auto write = [&](auto& oa, std::size_t)
+        {
+            oa << comm.rank();
+        };
+        std::vector<int> read_from(ring.size(), -1);
+        auto read = [&](auto& ia, std::size_t k)
+        {
+            ia >> read_from[k];
+        };
+        EXPECT_THROW(detail::exchange_with_neighbours(context, neighbours, NeighbourMessageTag::fixed(2), write, read), std::runtime_error);
+        EXPECT_EQ(neighbours.accesses, neighbours.limit + 1); // the failure was injected at the first send
+        detail::exchange_with_neighbours(context, ring, NeighbourMessageTag::fixed(2), write, read);
+        for (std::size_t k = 0; k < ring.size(); ++k)
+        {
+            EXPECT_EQ(read_from[k], ring[k].rank);
+        }
+    }
+
     // An exception thrown once the messages are in flight, here by the neighbourhood when it is read
     // again to receive, leaves sends and messages pending: the context refuses any further exchange
     // instead of reusing buffers that MPI may still use.
