@@ -1,5 +1,6 @@
 #include <array>
 #include <cmath>
+#include <memory>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -15,6 +16,17 @@
 #include <samurai/mr/mesh.hpp>
 
 #include "test_common.hpp"
+
+// adapt_to_initial_condition throws with several MPI processes; with one, it runs as without MPI.
+#ifdef SAMURAI_WITH_MPI
+#define SKIP_WITH_SEVERAL_PROCESSES()                                              \
+    if (boost::mpi::communicator{}.size() > 1)                                     \
+    {                                                                              \
+        GTEST_SKIP() << "adapt_to_initial_condition runs on one MPI process only"; \
+    }
+#else
+#define SKIP_WITH_SEVERAL_PROCESSES()
+#endif
 
 namespace samurai
 {
@@ -141,6 +153,56 @@ namespace samurai
         }
 
         constexpr initial_condition_blocks uniform{.level = 0};
+
+        // Sets args::refine_boundary for its lifetime.
+        class refine_boundary_guard
+        {
+          public:
+
+            explicit refine_boundary_guard(bool value)
+            {
+                args::refine_boundary = value;
+            }
+
+            ~refine_boundary_guard()
+            {
+                args::refine_boundary = m_saved;
+            }
+
+            refine_boundary_guard(const refine_boundary_guard&)            = delete;
+            refine_boundary_guard& operator=(const refine_boundary_guard&) = delete;
+            refine_boundary_guard(refine_boundary_guard&&)                 = delete;
+            refine_boundary_guard& operator=(refine_boundary_guard&&)      = delete;
+
+          private:
+
+            bool m_saved = args::refine_boundary;
+        };
+
+        // The default prediction, counting its calls.
+        struct counting_prediction
+        {
+            int calls = 0;
+
+            auto operator()(auto& new_field, const auto& old_field)
+            {
+                ++calls;
+                return prediction<1, true>(new_field, old_field);
+            }
+        };
+
+        // Same, but move-only: it cannot be copied into the adaptation of a block.
+        struct move_only_prediction
+        {
+            std::unique_ptr<int> move_only;
+            int* calls;
+
+            auto operator()(auto& new_field, const auto& old_field)
+            {
+                ++*calls;
+                return prediction<1, true>(new_field, old_field);
+            }
+        };
     }
 
     template <typename T>
@@ -168,9 +230,7 @@ namespace samurai
     // level, cells and values bit for bit, periodic or not.
     TYPED_TEST(adapt_initial_condition_test, blocks_give_the_result_of_the_uniform_mesh)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
-#endif
+        SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = TypeParam::value;
         constexpr std::size_t L          = max_level<dim>;
 
@@ -213,9 +273,7 @@ namespace samurai
     // detail::project_cell. No value is a quadrature over a coarse cell.
     TYPED_TEST(adapt_initial_condition_test, values_are_projections_of_the_max_level_averages)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
-#endif
+        SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = TypeParam::value;
         if constexpr (dim < 3)
         {
@@ -273,9 +331,7 @@ namespace samurai
     // A vector field and a Dirichlet condition: the blocks copy the boundary conditions of the field.
     TEST(adapt_initial_condition, vector_field_with_dirichlet)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
-#endif
+        SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = 2;
         auto run                         = [](const initial_condition_blocks& blocks)
         {
@@ -295,7 +351,9 @@ namespace samurai
         EXPECT_TRUE(run({.level = 2, .depth = 2, .halo = 1}) == reference);
     }
 
-    // A domain with a hole, built by a DomainBuilder.
+    // A domain with a hole, built by a DomainBuilder. With a halo of 1, the blocks leave cells of level
+    // level + depth too fine at the hole that the coarsening of the whole mesh completes: the result
+    // differs if that coarsening skips the levels of the blocks.
     TEST(adapt_initial_condition, domain_with_a_hole)
     {
 #ifdef SAMURAI_WITH_MPI
@@ -326,24 +384,48 @@ namespace samurai
     // With --refine-boundary, the blocks keep the boundary at the max level as the uniform mesh does.
     TEST(adapt_initial_condition, refine_boundary)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
-#endif
+        SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = 2;
-        const bool refine_boundary       = args::refine_boundary;
-        args::refine_boundary            = true;
-        const auto f                     = initial_conditions<dim>()[0].second;
-        const auto reference             = adapt<dim>(f, false, min_level, uniform);
+        const refine_boundary_guard guard(true);
+        const auto f         = initial_conditions<dim>()[0].second;
+        const auto reference = adapt<dim>(f, false, min_level, uniform);
         EXPECT_TRUE(adapt<dim>(f, false, min_level, {}) == reference);
         EXPECT_TRUE(adapt<dim>(f, false, min_level, {.level = 2, .depth = 2, .halo = 1}) == reference);
-        args::refine_boundary = refine_boundary;
+    }
+
+    // The blocks call the prediction function of the adaptation, not a copy: one passed as an lvalue is
+    // the caller's object, and a move-only one is accepted.
+    TEST(adapt_initial_condition, prediction_function_is_shared_with_the_blocks)
+    {
+        SKIP_WITH_SEVERAL_PROCESSES();
+        static constexpr std::size_t dim = 2;
+        constexpr initial_condition_blocks blocks{.level = 2, .depth = 2, .halo = 1};
+        const auto f         = initial_conditions<dim>()[1].second;
+        const auto reference = adapt<dim>(f, false, min_level, blocks);
+        auto run             = [&](auto&& prediction_fn)
+        {
+            auto mesh = unit_box_mesh<dim>(make_config<dim>(false, min_level));
+            auto u    = make_scalar_field<double>("u", mesh);
+            make_bc<Neumann<1>>(u, 0.);
+            auto mra_config = samurai::mra_config().epsilon(1e-3);
+            make_MRAdapt(std::forward<decltype(prediction_fn)>(prediction_fn), u).adapt_to_initial_condition(mra_config, f, blocks);
+            return cells_and_values(u);
+        };
+
+        // The move-only function is moved in once and counts every call; the lvalue sees as many calls
+        // only if no block works on a copy of it.
+        int move_only_calls = 0;
+        EXPECT_TRUE(run(move_only_prediction{std::make_unique<int>(), &move_only_calls}) == reference);
+        EXPECT_GT(move_only_calls, 0);
+
+        counting_prediction counting;
+        EXPECT_TRUE(run(counting) == reference);
+        EXPECT_EQ(counting.calls, move_only_calls);
     }
 
     TEST(adapt_initial_condition, rejects_relative_details_and_invalid_blocks)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
-#endif
+        SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = 1;
         auto mesh                        = unit_box_mesh<dim>(make_config<dim>(false, min_level));
         auto u                           = make_scalar_field<double>("u", mesh);
@@ -360,12 +442,19 @@ namespace samurai
         EXPECT_THROW(adaptation.adapt_to_initial_condition(mra_config, f, {.level = 1, .depth = 2}), std::invalid_argument);
     }
 
+    // The halo must hold the prediction stencil radius: a smaller one is rejected before any computation.
+    // The block layout is checked alone, as the boundary ghosts support a radius of 1 only.
+    TEST(adapt_initial_condition, rejects_a_halo_smaller_than_the_prediction_stencil)
+    {
+        EXPECT_THROW(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 1}, 2, 12, 2), std::invalid_argument);
+        EXPECT_TRUE(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 2}, 2, 12, 2).has_value());
+        EXPECT_TRUE(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 1}, 2, 12, 1).has_value());
+    }
+
     // With equal min and max levels, the mesh is uniform and holds the cell averages.
     TEST(adapt_initial_condition, single_level)
     {
-#ifdef SAMURAI_WITH_MPI
-        GTEST_SKIP() << "adapt_to_initial_condition is not implemented with MPI";
-#endif
+        SKIP_WITH_SEVERAL_PROCESSES();
         auto mesh       = unit_box_mesh<1>(mesh_config<1>().min_level(4).max_level(4).disable_args_parse());
         using mesh_id_t = typename decltype(mesh)::mesh_id_t;
         auto u          = make_scalar_field<double>("u", mesh);
