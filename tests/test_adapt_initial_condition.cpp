@@ -3,6 +3,7 @@
 #include <memory>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -227,7 +228,8 @@ namespace samurai
     }
 
     // Whatever the block layout and the start level, the result is that of the uniform mesh at the max
-    // level, cells and values bit for bit, periodic or not.
+    // level, cells and values bit for bit. Not periodic, the domain has a boundary: the automatic layout
+    // computes the uniform mesh, and a layout set by the caller is refused.
     TYPED_TEST(adapt_initial_condition_test, blocks_give_the_result_of_the_uniform_mesh)
     {
         SKIP_WITH_SEVERAL_PROCESSES();
@@ -255,6 +257,11 @@ namespace samurai
                 {
                     for (const auto& blocks : layouts)
                     {
+                        if (!periodic && blocks.level != initial_condition_blocks::automatic)
+                        {
+                            EXPECT_THROW(adapt<dim>(f, periodic, start_level, blocks), std::invalid_argument);
+                            continue;
+                        }
                         const auto result = adapt<dim>(f, periodic, start_level, blocks);
                         EXPECT_TRUE(result.first == reference.first)
                             << name << ", periodic " << periodic << ", start level " << start_level << ", blocks " << blocks.level << " "
@@ -328,17 +335,16 @@ namespace samurai
         }
     }
 
-    // A vector field and a Dirichlet condition: the blocks copy the boundary conditions of the field.
-    TEST(adapt_initial_condition, vector_field_with_dirichlet)
+    // A vector field.
+    TEST(adapt_initial_condition, vector_field)
     {
         SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = 2;
         auto run                         = [](const initial_condition_blocks& blocks)
         {
-            auto mesh = unit_box_mesh<dim>(make_config<dim>(false, min_level));
+            auto mesh = unit_box_mesh<dim>(make_config<dim>(true, min_level));
             auto u    = make_vector_field<double, 2>("u", mesh);
-            make_bc<Dirichlet<1>>(u, 0.5, -1.);
-            auto f = [](const auto& x)
+            auto f    = [](const auto& x)
             {
                 return xt::xtensor_fixed<double, xt::xshape<2>>{std::exp(-50. * sq_dist<dim>(x, {0.4, 0.4, 0.})), x[0] < 0.3 ? 1. : 0.};
             };
@@ -351,37 +357,121 @@ namespace samurai
         EXPECT_TRUE(run({.level = 2, .depth = 2, .halo = 1}) == reference);
     }
 
-    // A domain with a hole, built by a DomainBuilder. With a halo of 1, the blocks leave cells of level
-    // level + depth too fine at the hole that the coarsening of the whole mesh completes: the result
-    // differs if that coarsening skips the levels of the blocks.
-    TEST(adapt_initial_condition, domain_with_a_hole)
+    // The uniform mesh and the blocks on a domain with a boundary. Before blocks were refused there,
+    // these layouts gave fewer cells than the uniform mesh, with the default halo too: around the hole,
+    // 1944 cells instead of 1968 for the blocks of level 4 and depth 2, eps 1e-1, Neumann<1>.
+    auto adapt_with_a_boundary(bool hole, int stencil_radius, const initial_condition_blocks& blocks, double eps, auto make_condition)
+    {
+        static constexpr std::size_t dim = 2;
+        DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+        if (hole)
+        {
+            domain.remove({0.25, 0.25}, {0.75, 0.75});
+        }
+        auto config = mesh_config<dim>().min_level(4).max_level(8).scaling_factor(1.).max_stencil_radius(stencil_radius).disable_args_parse();
+        auto mesh = mra::make_mesh(domain, config);
+        auto u    = make_scalar_field<double>("u", mesh);
+        make_condition(u);
+        auto f = [](const auto& x)
+        {
+            return std::tanh((x[0] - 0.23) / 0.01);
+        };
+        auto mra_config = samurai::mra_config().epsilon(eps);
+        make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, blocks);
+        return cells_and_values(u);
+    }
+
+    // On a domain with a boundary, the outer ghosts come from the coarser levels and depend on cells far
+    // from any block: a layout set by the caller is refused before any computation, and the automatic
+    // one computes the uniform mesh, whatever the boundary conditions.
+    TEST(adapt_initial_condition, blocks_are_refused_on_a_domain_with_a_boundary)
     {
 #ifdef SAMURAI_WITH_MPI
         GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
 #endif
-        static constexpr std::size_t dim = 2;
-        auto run                         = [](const initial_condition_blocks& blocks)
+        auto check = [](int stencil_radius, auto make_condition)
         {
-            DomainBuilder<dim> domain({0., 0.}, {1., 1.});
-            domain.remove({0.25, 0.25}, {0.75, 0.75});
-            auto mesh = mra::make_mesh(domain, mesh_config<dim>().min_level(4).max_level(8).scaling_factor(1.).disable_args_parse());
-            auto u    = make_scalar_field<double>("u", mesh);
-            make_bc<Neumann<1>>(u, 0.);
-            auto f = [](const auto& x)
+            for (bool hole : {false, true})
             {
-                return std::tanh((x[0] - 0.6) / 0.01);
-            };
-            auto mra_config = samurai::mra_config().epsilon(1e-3);
-            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, blocks);
-            return cells_and_values(u);
+                for (double eps : {1e-1, 1e-3})
+                {
+                    const auto reference = adapt_with_a_boundary(hole, stencil_radius, uniform, eps, make_condition);
+                    EXPECT_TRUE(adapt_with_a_boundary(hole, stencil_radius, {}, eps, make_condition) == reference);
+                    for (const initial_condition_blocks blocks : {
+                             initial_condition_blocks{.level = 4, .depth = 2},
+                             initial_condition_blocks{.level = 2, .depth = 4, .halo = 6},
+                             initial_condition_blocks{.level = 3, .depth = 3, .halo = 1}
+                    })
+                    {
+                        EXPECT_THROW(adapt_with_a_boundary(hole, stencil_radius, blocks, eps, make_condition), std::invalid_argument);
+                    }
+                }
+            }
         };
-        const auto reference = run(uniform);
-        EXPECT_TRUE(run({}) == reference);
-        EXPECT_TRUE(run({.level = 2, .depth = 4, .halo = 1}) == reference);
-        EXPECT_TRUE(run({.level = 3, .depth = 3, .halo = 1}) == reference);
+        check(1,
+              [](auto& u)
+              {
+                  make_bc<Neumann<1>>(u, 0.);
+              });
+        check(1,
+              [](auto& u)
+              {
+                  make_bc<Dirichlet<1>>(u, 1.);
+              });
+        check(2,
+              [](auto& u)
+              {
+                  make_bc<Dirichlet<2>>(u, 1.);
+              });
+        check(3,
+              [](auto& u)
+              {
+                  make_bc<Dirichlet<3>>(u, 1.);
+              });
+        check(4,
+              [](auto& u)
+              {
+                  make_bc<Dirichlet<4>>(u, 1.);
+              });
     }
 
-    // With --refine-boundary, the blocks keep the boundary at the max level as the uniform mesh does.
+    // Periodic in every direction, a domain with a hole still has a boundary. DomainBuilder is not
+    // periodic: the domain is the cells of level 4 of the unit square but a square hole.
+    TEST(adapt_initial_condition, a_hole_is_a_boundary_of_a_periodic_domain)
+    {
+        SKIP_WITH_SEVERAL_PROCESSES();
+        static constexpr std::size_t dim = 2;
+        CellList<dim> cells;
+        for (int j = 0; j < 16; ++j)
+        {
+            if (j >= 4 && j < 12)
+            {
+                cells[4][{j}].add_interval({0, 4});
+                cells[4][{j}].add_interval({12, 16});
+            }
+            else
+            {
+                cells[4][{j}].add_interval({0, 16});
+            }
+        }
+        auto mesh = mra::make_mesh(cells, mesh_config<dim>().min_level(4).max_level(7).periodic(true).disable_args_parse());
+        auto u    = make_scalar_field<double>("u", mesh);
+        make_bc<Neumann<1>>(u, 0.);
+        auto mra_config = samurai::mra_config().epsilon(1e-3);
+        const auto f    = initial_conditions<dim>()[1].second;
+        try
+        {
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, {.level = 3, .depth = 2});
+            ADD_FAILURE() << "blocks accepted on a domain with a hole";
+        }
+        catch (const std::invalid_argument& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("without boundary"), std::string::npos) << e.what();
+        }
+    }
+
+    // With --refine-boundary, the automatic layout keeps the boundary at the max level as the uniform
+    // mesh does.
     TEST(adapt_initial_condition, refine_boundary)
     {
         SKIP_WITH_SEVERAL_PROCESSES();
@@ -390,7 +480,6 @@ namespace samurai
         const auto f         = initial_conditions<dim>()[0].second;
         const auto reference = adapt<dim>(f, false, min_level, uniform);
         EXPECT_TRUE(adapt<dim>(f, false, min_level, {}) == reference);
-        EXPECT_TRUE(adapt<dim>(f, false, min_level, {.level = 2, .depth = 2, .halo = 1}) == reference);
     }
 
     // The blocks call the prediction function of the adaptation, not a copy: one passed as an lvalue is
@@ -401,12 +490,11 @@ namespace samurai
         static constexpr std::size_t dim = 2;
         constexpr initial_condition_blocks blocks{.level = 2, .depth = 2, .halo = 1};
         const auto f         = initial_conditions<dim>()[1].second;
-        const auto reference = adapt<dim>(f, false, min_level, blocks);
+        const auto reference = adapt<dim>(f, true, min_level, blocks);
         auto run             = [&](auto&& prediction_fn)
         {
-            auto mesh = unit_box_mesh<dim>(make_config<dim>(false, min_level));
-            auto u    = make_scalar_field<double>("u", mesh);
-            make_bc<Neumann<1>>(u, 0.);
+            auto mesh       = unit_box_mesh<dim>(make_config<dim>(true, min_level));
+            auto u          = make_scalar_field<double>("u", mesh);
             auto mra_config = samurai::mra_config().epsilon(1e-3);
             make_MRAdapt(std::forward<decltype(prediction_fn)>(prediction_fn), u).adapt_to_initial_condition(mra_config, f, blocks);
             return cells_and_values(u);
@@ -427,7 +515,7 @@ namespace samurai
     {
         SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = 1;
-        auto mesh                        = unit_box_mesh<dim>(make_config<dim>(false, min_level));
+        auto mesh                        = unit_box_mesh<dim>(make_config<dim>(true, min_level));
         auto u                           = make_scalar_field<double>("u", mesh);
         auto adaptation                  = make_MRAdapt(u);
         const auto f                     = initial_conditions<dim>()[0].second;
@@ -446,9 +534,19 @@ namespace samurai
     // The block layout is checked alone, as the boundary ghosts support a radius of 1 only.
     TEST(adapt_initial_condition, rejects_a_halo_smaller_than_the_prediction_stencil)
     {
-        EXPECT_THROW(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 1}, 2, 12, 2), std::invalid_argument);
-        EXPECT_TRUE(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 2}, 2, 12, 2).has_value());
-        EXPECT_TRUE(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 1}, 2, 12, 1).has_value());
+        EXPECT_THROW(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 1}, 2, 12, 2, false), std::invalid_argument);
+        EXPECT_TRUE(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 2}, 2, 12, 2, false).has_value());
+        EXPECT_TRUE(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 1}, 2, 12, 1, false).has_value());
+    }
+
+    // On a domain with a boundary, the automatic layout gives no block and a layout set by the caller
+    // is refused, whatever its halo.
+    TEST(adapt_initial_condition, resolves_no_block_on_a_domain_with_a_boundary)
+    {
+        EXPECT_FALSE(detail::resolve_initial_condition_blocks({}, 2, 12, 1, true).has_value());
+        EXPECT_FALSE(detail::resolve_initial_condition_blocks({.halo = 6}, 2, 12, 1, true).has_value());
+        EXPECT_THROW(detail::resolve_initial_condition_blocks({.level = 2, .depth = 3, .halo = 6}, 2, 12, 1, true), std::invalid_argument);
+        EXPECT_THROW(detail::resolve_initial_condition_blocks({.depth = 3}, 2, 12, 1, true), std::invalid_argument);
     }
 
     // With equal min and max levels, the mesh is uniform and holds the cell averages.

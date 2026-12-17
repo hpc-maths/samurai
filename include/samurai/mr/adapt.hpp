@@ -113,12 +113,15 @@ namespace samurai
     ///
     /// The halo carries the cells that the decisions of the block read: the details of the cells next
     /// to the block, through the prediction stencil, and the graduation. It must hold at least the
-    /// prediction stencil radius, the minimal halo away from the boundary of the domain when the
-    /// prediction stencil radius and the graduation width are 1; the call checks this bound first.
-    /// Near the boundary, the stencils of the boundary conditions read deeper: the default halo, 3,
-    /// leaves room for them, and the coarsening of the whole mesh goes over the levels of the blocks
-    /// again, which completes the cells that a smaller halo leaves too fine there. Once the blocks are
-    /// assembled, a mesh that is not graded means a halo too small and throws std::invalid_argument.
+    /// prediction stencil radius, the minimal halo when the prediction stencil radius and the
+    /// graduation width are 1; the call checks this bound first. Once the blocks are assembled, a mesh
+    /// that is not graded means a halo too small and throws std::invalid_argument.
+    ///
+    /// Blocks need a domain without boundary: periodic in every direction, without hole. At a
+    /// boundary, the details read outer ghosts that the boundary conditions fill from the ghosts of
+    /// the coarser levels, down to min_level - 1, so they depend on cells arbitrarily far from the
+    /// block and no halo holds them. On a domain with a boundary, an automatic layout computes the
+    /// uniform mesh at the max level, and a layout set by the caller throws std::invalid_argument.
     struct initial_condition_blocks
     {
         static constexpr std::size_t automatic = std::numeric_limits<std::size_t>::max();
@@ -136,17 +139,32 @@ namespace samurai
         /// block, 2^(dim (max_level - level)) cells, with the level level + depth - 1, 2^(dim (level +
         /// depth - 1)) cells.
         /// @param min_halo the smallest halo, the prediction stencil radius
-        /// @throws std::invalid_argument if the members set by the caller give no layout, or if the halo is
-        ///         smaller than `min_halo` or than one cell
+        /// @param bounded whether the domain has a boundary, where blocks cannot give the result of the
+        ///        uniform mesh
+        /// @throws std::invalid_argument if the members set by the caller give no layout, if they ask for
+        ///         blocks on a domain with a boundary, or if the halo is smaller than `min_halo` or than
+        ///         one cell
         SAMURAI_INLINE std::optional<initial_condition_blocks> resolve_initial_condition_blocks(const initial_condition_blocks& blocks,
                                                                                                 std::size_t min_level,
                                                                                                 std::size_t max_level,
-                                                                                                std::size_t min_halo)
+                                                                                                std::size_t min_halo,
+                                                                                                bool bounded)
         {
             constexpr std::size_t automatic = initial_condition_blocks::automatic;
             if (blocks.level == 0)
             {
                 return std::nullopt;
+            }
+            if (bounded)
+            {
+                if (blocks.level == automatic && blocks.depth == automatic)
+                {
+                    return std::nullopt;
+                }
+                throw std::invalid_argument(
+                    "initial_condition_blocks: blocks need a domain without boundary, periodic in every direction and without hole; "
+                    "at a boundary, the outer ghosts that the details read depend on cells far from the block. Leave the level and "
+                    "the depth automatic to compute the uniform mesh at the max level.");
             }
             if (blocks.halo < std::max(min_halo, std::size_t{1}))
             {
@@ -223,9 +241,11 @@ namespace samurai
         /// the computation.
         ///
         /// The current mesh gives the domain only: its cells, its start level in particular, do not
-        /// change the result. The levels from `blocks.level + blocks.depth` to the max level are computed
-        /// one block at a time, the coarser ones on the mesh assembled from the blocks, so that the peak
-        /// memory is far below that of the uniform mesh; see initial_condition_blocks.
+        /// change the result. On a domain without boundary, the levels from `blocks.level +
+        /// blocks.depth` to the max level are computed one block at a time, the coarser ones on the mesh
+        /// assembled from the blocks, so that the peak memory is far below that of the uniform mesh; on
+        /// a domain with a boundary, the uniform mesh at the max level is computed. See
+        /// initial_condition_blocks.
         ///
         /// `initial_condition` is called at every quadrature point of every cell of the max level, and
         /// again at those of the halos of the blocks. It must be pure: a point gives the same value
@@ -241,9 +261,9 @@ namespace samurai
         /// @param quadrature the Gauss-Legendre quadrature of the cell averages
         /// @param blocks the block layout
         /// @throws std::invalid_argument if `config` uses relative details, which depend on the mesh,
-        ///         if `blocks` gives no layout, or if its halo is too small: smaller than the prediction
-        ///         stencil radius, checked first, or giving an assembled mesh that is not graded, checked
-        ///         once all the blocks are computed
+        ///         if `blocks` gives no layout, if it sets a layout on a domain with a boundary, or if its
+        ///         halo is too small: smaller than the prediction stencil radius, checked first, or giving
+        ///         an assembled mesh that is not graded, checked once all the blocks are computed
         /// @throws std::runtime_error with more than one MPI process
         template <class InitialCondition, std::size_t quadrature_degree>
         void adapt_to_initial_condition(mra_config& config,
@@ -322,6 +342,9 @@ namespace samurai
             indices_t indices;
             Value value;
         };
+
+        /// Whether the domain has a boundary: a direction that is not periodic, or a hole.
+        bool domain_has_a_boundary() const;
 
         /// The translations of the domain that bring its cells across a periodic boundary next to it, the
         /// identity included.
@@ -480,7 +503,7 @@ namespace samurai
         const std::size_t max_level = mesh.max_level();
 
         constexpr auto prediction_radius = static_cast<std::size_t>(mesh_t::config_t::prediction_stencil_radius);
-        if (const auto layout = detail::resolve_initial_condition_blocks(blocks, min_level, max_level, prediction_radius))
+        if (const auto layout = detail::resolve_initial_condition_blocks(blocks, min_level, max_level, prediction_radius, domain_has_a_boundary()))
         {
             assemble_blocks(cfg, initial_condition, quadrature, *layout);
         }
@@ -499,9 +522,8 @@ namespace samurai
                               m_fields[cell] = cell_average(quadrature, cell, initial_condition);
                           });
         }
-        // From the max level again, after blocks too. The levels that the blocks decided are only
-        // confirmed, in one pass each, but near a boundary of the domain a block can leave cells of level
-        // level + depth that the whole mesh coarsens: these passes complete them.
+        // From the max level again, after blocks too: the levels that the blocks decided take one
+        // confirming pass each.
         coarsen_level_by_level(cfg, min_level + 1);
     }
 
@@ -557,6 +579,37 @@ namespace samurai
         {
             m_fields[cell_t(mesh.origin_point(), mesh.scaling_factor(), cell.level, cell.indices, mesh.get_index(cell.level, cell.indices))] = cell.value;
         }
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    bool Adapt<enlarge_, PredictionFn, TField, TFields...>::domain_has_a_boundary() const
+    {
+        using lca_type = typename mesh_t::lca_type;
+        using box_t    = Box<coord_index_t, dim>;
+        using point_t  = typename box_t::point_t;
+
+        const auto& mesh   = m_fields.mesh();
+        const auto& domain = mesh.domain();
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            if (!mesh.is_periodic(d))
+            {
+                return true;
+            }
+        }
+        // Periodic in every direction, the domain still has a boundary around a hole: it is not its
+        // bounding box.
+        const auto min_indices = domain.min_indices();
+        const auto max_indices = domain.max_indices();
+        point_t lo;
+        point_t hi;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            lo[d] = min_indices[d];
+            hi[d] = max_indices[d];
+        }
+        lca_type bounding_box(domain.level(), box_t{lo, hi});
+        return !difference(bounding_box, domain).empty();
     }
 
     template <bool enlarge_, class PredictionFn, class TField, class... TFields>

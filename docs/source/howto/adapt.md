@@ -69,9 +69,10 @@ The result is the one of the uniform mesh at the maximum level, cells and values
 
 The criterion only reads values that depend on the initial condition and on the cell, so the result depends neither on the start level nor on the order of the computation.
 The current mesh only gives the domain.
-The call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
+On a domain without boundary, periodic in every direction and without hole, the call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
+On a domain with a boundary, it builds the uniform mesh at the maximum level: near a boundary, the adaptation reads ghosts that the boundary conditions fill from the coarser levels, which depend on cells far from any block.
 
-Run the example, which builds the mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
+Run the example, which builds a periodic mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
 
 ```bash
 ./mr_adapt_initial_condition
@@ -90,7 +91,7 @@ Keep these points in mind:
 - The details must be absolute: with `relative_detail(true)` or `--mr-rel-detail`, which normalise them over the current mesh, the call throws `std::invalid_argument`.
 - The default quadrature is exact for polynomials of degree $2(2s+1)+1$, with $s$ the prediction stencil radius: 4 points per direction for $s = 1$. To choose another one, pass a `samurai::GaussLegendre<degree>` object after the callable: `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<5>{})`.
 - The block layout, a `samurai::initial_condition_blocks` passed last, sets the memory and the time of the call, never its result. The default suits most cases; `{.level = 0}` builds the uniform mesh instead.
-  A halo smaller than the prediction stencil radius throws `std::invalid_argument` before any computation; so does, once the blocks are computed, a halo that gives a mesh that is not graded.
+  A layout with a level or a depth set on a domain with a boundary, or a halo smaller than the prediction stencil radius, throws `std::invalid_argument` before any computation; so does, once the blocks are computed, a halo that gives a mesh that is not graded.
 - `max_iterations` is not read: each level is coarsened until it stops changing. The mesh can therefore differ slightly from the one of `MRadaptation(mra_config)` from the same uniform mesh, which stops after `max_level - min_level` passes.
 - The domain is the one of the mesh, built at its start level: a box whose corners do not fall on the cells of that level is rounded to them.
 - The call is not implemented with several MPI processes: it throws `std::runtime_error`.
