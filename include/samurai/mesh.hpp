@@ -1530,9 +1530,10 @@ namespace samurai
             return;
         }
         // send/recv the meshes of the neighbouring subdomains
-        exchange_same_with_neighbours(
+        detail::exchange_same_with_neighbours(
+            detail::world_neighbour_exchange_context(),
             m_mpi_neighbourhood,
-            NeighbourMessageTag::receiver_rank(),
+            detail::NeighbourMessageTag::receiver_rank(),
             [&](auto& oa)
             {
                 oa << derived_cast();
@@ -1569,9 +1570,10 @@ namespace samurai
             return;
         }
         // send/recv the subdomains of the neighbours
-        exchange_same_with_neighbours(
+        detail::exchange_same_with_neighbours(
+            detail::world_neighbour_exchange_context(),
             m_mpi_neighbourhood,
-            NeighbourMessageTag::receiver_rank(),
+            detail::NeighbourMessageTag::receiver_rank(),
             [&](auto& oa)
             {
                 oa << derived_cast().m_subdomain;
@@ -1704,7 +1706,11 @@ namespace samurai
             neighbour.mesh.clear_entry_tables(); // the cells were received in place
         };
 
-        exchange_with_neighbours(m_mpi_neighbourhood, NeighbourMessageTag::receiver_rank(), write, read);
+        detail::exchange_with_neighbours(detail::world_neighbour_exchange_context(),
+                                         m_mpi_neighbourhood,
+                                         detail::NeighbourMessageTag::receiver_rank(),
+                                         write,
+                                         read);
         m_neighbour_meshes = NeighbourMeshExtent::halo;
 #endif
     }
@@ -1744,9 +1750,10 @@ namespace samurai
             check_neighbour_geometry_kept();
             return;
         }
-        exchange_same_with_neighbours(
+        detail::exchange_same_with_neighbours(
+            detail::world_neighbour_exchange_context(),
             m_mpi_neighbourhood,
-            NeighbourMessageTag::receiver_rank(),
+            detail::NeighbourMessageTag::receiver_rank(),
             [&](auto& oa)
             {
                 oa << derived_cast()[mesh_id];
