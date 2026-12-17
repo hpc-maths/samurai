@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <concepts>
 #include <limits>
 #include <optional>
@@ -131,6 +132,15 @@ namespace samurai
         std::size_t depth = automatic;
         std::size_t halo  = 3;
     };
+
+    namespace detail
+    {
+        /// The threshold of the details of the families whose children are at `level`.
+        SAMURAI_INLINE double level_epsilon(double epsilon, std::size_t dim, std::size_t max_level, std::size_t level)
+        {
+            return std::ldexp(epsilon, -static_cast<int>(dim * (max_level - level)));
+        }
+    }
 
     namespace detail
     {
@@ -928,8 +938,7 @@ namespace samurai
         // they already carry.
         for (std::size_t level = pass.first_level; level <= pass.last_level; ++level)
         {
-            std::size_t exponent = dim * (max_level - level);
-            double eps_l         = cfg.epsilon() / (1 << exponent);
+            const double eps_l = detail::level_epsilon(cfg.epsilon(), dim, max_level, level);
 
             auto subset_1 = intersection(mesh[mesh_id_t::cells][level], mesh[mesh_id_t::all_cells][level - 1]).on(level - 1);
 
