@@ -24,7 +24,10 @@ from docutils.parsers.rst import directives
 from sphinx.transforms import SphinxTransform
 from sphinx.util.docutils import SphinxDirective
 
-KINDS = {"definition": "Definition", "remark": "Remark"}
+from localized import text
+
+# The directives, and the key of their label in localized.TEXTS.
+KINDS = ("definition", "remark")
 
 
 class statement(nodes.General, nodes.Element):
@@ -75,7 +78,7 @@ class NumberStatements(SphinxTransform):
     def apply(self, **kwargs):
         std = self.env.domains["std"]
         for number, node in enumerate(self.document.findall(statement), start=1):
-            name = KINDS[node["kind"]]
+            name = text(self.config.language, node["kind"])
             node["number"] = number
             for label in node.findall(statement_label):
                 label += nodes.Text(f"{name} {number}.")

@@ -190,7 +190,7 @@ To run Sphinx alone, call `sphinx-build -b html source build/html` from `docs/`.
 It reuses the Doxygen XML in `docs/xml/`, so run `make html` again after you change a header.
 When `docs/xml/` does not exist, `conf.py` runs Doxygen first; without Doxygen, the build goes on with a warning and empty API pages.
 
-Every pull request also gets a Read the Docs preview, linked from the checks of the pull request.
+Every pull request also gets two Read the Docs previews, linked from the checks of the pull request: `hpc-math-samurai` for the English site, `samurai-fr` for the French one.
 
 ### Compile the documentation snippets
 
@@ -425,6 +425,92 @@ No hook formats or lints the Python files (`docs/source/conf.py`, `docs/source/_
 Format the code you write with black at a line length of 100, and give every public function and class a docstring.
 Follow the PEP 257 layout already used in the repository: a class docstring follows its `class` line with no blank line, and a multi-line summary starts on the first line.
 Write the first line of a new function or method docstring in the imperative ("Draw the mesh ...", "Raise ..."), even though older docstrings start with "The ...".
+
+## Translate the documentation
+
+The documentation exists in English and in French, and either language can be edited: a change in one is translated into the other.
+The English pages are in `docs/source/`.
+The French pages are in `docs/fr/`, at the same paths, and only for the pages that are translated: a page without a French file shows in English on the French site.
+
+### Build the French site
+
+From `docs/`, in the `samurai-doc` environment:
+
+```bash
+sphinx-build -b html -W --keep-going -c fr source build/html-fr
+```
+
+The build reads `docs/source` with the configuration of `docs/fr/conf.py`, and reads each translated page from `docs/fr/` instead.
+The extensions write their own words (plate numbers, the search field) in the language of the build; they come from `docs/source/_ext/localized.py`.
+
+### Change a page
+
+Edit the page in the language you write best, English or French, then translate the change on your machine before you commit, from the root of the repository:
+
+```bash
+python docs/tools/sync_translations.py check   # what changed, offline
+python docs/tools/sync_translations.py sync    # translate it
+```
+
+Review the translation in `git diff` and commit both languages together.
+The CI does not translate: its `docs` job runs `check` and fails while one language is behind the other.
+
+`sync` uses the `claude` command, signed in to Claude Code.
+To call the Claude API instead, install its client with `pip install --require-hashes -r docs/tools/requirements-translation.txt`, set `ANTHROPIC_API_KEY` and add `--backend anthropic`.
+
+### How the sync works
+
+The two versions of a page have the same blocks in the same order: headings, paragraphs, lists, directives, code blocks.
+`docs/i18n/fr.lock.json` stores the fingerprint of every block, in both languages, as it was at the last sync.
+The sync compares each page with the lock: a block changed in one language is translated into the other, and a code block is copied as is.
+The translator gets the translation it replaces, and changes only what the new source requires, so the diff of a one-sentence change is one sentence.
+
+Every translated block keeps the structure of its source (headings, paragraphs, list items, table cells), its code, math, substitutions and raw HTML, the targets of its links, images and roles, and the options of its directives.
+The sync checks it on the tokens of the MyST parser, and the CI does too (`check`, in the `docs` job), so a translation can drop neither a formula, nor a reference, nor a list item.
+Only the directives listed in `PROSE_DIRECTIVES` (`docs/tools/doc_i18n/markdown.py`) are translated, with their argument when it is a title and their `alt` and `caption` options; any other directive is copied as is.
+Add a new directive that holds prose to that list.
+The French headings keep the anchors of their English title, so `page.md#section` links and the language switch keep working.
+
+The terms come from `docs/i18n/glossary.toml`, which follows `CONTEXT.md`; add a term there before you translate pages that use it.
+
+### Resolve a conflict
+
+When the same block changed in both languages since the last sync, the sync stops for that page and names the blocks.
+Undo one of the two changes, or keep one side and translate it again into the other:
+
+```bash
+python docs/tools/sync_translations.py sync --prefer fr index.md
+```
+
+When you edited both languages yourself and they agree, or fixed a translation by hand, record the page as it is:
+
+```bash
+python docs/tools/sync_translations.py record index.md
+```
+
+### Translate a new page
+
+A new English page shows in English on the French site until it is translated:
+
+```bash
+python docs/tools/sync_translations.py add howto/mesh.md
+```
+
+A page written in French first goes to `docs/fr/`, then `add howto/new_page.md --from fr` writes its English version in `docs/source/`.
+`add --all --jobs 6` translates every page that has no translation yet, six at a time.
+`add` never overwrites a page: when both versions already exist, `record` the page instead.
+
+### Delete or rename a page
+
+Delete or rename the page in both languages, then tell the lock:
+
+```bash
+git mv docs/source/howto/old.md docs/source/howto/new.md
+git mv docs/fr/howto/old.md docs/fr/howto/new.md
+python docs/tools/sync_translations.py record howto/old.md howto/new.md
+```
+
+`record` drops from the lock a page whose two versions are gone, and records a page whose two versions are there.
 
 ## Check your changes with pre-commit
 

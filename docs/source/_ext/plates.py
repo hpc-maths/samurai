@@ -48,6 +48,8 @@ from docutils.parsers.rst import directives
 from samurai_figures import FIGURES, draw
 from samurai_figures.registry import DIAGRAM_WIDTH, PLATE_WIDTH
 from samurai_figures.static_svg import THEME_CSS, load
+
+from localized import text
 from sphinx.transforms import SphinxTransform
 from sphinx.util.docutils import SphinxDirective
 
@@ -204,7 +206,7 @@ class NumberPlates(SphinxTransform):
                 std.labels[node["label"]] = (
                     self.env.docname,
                     node["ids"][0],
-                    f"Plate {number} ({node['title']})",
+                    f"{text(self.config.language, 'plate', n=number)} ({node['title']})",
                 )
                 std.anonlabels[node["label"]] = (self.env.docname, node["ids"][0])
         for node in self.document.findall(diagram):
@@ -214,12 +216,13 @@ class NumberPlates(SphinxTransform):
 
 def visit_plate_html(self, node):
     n = node["number"]
+    language = self.config.language
     panels = node["panels"]
     self.body.append(self.starttag(node, "figure"))
     self.body.append('<div class="sm-plate-frame"><div class="sm-plate-inner">')
     self.body.append(
         f'<div class="sm-plate-head"><span class="sm-plate-title">{escape(node["title"])}</span>'
-        f'<span class="sm-plate-number">Plate {n}</span></div>'
+        f'<span class="sm-plate-number">{text(language, "plate", n=n)}</span></div>'
     )
     if panels:
         self.body.append(f'<div class="sm-plate-art">{node["svg"]}</div>')
@@ -237,17 +240,17 @@ def visit_plate_html(self, node):
     else:
         # Without panels, the drawing scrolls sideways inside the frame on narrow screens.
         self.body.append(
-            '<p class="sm-plate-hint" aria-hidden="true">Scroll sideways to see the whole plate</p>'
+            f'<p class="sm-plate-hint" aria-hidden="true">{text(language, "plate_scroll")}</p>'
         )
         self.body.append(
             '<div class="sm-plate-art sm-plate-scroll" tabindex="0" role="region"'
-            f' aria-label="Plate {n}">{node["svg"]}</div>'
+            f' aria-label="{text(language, "plate", n=n)}">{node["svg"]}</div>'
         )
     self.body.append("</div></div>\n")
     one = " sm-plate-legend-one" if node["columns"] == 1 else ""
     self.body.append(
-        '<figcaption class="sm-plate-legend"><p class="sm-plate-legend-title">Explanation of Plate'
-        f' {n}</p><div class="sm-plate-legend-cols{one}">\n'
+        '<figcaption class="sm-plate-legend"><p class="sm-plate-legend-title">'
+        f'{text(language, "plate_explanation", n=n)}</p><div class="sm-plate-legend-cols{one}">\n'
     )
 
 
@@ -258,12 +261,13 @@ def depart_plate_html(self, _node):
 def visit_diagram_html(self, node):
     self.body.append(self.starttag(node, "figure"))
     # On narrow screens the drawing keeps a legible size and scrolls sideways.
+    language = self.config.language
     self.body.append(
-        '<p class="sm-diagram-hint" aria-hidden="true">Scroll sideways to see the whole figure</p>'
+        f'<p class="sm-diagram-hint" aria-hidden="true">{text(language, "figure_scroll")}</p>'
     )
     self.body.append(
         '<div class="sm-diagram-art" tabindex="0" role="region"'
-        f' aria-label="Figure">{node["svg"]}</div>'
+        f' aria-label="{text(language, "figure")}">{node["svg"]}</div>'
     )
     if node.children:
         self.body.append("<figcaption>")

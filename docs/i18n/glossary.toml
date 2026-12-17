@@ -1,0 +1,193 @@
+# The terms of the French documentation, read by docs/tools/sync_translations.py
+# and given to the translator with every request, in both directions.
+#
+# Each [[term]] pairs an English term with its French term; the note says what
+# to avoid. The English terms and their meaning follow the project glossary
+# (CONTEXT.md): bare "projection" and "operator" are never used, and stencils
+# are measured by their radius. Each [[rule]] is a style rule for the pages
+# written in its language.
+#
+# Change a term here, then retranslate the pages that use it: the translator
+# does not revisit a block that did not change.
+
+[[term]]
+en = "level"
+fr = "niveau"
+note = "never résolution, profondeur, couche"
+
+[[term]]
+en = "interval"
+fr = "intervalle"
+note = "never plage, segment"
+
+[[term]]
+en = "cell"
+fr = "cellule"
+note = "never élément, maille, voxel"
+
+[[term]]
+en = "box"
+fr = "boîte"
+note = "a hyperrectangle in real coordinates; never rectangle englobant"
+
+[[term]]
+en = "domain"
+fr = "domaine"
+
+[[term]]
+en = "mesh"
+fr = "maillage"
+note = "never grille, arbre"
+
+[[term]]
+en = "mesh id"
+fr = "identifiant de maillage (mesh id)"
+note = "give the English term in parentheses at its first use on a page"
+
+[[term]]
+en = "level cell array"
+fr = "tableau de cellules d'un niveau (level cell array)"
+
+[[term]]
+en = "cell array"
+fr = "tableau de cellules (cell array)"
+
+[[term]]
+en = "cell list"
+fr = "liste de cellules (cell list)"
+
+[[term]]
+en = "real cell"
+fr = "cellule réelle"
+note = "never feuille, cellule active"
+
+[[term]]
+en = "ghost"
+fr = "cellule fantôme"
+note = "never halo, cellule de garde"
+
+[[term]]
+en = "set expression"
+fr = "expression ensembliste"
+note = "never sous-ensemble, vue"
+
+[[term]]
+en = "set algebra"
+fr = "algèbre d'ensembles"
+
+[[term]]
+en = "set projection"
+fr = "projection d'ensemble"
+note = "never projection alone"
+
+[[term]]
+en = "field projection"
+fr = "projection de champ"
+note = "never projection alone, never moyenne"
+
+[[term]]
+en = "traversal"
+fr = "parcours"
+
+[[term]]
+en = "adaptation"
+fr = "adaptation"
+note = "never remaillage, raffinement for adaptation in general"
+
+[[term]]
+en = "multiresolution"
+fr = "multirésolution"
+
+[[term]]
+en = "detail"
+fr = "détail"
+note = "never coefficient d'ondelette, erreur"
+
+[[term]]
+en = "graduation"
+fr = "graduation"
+note = "a graded mesh is un maillage gradué; never équilibrage, lissage"
+
+[[term]]
+en = "prediction"
+fr = "prédiction"
+note = "never interpolation"
+
+[[term]]
+en = "reconstruction"
+fr = "reconstruction"
+
+[[term]]
+en = "field"
+fr = "champ"
+note = "never variable, tableau, inconnue"
+
+[[term]]
+en = "component"
+fr = "composante"
+
+[[term]]
+en = "stencil"
+fr = "stencil"
+note = "kept in English, masculine: le stencil"
+
+[[term]]
+en = "stencil radius"
+fr = "rayon du stencil"
+note = "never largeur du stencil"
+
+[[term]]
+en = "ghost width"
+fr = "largeur de fantômes"
+
+[[term]]
+en = "discrete operator"
+fr = "opérateur discret"
+note = "never opérateur alone"
+
+[[term]]
+en = "subset operator"
+fr = "opérateur sur sous-ensemble"
+note = "never opérateur alone"
+
+[[term]]
+en = "scheme"
+fr = "schéma"
+
+[[term]]
+en = "flux"
+fr = "flux"
+
+[[term]]
+en = "subdomain"
+fr = "sous-domaine"
+note = "never partition"
+
+[[term]]
+en = "load balancing"
+fr = "équilibrage de charge"
+
+[[term]]
+en = "plate"
+fr = "planche"
+note = "a full-width illustration with its legend"
+
+[[term]]
+en = "how-to guide"
+fr = "guide pratique"
+
+[[term]]
+en = "header-only library"
+fr = "bibliothèque header-only"
+
+[[rule]]
+lang = "fr"
+text = "Address the reader with vous, and use the imperative (vous form) for steps."
+
+[[rule]]
+lang = "fr"
+text = "Use French typographic quotes « » with a space inside; plain spaces elsewhere, never non-breaking characters."
+
+[[rule]]
+lang = "fr"
+text = "Keep C++ names, command names and option names in English, as code."
