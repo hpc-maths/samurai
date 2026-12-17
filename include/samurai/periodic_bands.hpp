@@ -46,8 +46,8 @@ namespace samurai::detail
             using box_t               = Box<value_t, Mesh::dim>;
             constexpr std::size_t dim = Mesh::dim;
 
-            const auto& min_indices   = mesh.domain_min_indices();
-            const auto& max_indices   = mesh.domain_max_indices();
+            const auto min_indices    = mesh.domain_min_indices();
+            const auto max_indices    = mesh.domain_max_indices();
             const std::size_t delta_l = mesh.max_level() - level;
             const auto ghost_width    = mesh.ghost_width();
 

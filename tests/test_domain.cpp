@@ -4,6 +4,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 
 #include <samurai/algorithm.hpp>
 #include <samurai/mr/mesh.hpp>
@@ -210,10 +211,21 @@ namespace samurai
         EXPECT_EQ(mesh.domain_min_indices(), min_indices);
         EXPECT_EQ(mesh.domain_max_indices(), max_indices);
 
-        // A mesh built from another one shares its domain, bounds included.
-        using mesh_id_t = typename decltype(mesh)::mesh_id_t;
-        const decltype(mesh) new_mesh(mesh[mesh_id_t::cells], mesh);
-        EXPECT_EQ(&new_mesh.domain_min_indices(), &mesh.domain_min_indices());
+        // A mesh built from another one has the same bounds.
+        using mesh_t    = std::decay_t<decltype(mesh)>;
+        using mesh_id_t = typename mesh_t::mesh_id_t;
+        mesh_t new_mesh(mesh[mesh_id_t::cells], mesh);
+        EXPECT_EQ(new_mesh.domain_min_indices(), min_indices);
+        EXPECT_EQ(new_mesh.domain_max_indices(), max_indices);
+
+        // Changing the domain replaces it, possibly destroying the former one: the bounds read
+        // before stay valid, and the new domain has the same.
+        const auto min_before = new_mesh.domain_min_indices();
+        new_mesh.box_like();
+        new_mesh.set_scaling_factor(0.5);
+        EXPECT_EQ(min_before, min_indices);
+        EXPECT_EQ(new_mesh.domain_min_indices(), min_indices);
+        EXPECT_EQ(new_mesh.domain_max_indices(), max_indices);
     }
 
     TEST(domain, periodic_shift_is_the_extent_of_the_domain_at_each_level)

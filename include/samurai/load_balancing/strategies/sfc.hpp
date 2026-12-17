@@ -49,8 +49,8 @@ namespace samurai::load_balancing
 
         if constexpr (requires { mesh.domain_min_indices(); })
         {
-            const auto& domain_min = mesh.domain_min_indices();
-            const auto& domain_max = mesh.domain_max_indices();
+            const auto domain_min = mesh.domain_min_indices();
+            const auto domain_max = mesh.domain_max_indices();
             for (std::size_t d = 0; d < dim; ++d)
             {
                 global_min[d] = domain_min[d];

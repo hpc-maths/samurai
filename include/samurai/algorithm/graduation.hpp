@@ -882,10 +882,12 @@ namespace samurai
     {
         const auto domain_extent = [&]()
         {
+            const auto min = mesh.domain_min_indices();
+            const auto max = mesh.domain_max_indices();
             std::array<int, dim> extent{};
             for (std::size_t d = 0; d < dim; ++d)
             {
-                extent[d] = mesh.domain_max_indices()[d] - mesh.domain_min_indices()[d];
+                extent[d] = max[d] - min[d];
             }
             return extent;
         };
