@@ -16,7 +16,6 @@ from .markdown import VERBATIM_DIRECTIVES, fence_directive
 # Options whose value is prose: they are translated with the rest of the block.
 TRANSLATED_OPTIONS = {"alt", "caption"}
 
-FENCE = re.compile(r"^(?P<indent>\s*)(?P<mark>`{3,}|~{3,}|:{3,})(?P<info>.*)$")
 OPTION_KEY = re.compile(r"[\w-]+")
 ROLE_NAME = re.compile(r"\{(?P<name>[^{}\s]+)\}$")
 INLINE_MATH = re.compile(r"(?<![\\$])\$(?=\S)(?P<content>[^$\n]+?)(?<=\S)\$(?!\$)")
@@ -34,6 +33,17 @@ def _role_target(content: str) -> str:
     if content.endswith(">") and start >= 0 and ">" not in content[start + 1 : -1]:
         return content[start + 1 : -1]
     return content
+
+
+def _fence(line: str) -> tuple[str, str] | None:
+    """Return the mark (```` ``` ````, ``~~~``, ``:::``...) and the info of a fence line."""
+    stripped = line.lstrip()
+    if not stripped or stripped[0] not in "`~:":
+        return None
+    length = len(stripped) - len(stripped.lstrip(stripped[0]))
+    if length < 3:
+        return None
+    return stripped[:length], stripped[length:].strip()
 
 
 def _option(line: str) -> tuple[str, str] | None:
@@ -115,12 +125,12 @@ def _split_fences(text: str, found: Counter) -> str:
     k = 0
     while k < len(lines):
         line = lines[k]
-        match = FENCE.match(line)
-        if match is None:
+        fence = _fence(line)
+        if fence is None:
             prose.append(line)
             k += 1
             continue
-        mark, info = match.group("mark"), match.group("info").strip()
+        mark, info = fence
         if stack and not info and mark[0] == stack[-1][0] and len(mark) >= len(stack[-1][1]):
             stack.pop()
             k += 1
@@ -131,15 +141,10 @@ def _split_fences(text: str, found: Counter) -> str:
             body = [line]
             k += 1
             while k < len(lines):
-                close = FENCE.match(lines[k])
+                close = _fence(lines[k])
                 body.append(lines[k])
                 k += 1
-                if (
-                    close
-                    and not close.group("info").strip()
-                    and close.group("mark")[0] == mark[0]
-                    and len(close.group("mark")) >= len(mark)
-                ):
+                if close and not close[1] and close[0][0] == mark[0] and len(close[0]) >= len(mark):
                     break
             found[("code block", "\n".join(body).strip())] += 1
             continue
@@ -156,7 +161,7 @@ def _split_fences(text: str, found: Counter) -> str:
             k += 1
         if name == "toctree":
             # Each entry links to a page: the title may change, the page may not.
-            while k < len(lines) and not FENCE.match(lines[k]):
+            while k < len(lines) and not _fence(lines[k]):
                 entry = lines[k].strip()
                 if entry:
                     found[("toctree entry", _role_target(entry))] += 1
