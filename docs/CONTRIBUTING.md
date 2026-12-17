@@ -445,19 +445,18 @@ The extensions write their own words (plate numbers, the search field) in the la
 
 ### Change a page
 
-Edit the page in the language you write best, English or French, and open the pull request as usual.
-On a pull request from a branch of this repository, the `translation sync` workflow translates the change into the other language and pushes it as one commit: review it like the rest of the pull request.
-On a pull request from a fork, the workflow does not run; run the sync yourself, or ask a maintainer to.
-
-To run the sync locally, from the root of the repository:
+Edit the page in the language you write best, English or French, then translate the change on your machine before you commit, from the root of the repository:
 
 ```bash
-python docs/tools/sync_translations.py check                    # what changed, offline
-python docs/tools/sync_translations.py sync --backend claude-cli  # translate it
+python docs/tools/sync_translations.py check   # what changed, offline
+python docs/tools/sync_translations.py sync    # translate it
 ```
 
-`--backend claude-cli` uses the `claude` command, signed in to Claude Code.
-Without it, the sync calls the Claude API: install its client with `pip install --require-hashes -r docs/tools/requirements-translation.txt` and set `ANTHROPIC_API_KEY`.
+Review the translation in `git diff` and commit both languages together.
+The CI does not translate: its `docs` job runs `check` and fails while one language is behind the other.
+
+`sync` uses the `claude` command, signed in to Claude Code.
+To call the Claude API instead, install its client with `pip install --require-hashes -r docs/tools/requirements-translation.txt`, set `ANTHROPIC_API_KEY` and add `--backend anthropic`.
 
 ### How the sync works
 
@@ -492,7 +491,7 @@ python docs/tools/sync_translations.py record index.md
 A new English page shows in English on the French site until it is translated:
 
 ```bash
-python docs/tools/sync_translations.py add howto/mesh.md --backend claude-cli
+python docs/tools/sync_translations.py add howto/mesh.md
 ```
 
 A page written in French first goes to `docs/fr/`, then `add howto/new_page.md --from fr` writes its English version in `docs/source/`.

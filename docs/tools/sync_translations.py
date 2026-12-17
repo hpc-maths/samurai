@@ -11,8 +11,8 @@ Commands:
     record PAGE...      accept both versions of a page as they are, after a person
                         edited both sides or fixed a translation by hand
 
-Run it from anywhere; it needs the samurai-doc environment, and the ``anthropic``
-package or the ``claude`` command to translate. See "Translate the documentation"
+Run it from anywhere, on a workstation: it needs the samurai-doc environment, and
+the ``claude`` command (or the ``anthropic`` package) to translate. See "Translate the documentation"
 in docs/CONTRIBUTING.md.
 """
 
@@ -178,8 +178,9 @@ def main(argv=None) -> int:
         sub.add_argument(
             "--backend",
             choices=["anthropic", "claude-cli", "identity"],
-            default="anthropic",
-            help="anthropic in the CI, claude-cli on a workstation signed in to Claude Code",
+            default="claude-cli",
+            help="claude-cli: the claude command, signed in to Claude Code; "
+            "anthropic: the Claude API, with ANTHROPIC_API_KEY",
         )
         sub.add_argument("--model", default=DEFAULT_MODEL)
 

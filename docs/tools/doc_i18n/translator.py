@@ -8,9 +8,9 @@ once, with the list of what went wrong, before the page is given up.
 
 Backends:
 
-- ``anthropic``: the Claude API through the ``anthropic`` package, for the CI.
-  It reads ``ANTHROPIC_API_KEY`` (or an ``ant auth login`` profile).
-- ``claude-cli``: the ``claude`` command line, signed in on a workstation.
+- ``claude-cli``: the ``claude`` command line, signed in to Claude Code.
+- ``anthropic``: the Claude API through the ``anthropic`` package. It reads
+  ``ANTHROPIC_API_KEY`` (or an ``ant auth login`` profile).
 - ``identity``: returns the source unchanged, for the tests.
 """
 
@@ -199,7 +199,7 @@ def _check(sources: list[str], answers: dict[int, str]) -> dict[int, list[str]]:
 
 
 def _anthropic(model: str, system: str, prompt: str) -> str:
-    import anthropic  # only the CI translation job installs it
+    import anthropic  # docs/tools/requirements-translation.txt, not in samurai-doc
 
     client = anthropic.Anthropic()
     with client.beta.messages.stream(

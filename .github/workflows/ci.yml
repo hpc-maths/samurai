@@ -1122,7 +1122,7 @@ jobs:
 
             # Offline: fails when one language changed and the other did not
             # follow, or when a translation lost code, math or a link target.
-            # The translation-sync workflow translates the changes.
+            # Translations are made locally: docs/tools/sync_translations.py sync.
             - name: Translations in step
               run: |
                   python -m unittest discover -s tools/doc_i18n -t tools

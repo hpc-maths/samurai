@@ -1,4 +1,4 @@
-# The client of the translation-sync workflow. Lock it with:
-#   uv pip compile requirements-translation.in --generate-hashes --python-version 3.11 \
-#       --python-platform x86_64-unknown-linux-gnu --output-file requirements-translation.txt
+# The client of `sync_translations.py --backend anthropic`. Lock it with:
+#   uv pip compile requirements-translation.in --universal --generate-hashes \
+#       --python-version 3.11 --output-file requirements-translation.txt
 anthropic==2.22.0
