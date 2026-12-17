@@ -1,6 +1,7 @@
 # The French documentation: a second Read the Docs project (samurai-fr), declared
 # as a translation of the English one, whose settings point to this file
-# (Advanced settings, "Build configuration file").
+# (Settings, "Path for .readthedocs.yaml"). Read the Docs only reads a file of
+# that name, hence .yaml here and .yml at the root.
 version: 2
 
 build:

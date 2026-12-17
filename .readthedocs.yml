@@ -7,7 +7,7 @@ build:
     jobs:
         # A pull request preview also holds the French site, under fr/, so that
         # the translations can be read before they are merged. The published
-        # French site is the samurai-fr project (docs/fr/.readthedocs.yml).
+        # French site is the samurai-fr project (docs/fr/.readthedocs.yaml).
         post_build:
             - |
                 if [ "$READTHEDOCS_VERSION_TYPE" = "external" ]; then
