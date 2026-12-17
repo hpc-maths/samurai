@@ -108,9 +108,10 @@ class _Signature:
 
     def text(self, text: str) -> None:
         # The definitions of this text, then its tokens with those of the page.
-        for label, reference in sorted(page_references(text).items()):
+        definitions = page_references(text)
+        for label, reference in sorted(definitions.items()):
             self.add("reference", f"[{label}]: {reference['href']}")
-        env = {"references": {**page_references(text), **self.references}}
+        env = {"references": {**definitions, **self.references}}
         for token in _parser().parse(text, env):
             self.token(token)
 
