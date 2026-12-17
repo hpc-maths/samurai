@@ -53,6 +53,7 @@ These tutorials show how a graduation works.
 In your own code, use the functions of `samurai/algorithm/graduation.hpp`:
 
 - `samurai::make_graduation(ca)` grades a {cpp:class}`samurai::CellArray` in place. Its second argument is the graduation width, 1 by default.
+- `samurai::make_graduation(ca, mesh)` grades `ca` on the domain of a mesh, with the graduation width, periodicity, stencil radius and MPI neighbours of the mesh. Prefer it when you have a mesh: it reads the extent of the domain from the mesh, while the overload taking the domain pyramid scans the finest level of the domain when a direction is periodic.
 - {cpp:func}`samurai::graduation` takes a tag field of an AMR mesh, filled with `samurai::CellFlag` values, and a stencil of directions. It changes the tags so that the mesh built from them is graded, as in case 3. The AMR demos, such as `demos/FiniteVolume/AMR_Burgers_Hat.cpp`, call it before each mesh update.
 - {cpp:func}`samurai::is_graduated` returns `true` when a mesh or a cell array is graded along the directions of its stencil argument. The default stencil holds the axis directions only.
   With it, `is_graduated` misses a corner contact between cells two levels apart.

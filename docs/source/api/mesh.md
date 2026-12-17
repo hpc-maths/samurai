@@ -89,7 +89,7 @@ The cells start at the start level of the configuration, which is the max level 
 `mesh[id]` returns the cell array of the mesh id `id`; `nb_cells()` counts the cells of the `reference` id.
 
 ```{doxygenclass} samurai::Mesh_base
-:members: nb_cells, operator[], min_level, max_level, graduation_width, ghost_width, max_stencil_radius, cfg, origin_point, scaling_factor, cell_length, min_cell_length, domain, subdomain, get_union, is_periodic, periodicity, get_interval, get_index, get_cell, to_stream
+:members: nb_cells, operator[], min_level, max_level, graduation_width, ghost_width, max_stencil_radius, cfg, origin_point, scaling_factor, cell_length, min_cell_length, domain, domain_min_indices, domain_max_indices, subdomain, get_union, is_periodic, periodicity, periodic_shift, get_interval, get_index, get_cell, to_stream
 :undoc-members:
 ```
 

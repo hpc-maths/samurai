@@ -195,11 +195,18 @@ namespace samurai
         const lca_type& domain() const;
         const lca_type& domain(std::size_t level) const;
         const ca_type& domain_pyramid() const;
-        // The bounding indices of domain(), without scanning it (see Domain::min_indices).
+        /// The smallest index of a cell of domain() along each direction, at max_level(): the
+        /// domain spans [domain_min_indices()[d], domain_max_indices()[d]) along d. The domain
+        /// computes it once, so that reading it does not scan the domain, which is global under
+        /// MPI. 0 for an empty domain.
         const std::array<value_t, dim>& domain_min_indices() const;
+        /// One past the largest index of a cell of domain() along each direction, at
+        /// max_level() (see domain_min_indices()). 0 for an empty domain.
         const std::array<value_t, dim>& domain_max_indices() const;
-        // The translation, in cells of `level`, that brings a cell across the domain along the
-        // direction d, from its lower face to its upper face: the period of d at this level.
+        /// The translation, in cells of `level`, that brings a cell across the domain along the
+        /// direction d, from its lower face to its upper face: the extent of the domain along d
+        /// at `level`, and 0 along the other directions. It is the period of d when d is
+        /// periodic, and does not check that it is. Requires level <= max_level() and d < dim.
         xt::xtensor_fixed<value_t, xt::xshape<dim>> periodic_shift(std::size_t level, std::size_t d) const;
         const lca_type& subdomain() const;
         const lca_type& subdomain(std::size_t level) const;
