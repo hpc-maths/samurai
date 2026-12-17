@@ -502,71 +502,27 @@ jobs:
                   mpiexec -n 8 ./demos/FiniteVolume/finite-volume-burgers-os-2d-mpi --npx=2 --npy=4 --min-level=0 --max-level=8 --Tf=6 --nfiles 1
                   mpiexec -n 9 ./demos/FiniteVolume/finite-volume-burgers-os-2d-mpi --npx=3 --npy=3 --min-level=0 --max-level=8 --Tf=6 --nfiles 1
 
-            - name: Build load balancing diffusion
+            - name: Build MPI tests and the demos run by pytest
               shell: micromamba-shell {0}
               run: |
-                  cmake --build build --parallel 2 --target test_lb_diffusion
-
-            - name: Build load balancing tests and demos
-              shell: micromamba-shell {0}
-              run: |
+                  # mpi_tests builds every executable of the tests labelled mpi
+                  # (tests/mpi/CMakeLists.txt)
                   cmake --build build --parallel 2 --target \
-                      test_lb_migration test_lb_metrics test_lb_sfc test_lb_diffusion \
-                      test_lb_graph test_lb_metis test_lb_ghosts test_lb_flux \
-                      test_lb_sfc_tube mpi-load-balancing-2d mpi-load-balancing-3d
+                      mpi_tests mpi-load-balancing-2d mpi-load-balancing-3d mpi-ghost-cases
 
-            - name: MPI load balancing unit tests (ctest, 2/3/4 procs)
+            - name: MPI unit tests (ctest -L mpi, 1/2/3/4 procs)
               shell: micromamba-shell {0}
               env:
                   FI_PROVIDER: tcp
                   OMP_NUM_THREADS: "1"
               run: |
-                  ctest --test-dir build -R "test_lb" --output-on-failure
-
-            - name: Build PETSc block solver test
-              shell: micromamba-shell {0}
-              run: |
-                  cmake --build build --parallel 2 --target test_petsc_block_fieldsplit
-
-            - name: MPI PETSc block solver tests (ctest, 2/3/4 procs)
-              shell: micromamba-shell {0}
-              env:
-                  FI_PROVIDER: tcp
-                  OMP_NUM_THREADS: "1"
-              run: |
-                  ctest --test-dir build -R "test_petsc_block_fieldsplit" --output-on-failure
+                  ctest --test-dir build -L mpi --output-on-failure
 
             - name: Load balancing strategy comparison (pytest)
               shell: micromamba-shell {0}
               run: |
                   cd tests
                   SAMURAI_MPI_BUILD_DIR="${GITHUB_WORKSPACE}/build" python -m pytest test_load_balancing.py -v
-
-            - name: Build restart process count test
-              shell: micromamba-shell {0}
-              run: |
-                  cmake --build build --parallel 2 --target test_restart_process_count
-
-            - name: MPI restart on another number of processes (ctest, written on 3, read on 1/2/3/4 procs)
-              shell: micromamba-shell {0}
-              env:
-                  FI_PROVIDER: tcp
-                  OMP_NUM_THREADS: "1"
-              run: |
-                  ctest --test-dir build -R "test_restart_process_count" --output-on-failure
-
-            - name: Build ghost-update robustness test and case dumper
-              shell: micromamba-shell {0}
-              run: |
-                  cmake --build build --parallel 2 --target test_ghost_update_parallel mpi-ghost-cases
-
-            - name: MPI ghost-update robustness tests (ctest, 2/3/4 procs)
-              shell: micromamba-shell {0}
-              env:
-                  FI_PROVIDER: tcp
-                  OMP_NUM_THREADS: "1"
-              run: |
-                  ctest --test-dir build -R "test_ghost_update_parallel" --output-on-failure
 
             - name: Ghost-update case catalog and visualisation (pytest)
               shell: micromamba-shell {0}
