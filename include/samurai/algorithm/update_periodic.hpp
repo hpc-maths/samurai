@@ -168,9 +168,10 @@ namespace samurai
             bands.for_each_pair(ref, ref, copy_values);
 #ifdef SAMURAI_WITH_MPI
             std::vector<field_value_t> field_data;
-            exchange_with_neighbours(
+            detail::exchange_with_neighbours(
+                detail::world_neighbour_exchange_context(),
                 neighbours,
-                NeighbourMessageTag::receiver_rank(),
+                detail::NeighbourMessageTag::receiver_rank(),
                 [&](auto& oa, std::size_t k)
                 {
                     field_data.clear();

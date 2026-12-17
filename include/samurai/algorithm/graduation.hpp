@@ -284,9 +284,10 @@ namespace samurai
             }
         }
 
-        exchange_with_neighbours(
+        detail::exchange_with_neighbours(
+            detail::world_neighbour_exchange_context(),
             mpi_neighbourhood,
-            NeighbourMessageTag::fixed(tag),
+            detail::NeighbourMessageTag::fixed(tag),
             [&](std::size_t k)
             {
                 return exchanged[k];
