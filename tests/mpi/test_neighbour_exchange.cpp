@@ -34,12 +34,12 @@ namespace samurai
             int rank;
         };
 
-        // The previous and the next rank on a ring, once each: a single neighbour with 2 ranks, none with 1.
-        std::vector<Neighbour> ring_neighbours()
+        // The previous and the next rank of `comm` on a ring, once each: a single neighbour with 2
+        // ranks, none with 1.
+        std::vector<Neighbour> ring_neighbours(const boost::mpi::communicator& comm = boost::mpi::communicator{})
         {
-            const boost::mpi::communicator world;
-            const int size = world.size();
-            const int rank = world.rank();
+            const int size = comm.size();
+            const int rank = comm.rank();
             std::vector<Neighbour> neighbours;
             if (size > 1)
             {
@@ -51,6 +51,44 @@ namespace samurai
             }
             return neighbours;
         }
+
+        // A duplicate of MPI_COMM_WORLD that returns its errors instead of aborting.
+        boost::mpi::communicator returning_errors()
+        {
+            const boost::mpi::communicator comm(boost::mpi::communicator{}, boost::mpi::comm_duplicate);
+            MPI_Comm_set_errhandler(comm, MPI_ERRORS_RETURN);
+            return comm;
+        }
+
+        // A context left broken may still hold requests and buffers in use by MPI: it is never
+        // destroyed.
+        detail::NeighbourExchangeContext& context_never_destroyed(const boost::mpi::communicator& comm)
+        {
+            return *new detail::NeighbourExchangeContext(comm);
+        }
+
+        // A neighbourhood whose element access throws once it has been accessed `limit` times, to
+        // inject a failure at a chosen point of an exchange.
+        struct FailingNeighbourhood
+        {
+            std::vector<Neighbour> neighbours;
+            std::size_t limit;
+            mutable std::size_t accesses = 0;
+
+            std::size_t size() const
+            {
+                return neighbours.size();
+            }
+
+            const Neighbour& operator[](std::size_t k) const
+            {
+                if (++accesses > limit)
+                {
+                    throw std::runtime_error("injected failure");
+                }
+                return neighbours[k];
+            }
+        };
 
         // A payload that tells who sent it to whom, of a size that depends on the round.
         std::vector<int> payload(int from, int to, std::size_t round)
@@ -316,9 +354,8 @@ namespace samurai
     // that the context of samurai stays usable.
     TEST_F(neighbour_exchange, mpi_error_is_thrown_and_breaks_the_context)
     {
-        const boost::mpi::communicator comm(boost::mpi::communicator{}, boost::mpi::comm_duplicate);
-        MPI_Comm_set_errhandler(comm, MPI_ERRORS_RETURN);
-        detail::NeighbourExchangeContext context(comm);
+        const auto comm = returning_errors();
+        auto& context   = context_never_destroyed(comm);
         const std::vector<int> outside{comm.size()};
         auto write = [](auto& oa, std::size_t)
         {
@@ -364,5 +401,120 @@ namespace samurai
         }
         detail::exchange_with_neighbours(context, self, NeighbourMessageTag::fixed(*tag_ub), write, read);
         EXPECT_EQ(value, world.rank());
+    }
+
+    // An exception thrown once the messages are in flight, here by the neighbourhood when it is read
+    // again to receive, leaves sends and messages pending: the context refuses any further exchange
+    // instead of reusing buffers that MPI may still use.
+    TEST_F(neighbour_exchange, failure_while_messages_are_in_flight_breaks_the_context)
+    {
+        const auto comm = returning_errors();
+        auto& context   = context_never_destroyed(comm);
+        const auto ring = ring_neighbours(comm);
+        if (ring.empty())
+        {
+            GTEST_SKIP() << "needs at least 2 ranks";
+        }
+        // each neighbour is accessed once to check its tag and once to be sent its message
+        const FailingNeighbourhood neighbours{ring, 2 * ring.size()};
+        auto write = [&](auto& oa, std::size_t)
+        {
+            oa << comm.rank();
+        };
+        auto read = [](auto& ia, std::size_t)
+        {
+            int value = 0;
+            ia >> value;
+        };
+        EXPECT_THROW(detail::exchange_with_neighbours(context, neighbours, NeighbourMessageTag::fixed(2), write, read), std::runtime_error);
+        EXPECT_GT(neighbours.accesses, neighbours.limit); // the failure was injected, after the sends
+        EXPECT_THROW(detail::exchange_with_neighbours(context, ring, NeighbourMessageTag::fixed(2), write, read), std::logic_error);
+    }
+
+    // An MPI error raised by the packed archive inside read, as BOOST_MPI_CHECK_RESULT throws it
+    // when MPI_Unpack fails, is not a failure of the callback: it is thrown as boost::mpi::exception
+    // and breaks the context. (The exception is thrown by hand: MPICH does not check that MPI_Unpack
+    // stays within the message, so no payload makes it fail reliably.)
+    TEST_F(neighbour_exchange, mpi_error_in_read_breaks_the_context)
+    {
+        const auto comm = returning_errors();
+        auto& context   = context_never_destroyed(comm);
+        const std::vector<int> self{comm.rank()};
+        auto write = [](auto& oa, std::size_t)
+        {
+            oa << 1;
+        };
+        EXPECT_THROW(detail::exchange_with_neighbours(context,
+                                                      self,
+                                                      NeighbourMessageTag::fixed(4),
+                                                      write,
+                                                      [](auto&, std::size_t)
+                                                      {
+                                                          throw boost::mpi::exception("MPI_Unpack", MPI_ERR_TRUNCATE);
+                                                      }),
+                     boost::mpi::exception);
+        EXPECT_THROW(detail::exchange_with_neighbours(context,
+                                                      self,
+                                                      NeighbourMessageTag::fixed(4),
+                                                      write,
+                                                      [](auto& ia, std::size_t)
+                                                      {
+                                                          int value = 0;
+                                                          ia >> value;
+                                                      }),
+                     std::logic_error);
+    }
+
+    // Exchanges on the halves of MPI_COMM_WORLD, each with its own context and rings numbered in the
+    // half, with both tag conventions; then an exchange on a duplicate of MPI_COMM_WORLD and one
+    // through the context of samurai: every message reaches the rank it was meant for.
+    TEST_F(neighbour_exchange, contexts_on_other_communicators_are_independent)
+    {
+        const boost::mpi::communicator world;
+        const int color                     = world.rank() % 2;
+        const boost::mpi::communicator half = world.split(color);
+        // the rank in MPI_COMM_WORLD of the rank `r` of the half
+        auto world_rank = [&](int r)
+        {
+            return 2 * r + color;
+        };
+        detail::NeighbourExchangeContext half_context(half);
+        const boost::mpi::communicator copy(world, boost::mpi::comm_duplicate);
+        detail::NeighbourExchangeContext copy_context(copy);
+
+        auto check_exchange = [&](detail::NeighbourExchangeContext& context, auto to_world, NeighbourMessageTag tag, std::size_t round)
+        {
+            const auto neighbours = ring_neighbours(context.communicator());
+            std::vector<std::vector<int>> received(neighbours.size());
+            detail::exchange_with_neighbours(
+                context,
+                neighbours,
+                tag,
+                [&](auto& oa, std::size_t k)
+                {
+                    oa << payload(world.rank(), to_world(neighbours[k].rank), round);
+                },
+                [&](auto& ia, std::size_t k)
+                {
+                    ia >> received[k];
+                });
+            for (std::size_t k = 0; k < neighbours.size(); ++k)
+            {
+                EXPECT_EQ(received[k], payload(to_world(neighbours[k].rank), world.rank(), round))
+                    << "round " << round << ", neighbour " << k;
+            }
+        };
+        auto same_rank = [](int r)
+        {
+            return r;
+        };
+
+        for (std::size_t round = 0; round < 4; ++round)
+        {
+            const auto tag = round % 2 == 0 ? NeighbourMessageTag::fixed(6) : NeighbourMessageTag::receiver_rank();
+            check_exchange(half_context, world_rank, tag, round);
+            check_exchange(copy_context, same_rank, tag, round);
+            check_exchange(detail::world_neighbour_exchange_context(), same_rank, tag, round);
+        }
     }
 }
