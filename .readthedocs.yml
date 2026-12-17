@@ -4,6 +4,15 @@ build:
     os: "ubuntu-24.04"
     tools:
         python: "mambaforge-22.9"
+    jobs:
+        # A pull request preview also holds the French site, under fr/, so that
+        # the translations can be read before they are merged. The published
+        # French site is the samurai-fr project (docs/fr/.readthedocs.yml).
+        post_build:
+            - |
+                if [ "$READTHEDOCS_VERSION_TYPE" = "external" ]; then
+                    cd docs && python -m sphinx -T -W --keep-going -b html -c fr -d _build/doctrees-fr source "$READTHEDOCS_OUTPUT/html/fr"
+                fi
 
 sphinx:
     configuration: docs/source/conf.py
