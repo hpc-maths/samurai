@@ -91,8 +91,10 @@ namespace samurai::detail
     /// - Threads: one exchange at a time per context, from one thread. An exchange started while
     ///   another one runs on the same context, from a callback for instance, is refused.
     /// - Errors: an exception thrown by a callback leaves the context usable (see
-    ///   exchange_with_neighbours). An MPI error leaves its messages and requests in an unknown state:
-    ///   the context then refuses any further exchange.
+    ///   exchange_with_neighbours). An MPI error, including one raised by a packed archive in read, or
+    ///   any other exception thrown once the messages are in flight (a failed allocation, for
+    ///   instance), leaves its messages and requests in an unknown state: the context then refuses
+    ///   any further exchange.
     class NeighbourExchangeContext
     {
       public:
@@ -116,10 +118,15 @@ namespace samurai::detail
 
       private:
 
+        // idle -> exchanging (an exchange has started, no message is in flight)
+        //      -> communicating (from the first send until every message is sent and received)
+        //      -> exchanging -> idle. An exchange that ends while communicating, or an MPI error,
+        //      leaves the context broken.
         enum class State
         {
             idle,
             exchanging,
+            communicating,
             broken
         };
 
@@ -158,7 +165,7 @@ namespace samurai::detail
                     throw std::logic_error("samurai::detail::exchange_with_neighbours: an MPI error interrupted an earlier exchange "
                                            "on this context, whose messages and requests are in an unknown state");
                 }
-                if (m_context.m_state == State::exchanging)
+                if (m_context.m_state != State::idle)
                 {
                     throw std::logic_error("samurai::detail::exchange_with_neighbours: an exchange was started inside another one "
                                            "on the same context");
@@ -171,6 +178,10 @@ namespace samurai::detail
                 if (m_context.m_state == State::exchanging)
                 {
                     m_context.m_state = State::idle;
+                }
+                else if (m_context.m_state == State::communicating)
+                {
+                    m_context.m_state = State::broken; // left with messages in flight
                 }
             }
 
@@ -196,7 +207,9 @@ namespace samurai::detail
         //
         // If read throws, the remaining messages are still received, without being read, and the
         // sends completed, before the first exception is thrown again: the context is then ready for
-        // another exchange. An MPI error is thrown at once and leaves the context broken.
+        // another exchange. An MPI error, from MPI or from a packed archive in read, is thrown at
+        // once and leaves the context broken, as does any other exception thrown while messages are
+        // in flight.
         template <class Neighbourhood, class Slot, class Read>
         void send_and_receive_messages(const Neighbourhood& neighbours, NeighbourMessageTag tag, Slot&& slot, Read&& read);
 
@@ -258,7 +271,13 @@ namespace samurai::detail
             message_tag(tag, neighbour_rank(neighbours[k]));
         }
 
+        // allocated before the first send, so that no allocation but that of m_incoming can fail
+        // while messages are in flight
         m_requests.clear();
+        m_requests.reserve(m_participants.size());
+        m_statuses.resize(m_participants.size());
+
+        m_state = State::communicating;
         for (const std::size_t k : m_participants)
         {
             const int rank             = neighbour_rank(neighbours[k]);
@@ -287,13 +306,17 @@ namespace samurai::detail
                 boost::mpi::packed_iarchive ia(m_comm, m_incoming, boost::archive::no_header, 0);
                 read(ia, k);
             }
+            catch (const boost::mpi::exception&)
+            {
+                m_state = State::broken; // an MPI_Unpack error: thrown at once, without draining
+                throw;
+            }
             catch (...)
             {
                 read_error = std::current_exception();
             }
         }
 
-        m_statuses.resize(m_requests.size());
         const int code = MPI_Waitall(static_cast<int>(m_requests.size()), m_requests.data(), m_statuses.data());
         if (code == MPI_ERR_IN_STATUS)
         {
@@ -306,6 +329,7 @@ namespace samurai::detail
             }
         }
         check(code, "MPI_Waitall");
+        m_state = State::exchanging; // every message is sent and received
 
         if (read_error)
         {
@@ -332,7 +356,9 @@ namespace samurai::detail
     /// leaves the context usable, but the neighbours wait for messages that will not come, so it must
     /// be thrown alike on every rank of the neighbourhood. An exception from read is thrown once every
     /// other message is received and every send completed, and leaves the context usable. An MPI error
-    /// is thrown as boost::mpi::exception and leaves the context broken.
+    /// is thrown as boost::mpi::exception and leaves the context broken, also when it comes from the
+    /// packed archive given to read; so does any other exception thrown while messages are in flight,
+    /// such as a failed allocation of the incoming buffer.
     template <class Neighbourhood, class TakesPart, class Write, class Read>
     void exchange_with_neighbours(NeighbourExchangeContext& context,
                                   const Neighbourhood& neighbours,
