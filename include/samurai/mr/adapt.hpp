@@ -4,9 +4,12 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <concepts>
+#include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -26,6 +29,7 @@
 #include "../load_balancing/load_balancer.hpp"
 #include "../load_balancing/strategies/sfc.hpp"
 #include "../load_balancing/weight.hpp"
+#include "../numeric/enclosure.hpp"
 #include "../numeric/gauss_legendre.hpp"
 #include "../timers.hpp"
 #include "config.hpp"
@@ -133,8 +137,35 @@ namespace samurai
         std::size_t halo  = 3;
     };
 
+    /// An initial condition that can also be evaluated on a box, with enclosures of the coordinates; see
+    /// box_evaluable.
+    template <class InitialCondition>
+    struct box_evaluable_function
+    {
+        InitialCondition function;
+    };
+
+    /// Marks an initial condition for Adapt::adapt_to_initial_condition as callable on an
+    /// enclosure_point as well as on a point. The adaptation then skips the regions where the initial
+    /// condition is constant, with the same result, bit for bit.
+    ///
+    /// `initial_condition` must be generic in its argument, `[](const auto& x)`, and must compute its
+    /// value with the operations an enclosure supports: arithmetic, comparisons, the functions listed in
+    /// enclosure, called unqualified, and `auto` for the intermediate values instead of `double`.
+    template <class InitialCondition>
+    auto box_evaluable(InitialCondition&& initial_condition)
+    {
+        return box_evaluable_function<std::decay_t<InitialCondition>>{std::forward<InitialCondition>(initial_condition)};
+    }
+
     namespace detail
     {
+        template <class T>
+        inline constexpr bool is_box_evaluable = false;
+
+        template <class InitialCondition>
+        inline constexpr bool is_box_evaluable<box_evaluable_function<InitialCondition>> = true;
+
         /// The threshold of the details of the families whose children are at `level`.
         SAMURAI_INLINE double level_epsilon(double epsilon, std::size_t dim, std::size_t max_level, std::size_t level)
         {
@@ -245,7 +276,8 @@ namespace samurai
         /// uniform mesh.
         ///
         /// Elsewhere, on a domain with a boundary or a hole, the automatic layout builds the uniform mesh
-        /// at the max level and needs its memory. More than one MPI process throws.
+        /// at the max level and needs its memory, unless `initial_condition` is wrapped in box_evaluable,
+        /// which never builds it. More than one MPI process throws.
         ///
         /// The result is defined on the mesh uniform at the max level: each of its cells holds the cell
         /// average of `initial_condition`, computed by the Gauss-Legendre quadrature `quadrature`, and
@@ -333,9 +365,24 @@ namespace samurai
         /// stops changing. The coarsened cells get the field projection of their children.
         void coarsen_level_by_level(const mra_config& cfg, std::size_t last_level);
 
-        /// The cell average of `initial_condition` over `cell`, a scalar or `n_comp` values.
+        /// The cell average of `initial_condition` over `cell`, a scalar or `n_comp` values. One compiled
+        /// copy serves every cell, so that a function constant on two cells gives the same average, bit
+        /// for bit, whatever the compiler contracts.
         template <class InitialCondition, std::size_t quadrature_degree, class Cell>
-        static auto cell_average(const GaussLegendre<quadrature_degree>& quadrature, const Cell& cell, InitialCondition& initial_condition);
+        SAMURAI_NOINLINE static auto
+        cell_average(const GaussLegendre<quadrature_degree>& quadrature, const Cell& cell, InitialCondition& initial_condition);
+
+        /// Builds a graded mesh between the leaves of the result and the uniform mesh at the max level,
+        /// with the values of the result, without visiting the regions where `initial_condition` is
+        /// constant: a cell of the result is left whole when the initial condition is constant on its
+        /// parent dilated by the prediction stencil radius, and when the detail of a constant field is
+        /// below the thresholds of its families.
+        template <class InitialCondition, std::size_t quadrature_degree>
+        void assemble_lazily(const mra_config& cfg, InitialCondition& initial_condition, const GaussLegendre<quadrature_degree>& quadrature);
+
+        /// The largest detail, in absolute value, of a field equal to `value` everywhere, over the
+        /// positions of a child in its family.
+        double constant_field_detail(double value) const;
 
         /// Builds, one block at a time, the mesh holding the cells of the result from level
         /// blocks.level + blocks.depth to the max level, and the cells of level blocks.level + blocks.depth
@@ -517,8 +564,21 @@ namespace samurai
         const std::size_t min_level = mesh.min_level();
         const std::size_t max_level = mesh.max_level();
 
-        constexpr auto prediction_radius = static_cast<std::size_t>(mesh_t::config_t::prediction_stencil_radius);
-        if (const auto layout = detail::resolve_initial_condition_blocks(blocks, min_level, max_level, prediction_radius, domain_has_a_boundary()))
+        [[maybe_unused]] constexpr auto prediction_radius = static_cast<std::size_t>(mesh_t::config_t::prediction_stencil_radius);
+        if constexpr (detail::is_box_evaluable<std::decay_t<InitialCondition>>)
+        {
+            static_assert(scalar_field<TField>, "adapt_to_initial_condition: a box_evaluable initial condition drives a scalar field only");
+#ifdef __FAST_MATH__
+            static_assert(sizeof(TField) == 0,
+                          "adapt_to_initial_condition: a box_evaluable initial condition needs IEEE arithmetic, not -ffast-math");
+#endif
+            assemble_lazily(cfg, initial_condition.function, quadrature);
+        }
+        else if (const auto layout = detail::resolve_initial_condition_blocks(blocks,
+                                                                              min_level,
+                                                                              max_level,
+                                                                              prediction_radius,
+                                                                              domain_has_a_boundary()))
         {
             assemble_blocks(cfg, initial_condition, quadrature, *layout);
         }
@@ -1020,6 +1080,423 @@ namespace samurai
         m_fields.mesh().swap(new_mesh);
         times::timers.stop("fields update");
         return false;
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    double Adapt<enlarge_, PredictionFn, TField, TFields...>::constant_field_detail(double value) const
+    {
+        // A periodic box at the max level, wide enough for the prediction stencil of its parents: every
+        // family sees the field constant around it, in each position of its child.
+        using ca_type    = typename mesh_t::ca_type;
+        using index_yz_t = xt::xtensor_fixed<coord_index_t, xt::xshape<dim - 1>>;
+
+        const auto& mesh             = m_fields.mesh();
+        const std::size_t max_level  = mesh.max_level();
+        constexpr std::size_t radius = mesh_t::config_t::prediction_stencil_radius;
+        const auto width             = static_cast<coord_index_t>(8 * std::max(radius, std::size_t{1}));
+
+        cl_type list(mesh.origin_point(), mesh.scaling_factor());
+        index_yz_t yz;
+        if constexpr (dim == 1)
+        {
+            list[max_level][yz].add_interval({0, width});
+        }
+        else if constexpr (dim == 2)
+        {
+            for (yz[0] = 0; yz[0] < width; ++yz[0])
+            {
+                list[max_level][yz].add_interval({0, width});
+            }
+        }
+        else
+        {
+            for (yz[1] = 0; yz[1] < width; ++yz[1])
+            {
+                for (yz[0] = 0; yz[0] < width; ++yz[0])
+                {
+                    list[max_level][yz].add_interval({0, width});
+                }
+            }
+        }
+        auto config = mesh.cfg();
+        config.min_level(max_level - 2).start_level(max_level).periodic(true);
+        mesh_t box_mesh{
+            ca_type{list, false},
+            config
+        };
+
+        TField field(m_fields.name(), box_mesh);
+        field.fill(value);
+        update_ghost_mr(field);
+        typename inner_fields_type::detail_t detail("detail", box_mesh);
+        detail.fill(0);
+        ghosts_below_cells(box_mesh, max_level - 1).apply_op(compute_detail(detail, field));
+
+        double largest = 0;
+        bool finite    = true;
+        for_each_cell(box_mesh[mesh_id_t::cells][max_level],
+                      [&](const auto& cell)
+                      {
+                          const double d = std::abs(detail[cell]);
+                          finite         = finite && std::isfinite(d);
+                          largest        = std::max(largest, d);
+                      });
+        return finite ? largest : std::numeric_limits<double>::infinity();
+    }
+
+    template <bool enlarge_, class PredictionFn, class TField, class... TFields>
+    template <class InitialCondition, std::size_t quadrature_degree>
+    void Adapt<enlarge_, PredictionFn, TField, TFields...>::assemble_lazily(const mra_config& cfg,
+                                                                            InitialCondition& initial_condition,
+                                                                            const GaussLegendre<quadrature_degree>& quadrature)
+    {
+        using ca_type  = typename mesh_t::ca_type;
+        using lca_type = typename mesh_t::lca_type;
+        using cell_t   = typename mesh_t::cell_t;
+        using bounds_t = std::array<coord_index_t, dim>;
+
+        auto& mesh                   = m_fields.mesh();
+        const std::size_t min_level  = mesh.min_level();
+        const std::size_t max_level  = mesh.max_level();
+        constexpr std::size_t radius = mesh_t::config_t::prediction_stencil_radius;
+        const auto origin            = mesh.origin_point();
+        const double scaling         = mesh.scaling_factor();
+        const auto& periodic         = mesh.periodicity();
+
+        // The cells of each level whose descendants at the max level all lie in the domain.
+        std::vector<lca_type> inside(max_level + 1);
+        for (std::size_t level = 0; level <= max_level; ++level)
+        {
+            const lca_type& coarse = mesh.domain(level);
+            inside[level]          = lca_type(difference(coarse, difference(coarse, mesh.domain()).on(level)).on(level));
+        }
+
+        // The cells P of each level whose E(P), the parent of P dilated by the prediction stencil radius,
+        // lies in the domain, up to the periodic directions. Level 0 has no parent: E(P) is P dilated.
+        std::array<bool, dim> bounded_directions;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            bounded_directions[d] = !periodic[d];
+        }
+        std::vector<lca_type> eligible(max_level + 1);
+        for (std::size_t level = min_level; level < max_level; ++level)
+        {
+            const std::size_t parent_level = level == 0 ? 0 : level - 1;
+            const lca_type interior(contract(inside[parent_level], radius, bounded_directions));
+            eligible[level] = lca_type(intersection(interior, interior).on(level));
+        }
+
+        // The bounds of the domain at the max level, for the periodic images.
+        const auto domain_min = mesh.domain().min_indices();
+        const auto domain_max = mesh.domain().max_indices();
+
+        // The index of a cell in a level cell array, or -1.
+        auto position = [](const lca_type& set, const indices_t& indices) -> std::ptrdiff_t
+        {
+            if (set.empty())
+            {
+                return -1;
+            }
+            const auto row = find(set, indices);
+            return row < 0 ? -1 : static_cast<std::ptrdiff_t>(set[0][static_cast<std::size_t>(row)].index + indices[0]);
+        };
+        auto contains = [&](const lca_type& set, const indices_t& indices)
+        {
+            return position(set, indices) >= 0;
+        };
+
+        // The threshold that the detail of a constant field must not exceed so that no family under a
+        // cell of `level` is significant: the families of level + 1 have the smallest ones.
+        auto detail_threshold = [&](std::size_t level)
+        {
+            const std::size_t fine  = level + 1;
+            const double eps        = detail::level_epsilon(cfg.epsilon(), dim, max_level, fine);
+            const double fine_eps   = std::pow(2.0, cfg.regularity() + static_cast<double>(dim)) * eps;
+            const double coarse_eps = fine_eps / (1 << dim);
+            double threshold        = std::min(eps, coarse_eps);
+            if (fine < max_level)
+            {
+                threshold = std::min(threshold, fine_eps);
+            }
+            return threshold;
+        };
+
+        std::map<double, double> average_of;       // the average of a cell where the initial condition is a given double
+        std::map<std::uint64_t, double> detail_of; // the detail of a constant field, by the bits of its value
+
+        // The average shared by the cells of the max level in the box [lower, upper) of `level`, or none
+        // when the initial condition may not be constant there. The box may cross a periodic boundary.
+        auto box_average = [&](std::size_t level, const bounds_t& lower, const bounds_t& upper) -> std::optional<double>
+        {
+            const std::size_t shift = max_level - level;
+
+            // The pieces of the box inside the domain, per direction, at the max level.
+            std::array<std::vector<std::pair<coord_index_t, coord_index_t>>, dim> pieces;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                const coord_index_t lo = lower[d] << shift;
+                const coord_index_t hi = upper[d] << shift;
+                if (!periodic[d])
+                {
+                    pieces[d].emplace_back(lo, hi);
+                    continue;
+                }
+                const coord_index_t period = domain_max[d] - domain_min[d];
+                if (hi - lo >= period)
+                {
+                    pieces[d].emplace_back(domain_min[d], domain_max[d]);
+                    continue;
+                }
+                if (lo < domain_min[d])
+                {
+                    pieces[d].emplace_back(lo + period, domain_max[d]);
+                    pieces[d].emplace_back(domain_min[d], hi);
+                }
+                else if (hi > domain_max[d])
+                {
+                    pieces[d].emplace_back(lo, domain_max[d]);
+                    pieces[d].emplace_back(domain_min[d], hi - period);
+                }
+                else
+                {
+                    pieces[d].emplace_back(lo, hi);
+                }
+            }
+
+            std::optional<double> shared;
+            bool constant = true;
+            std::array<std::size_t, dim> choice{};
+            static_nested_loop<dim, 0, 2>(
+                [&](const auto& which)
+                {
+                    if (!constant)
+                    {
+                        return;
+                    }
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        if (static_cast<std::size_t>(which[d]) >= pieces[d].size())
+                        {
+                            return;
+                        }
+                        choice[d] = static_cast<std::size_t>(which[d]);
+                    }
+                    // The enclosure of the coordinates of the quadrature points of the piece, with a margin
+                    // for their rounding.
+                    const double fine_length = cell_length(scaling, max_level);
+                    std::array<enclosure, dim> coordinates{};
+                    indices_t first;
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        const auto [lo, hi] = pieces[d][choice[d]];
+                        first[d]            = lo;
+                        const double x_lo   = origin[d] + fine_length * static_cast<double>(lo);
+                        const double x_hi   = origin[d] + fine_length * static_cast<double>(hi);
+                        const double margin = 8 * std::numeric_limits<double>::epsilon()
+                                            * (std::abs(origin[d])
+                                               + fine_length * std::max(std::abs(static_cast<double>(lo)), std::abs(static_cast<double>(hi))));
+                        coordinates[d] = enclosure::varying(x_lo - margin, x_hi + margin);
+                    }
+                    detail::enclosure_undecided = false;
+                    const enclosure value       = initial_condition(enclosure_point<dim>(coordinates));
+                    if (detail::enclosure_undecided || !value.is_constant())
+                    {
+                        constant = false;
+                        return;
+                    }
+                    // A degenerate enclosure gives the double itself; an invariant one is computed again,
+                    // on one cell of the piece.
+                    const cell_t cell(origin, scaling, max_level, first, 0);
+                    double average = 0;
+                    if (value.lower() == value.upper())
+                    {
+                        auto [it, inserted] = average_of.try_emplace(value.lower(), 0.);
+                        if (inserted)
+                        {
+                            it->second = cell_average(quadrature, cell, initial_condition);
+                        }
+                        average = it->second;
+                    }
+                    else
+                    {
+                        average = cell_average(quadrature, cell, initial_condition);
+                    }
+                    if (shared && std::bit_cast<std::uint64_t>(*shared) != std::bit_cast<std::uint64_t>(average))
+                    {
+                        constant = false;
+                        return;
+                    }
+                    shared = average;
+                });
+            if (!constant)
+            {
+                return std::nullopt;
+            }
+            return shared;
+        };
+
+        // Whether a field equal to `average` has no significant detail under a cell of `level`.
+        auto quiet = [&](double average, std::size_t level)
+        {
+            auto [it, inserted] = detail_of.try_emplace(std::bit_cast<std::uint64_t>(average), 0.);
+            if (inserted)
+            {
+                it->second = constant_field_detail(average);
+            }
+            return it->second <= detail_threshold(level);
+        };
+
+        cl_type leaf_list(origin, scaling);
+        std::vector<std::vector<std::pair<indices_t, double>>> leaves(max_level + 1);
+        auto add_leaf = [&](std::size_t level, const indices_t& indices, double value)
+        {
+            leaf_list[level].add_cell(cell_t(origin, scaling, level, indices, 0));
+            leaves[level].emplace_back(indices, value);
+        };
+
+        auto cell_box = [](const indices_t& indices, coord_index_t dilation)
+        {
+            bounds_t lower;
+            bounds_t upper;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                lower[d] = indices[d] - dilation;
+                upper[d] = indices[d] + 1 + dilation;
+            }
+            return std::make_pair(lower, upper);
+        };
+
+        // A cell of the max level, with its average, computed unless the initial condition is constant on it.
+        auto add_finest = [&](const indices_t& indices)
+        {
+            const auto [lower, upper] = cell_box(indices, 0);
+            if (const auto average = box_average(max_level, lower, upper))
+            {
+                add_leaf(max_level, indices, *average);
+            }
+            else
+            {
+                add_leaf(max_level, indices, cell_average(quadrature, cell_t(origin, scaling, max_level, indices, 0), initial_condition));
+            }
+        };
+
+        auto visit = [&](auto& self, std::size_t level, const indices_t& indices) -> void
+        {
+            if (level == max_level)
+            {
+                add_finest(indices);
+                return;
+            }
+            if (max_level >= 2 && contains(eligible[level], indices))
+            {
+                indices_t parent = indices;
+                if (level > 0)
+                {
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        parent[d] = indices[d] >> 1;
+                    }
+                }
+                const auto [lower, upper]   = cell_box(parent, static_cast<coord_index_t>(radius));
+                const std::size_t box_level = level == 0 ? 0 : level - 1;
+                if (const auto average = box_average(box_level, lower, upper); average && quiet(*average, level))
+                {
+                    add_leaf(level, indices, *average);
+                    return;
+                }
+            }
+            if (level + 1 == max_level && contains(inside[level], indices))
+            {
+                // The children are cells of the max level: one evaluation on the parent may give them all.
+                const auto [lower, upper] = cell_box(indices, 0);
+                if (const auto average = box_average(level, lower, upper))
+                {
+                    static_nested_loop<dim, 0, 2>(
+                        [&](const auto& stencil)
+                        {
+                            indices_t child;
+                            for (std::size_t d = 0; d < dim; ++d)
+                            {
+                                child[d] = 2 * indices[d] + stencil[d];
+                            }
+                            add_leaf(max_level, child, *average);
+                        });
+                    return;
+                }
+            }
+            static_nested_loop<dim, 0, 2>(
+                [&](const auto& stencil)
+                {
+                    indices_t child;
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        child[d] = 2 * indices[d] + stencil[d];
+                    }
+                    if (contains(mesh.domain(level + 1), child))
+                    {
+                        self(self, level + 1, child);
+                    }
+                });
+        };
+
+        times::timers.start("initial condition: descent");
+        for_each_cell(mesh.domain(min_level),
+                      [&](const auto& cell)
+                      {
+                          visit(visit, min_level, cell.indices);
+                      });
+        times::timers.stop("initial condition: descent");
+        times::timers.start("initial condition: graduation");
+
+        // The leaves of the result refine none of these cells; the graduation refines them only.
+        const ca_type leaf_cells{leaf_list};
+        ca_type graded = leaf_cells;
+        make_graduation(graded,
+                        mesh.domain_pyramid(),
+                        mesh.mpi_neighbourhood(),
+                        mesh.periodicity(),
+                        mesh.graduation_width(),
+                        mesh.max_stencil_radius(),
+                        mesh.neighbourhood_scope());
+
+        times::timers.stop("initial condition: graduation");
+        times::timers.start("initial condition: mesh and values");
+        // The values of the leaves, in the order of their cell array.
+        std::vector<double> leaf_values(leaf_cells.nb_cells());
+        for (std::size_t level = 0; level <= max_level; ++level)
+        {
+            for (const auto& [indices, value] : leaves[level])
+            {
+                leaf_values[static_cast<std::size_t>(position(leaf_cells[level], indices))] = value;
+            }
+        }
+
+        mesh_t graded_mesh{graded, mesh};
+        mesh.swap(graded_mesh);
+        m_fields.resize();
+        for_each_cell(mesh[mesh_id_t::cells],
+                      [&](const auto& cell)
+                      {
+                          // A cell the graduation added lies in a leaf, whose value it takes.
+                          indices_t ancestor = cell.indices;
+                          for (std::size_t level = cell.level;; --level)
+                          {
+                              if (const auto at = position(leaf_cells[level], ancestor); at >= 0)
+                              {
+                                  m_fields[cell] = leaf_values[static_cast<std::size_t>(at)];
+                                  return;
+                              }
+                              if (level == 0)
+                              {
+                                  throw std::logic_error("Adapt::adapt_to_initial_condition: a cell of the graded mesh lies in no leaf");
+                              }
+                              for (std::size_t d = 0; d < dim; ++d)
+                              {
+                                  ancestor[d] >>= 1;
+                              }
+                          }
+                      });
+        times::timers.stop("initial condition: mesh and values");
     }
 
     template <class Prediction_fn, class... TFields>

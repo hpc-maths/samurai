@@ -28,6 +28,22 @@
 #define SAMURAI_ALWAYS_INLINE inline
 #endif
 
+/*
+ * SAMURAI_NOINLINE keeps one compiled copy of a function, neither inlined nor
+ * cloned, so that every call runs the same instructions. GCC contracts a * b + c
+ * into a fused multiply-add copy by copy, and two copies of the same arithmetic
+ * may then round differently.
+ */
+#if defined(_MSC_VER)
+#define SAMURAI_NOINLINE __declspec(noinline)
+#elif defined(__clang__)
+#define SAMURAI_NOINLINE __attribute__((noinline))
+#elif defined(__GNUC__)
+#define SAMURAI_NOINLINE __attribute__((noinline, noclone))
+#else
+#define SAMURAI_NOINLINE
+#endif
+
 #if defined(SAMURAI_FORCE_INLINE)
 #define SAMURAI_INLINE SAMURAI_ALWAYS_INLINE
 #elif defined(SAMURAI_ENABLE_INLINE)

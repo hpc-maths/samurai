@@ -97,6 +97,45 @@ Keep these points in mind:
 - The domain is the one of the mesh, built at its start level: a box whose corners do not fall on the cells of that level is rounded to them.
 - The call is not implemented with several MPI processes: it throws `std::runtime_error`.
 
+### Skip the regions where the initial condition is constant
+
+An initial condition made of plateaus, such as a shock or a Riemann problem, is constant on most of the domain, and the cells there hold the same average.
+Wrap it in `samurai::box_evaluable` to skip these regions:
+
+```c++
+auto initial_condition = [](const auto& x)
+{
+    const auto r2 = (x[0] - 0.5) * (x[0] - 0.5) + (x[1] - 0.5) * (x[1] - 0.5);
+    return r2 < 0.09 ? 1.0 : 0.1;
+};
+MRadaptation.adapt_to_initial_condition(mra_config, samurai::box_evaluable(initial_condition));
+```
+
+The call then also evaluates the initial condition on boxes, with bounds of the coordinates instead of a point, and finds where it takes a single value.
+There, it computes no quadrature and does not descend to the maximum level.
+The result is the same, cells and values bit for bit: a cell of the result is left whole only when the initial condition is constant around it, over the cells that its details read, and when a constant field has no significant detail there.
+
+The initial condition is then evaluated on boxes too, so write it for both:
+
+- take the point as `const auto& x`;
+- declare with `auto` the values computed from `x`, not with `double`; the constants may stay `double`;
+- use arithmetic, comparisons, `&&`, `||`, `!`, `?:`, and the functions `sqrt`, `abs`, `fabs`, `min`, `max`, `fmin`, `fmax`, `floor`, `ceil`, `exp` and `tanh`, called unqualified: `tanh(x[0])`, not `std::tanh(x[0])`.
+
+Anything else does not compile with the wrapper: remove the wrapper to come back to the call above.
+A comparison that is true on part of a box only, or a value that varies over it, makes the call descend into the box, so a smooth initial condition costs what it costs without the wrapper, plus the evaluations on boxes.
+`tanh` of an argument beyond 22 is taken as exactly 1, as the C library returns it, so the plateaus of a smooth front are skipped too.
+
+In 3D up to level 7, the initial condition of a sphere is called on 1.8 million points instead of 350 million, and the call takes 0.35 s instead of 0.89 s; the rest of the time is the coarsening of the levels, common to both.
+
+Keep these points in mind:
+
+- The field must be scalar.
+- The program must use IEEE arithmetic: with `-ffast-math`, the wrapped call does not compile.
+- The initial condition must be pure, as above: the box evaluations assume that a point always gives the same value.
+- `tanh` assumes that the C library returns exactly 1 from 22 on, as the libraries derived from fdlibm, glibc included, do.
+- Near a boundary that is not periodic, the details read the ghosts that the boundary conditions fill: the call descends to the maximum level along the boundary.
+- The block layout is not read, and the uniform mesh is never built, on a domain with a boundary or a hole too: the memory of the call follows the size of the result.
+
 ## Create the adaptation
 
 Pass the field that drives the adaptation to `samurai::make_MRAdapt`:

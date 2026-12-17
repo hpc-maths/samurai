@@ -52,6 +52,19 @@ On any other domain, it builds the uniform mesh at the maximum level.
 :members:
 ```
 
+An initial condition wrapped in `samurai::box_evaluable` is also evaluated on boxes, with `samurai::enclosure` coordinates, so that the call skips the regions where it is constant, with the same result.
+
+```{doxygenfunction} samurai::box_evaluable
+```
+
+```{doxygenclass} samurai::enclosure
+:members:
+```
+
+```{doxygenclass} samurai::decision
+:members:
+```
+
 ```{doxygenclass} samurai::Adapt
 :members:
 :undoc-members:

@@ -204,6 +204,97 @@ namespace samurai
                 return prediction<1, true>(new_field, old_field);
             }
         };
+
+        // The square distance to `c`, for a point or a box.
+        template <std::size_t dim>
+        auto square_distance(const auto& x, const std::array<double, 3>& c)
+        {
+            auto r2 = (x[0] - c[0]) * (x[0] - c[0]);
+            for (std::size_t d = 1; d < dim; ++d)
+            {
+                r2 += (x[d] - c[d]) * (x[d] - c[d]);
+            }
+            return r2;
+        }
+
+        // The adaptation to `f` of a scalar field on the unit box, from the uniform mesh at the max level,
+        // and with f marked box_evaluable: both results, cells and values.
+        template <std::size_t dim, class Function>
+        auto uniform_and_lazy(const Function& f, bool periodic, std::size_t min, double eps)
+        {
+            auto run = [&](const auto& initial_condition, const initial_condition_blocks& blocks)
+            {
+                auto config = mesh_config<dim>().min_level(min).max_level(max_level<dim>).periodic(periodic).disable_args_parse();
+                auto mesh   = unit_box_mesh<dim>(config);
+                auto u      = make_scalar_field<double>("u", mesh);
+                if (!periodic)
+                {
+                    make_bc<Neumann<1>>(u, 0.);
+                }
+                auto mra_config = samurai::mra_config().epsilon(eps);
+                make_MRAdapt(u).adapt_to_initial_condition(mra_config, initial_condition, blocks);
+                return cells_and_values(u);
+            };
+            return std::make_pair(run(f, uniform), run(box_evaluable(f), {}));
+        }
+
+        // Runs `check(name, f)` on initial conditions written once for points and boxes: plateaus with
+        // given or computed values, a front that saturates, and a smooth function without plateau.
+        template <std::size_t dim, class Check>
+        void for_each_box_evaluable_condition(Check&& check)
+        {
+            check("sphere",
+                  [](const auto& x)
+                  {
+                      return square_distance<dim>(x, {0.4, 0.45, 0.5}) < 0.09 ? 1000.1 : 0.1;
+                  });
+            check("nested spheres",
+                  [](const auto& x)
+                  {
+                      const auto r2 = square_distance<dim>(x, {0.5, 0.5, 0.5});
+                      return r2 < 0.04 ? 3. : (r2 < 0.16 ? 2. : 1.);
+                  });
+            check("riemann",
+                  [](const auto& x)
+                  {
+                      const double rho = x[0] < 0.5 ? 1. : 0.125;
+                      const double p   = x[0] < 0.5 ? 1. : 0.1;
+                      const double u   = x[dim - 1] < 0.37 ? 0.75 : -0.3;
+                      return p / 0.4 + 0.5 * rho * u * u;
+                  });
+            check("faces on the grid",
+                  [](const auto& x)
+                  {
+                      return x[0] >= 0.25 && x[0] < 0.75 ? 1. : 0.;
+                  });
+            check("oblique",
+                  [](const auto& x)
+                  {
+                      return x[0] + 0.7 * x[dim - 1] < 0.61 ? -1.5 : 3.25;
+                  });
+            check("corner",
+                  [](const auto& x)
+                  {
+                      auto r2 = 0. * x[0];
+                      for (std::size_t d = 0; d < dim; ++d)
+                      {
+                          auto dx = x[d] - 0.03;
+                          dx -= floor(dx + 0.5);
+                          r2 += dx * dx;
+                      }
+                      return r2 < 0.01 ? 1. : 0.;
+                  });
+            check("front",
+                  [](const auto& x)
+                  {
+                      return 0.5 * (1. + tanh((0.3 - sqrt(square_distance<dim>(x, {0.4, 0.45, 0.5}))) / 0.01));
+                  });
+            check("bump",
+                  [](const auto& x)
+                  {
+                      return exp(-50. * square_distance<dim>(x, {0.4, 0.4, 0.45}));
+                  });
+        }
     }
 
     template <typename T>
@@ -278,6 +369,32 @@ namespace samurai
                 }
             }
         }
+    }
+
+    // A box_evaluable initial condition gives the result of the uniform mesh, cells and values bit for bit,
+    // with thresholds large and below the detail of a constant field.
+    TYPED_TEST(adapt_initial_condition_test, box_evaluable_gives_the_result_of_the_uniform_mesh)
+    {
+        SKIP_WITH_SEVERAL_PROCESSES();
+        static constexpr std::size_t dim = TypeParam::value;
+        for_each_box_evaluable_condition<dim>(
+            [](const char* name, const auto& f)
+            {
+                for (bool periodic : {false, true})
+                {
+                    for (std::size_t min : {std::size_t{0}, std::size_t{1}, min_level})
+                    {
+                        for (double eps : {1e-3, 1e-15})
+                        {
+                            const auto [reference, lazy] = uniform_and_lazy<dim>(f, periodic, min, eps);
+                            EXPECT_TRUE(lazy.first == reference.first)
+                                << name << ", periodic " << periodic << ", min level " << min << ", eps " << eps << ": the cells differ";
+                            EXPECT_TRUE(lazy.second == reference.second)
+                                << name << ", periodic " << periodic << ", min level " << min << ", eps " << eps << ": the values differ";
+                        }
+                    }
+                }
+            });
     }
 
     // A cell of the max level holds the cell average of the initial condition, a coarser cell the field
@@ -435,6 +552,33 @@ namespace samurai
               });
     }
 
+    // box_evaluable on a domain with a hole, where blocks are refused: the lazy path gives the result
+    // of the uniform mesh too.
+    TEST(adapt_initial_condition, box_evaluable_on_a_domain_with_a_hole)
+    {
+#ifdef SAMURAI_WITH_MPI
+        GTEST_SKIP() << "DomainBuilder is not implemented with MPI";
+#endif
+        static constexpr std::size_t dim = 2;
+        auto run                         = [](const auto& initial_condition)
+        {
+            DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+            domain.remove({0.25, 0.25}, {0.75, 0.75});
+            auto config = mesh_config<dim>().min_level(4).max_level(8).scaling_factor(1.).disable_args_parse();
+            auto mesh   = mra::make_mesh(domain, config);
+            auto u      = make_scalar_field<double>("u", mesh);
+            make_bc<Neumann<1>>(u, 0.);
+            auto mra_config = samurai::mra_config().epsilon(1e-3);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, initial_condition);
+            return cells_and_values(u);
+        };
+        auto f = [](const auto& x)
+        {
+            return tanh((x[0] - 0.6) / 0.01);
+        };
+        EXPECT_TRUE(run(box_evaluable(f)) == run(f));
+    }
+
     // Periodic in every direction, a domain with a hole still has a boundary. DomainBuilder is not
     // periodic: the domain is the cells of level 4 of the unit square but a square hole.
     TEST(adapt_initial_condition, a_hole_is_a_boundary_of_a_periodic_domain)
@@ -480,6 +624,11 @@ namespace samurai
         const auto f         = initial_conditions<dim>()[0].second;
         const auto reference = adapt<dim>(f, false, min_level, uniform);
         EXPECT_TRUE(adapt<dim>(f, false, min_level, {}) == reference);
+        const auto step = [](const auto& x)
+        {
+            return x[0] < 0.3 ? 1. : 0.;
+        };
+        EXPECT_TRUE(adapt<dim>(box_evaluable(step), false, min_level, {}) == adapt<dim>(step, false, min_level, uniform));
     }
 
     // The blocks call the prediction function of the adaptation, not a copy: one passed as an lvalue is
