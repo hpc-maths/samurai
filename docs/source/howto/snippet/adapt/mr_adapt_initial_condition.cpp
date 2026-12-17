@@ -29,10 +29,11 @@ int main(int argc, char** argv)
 
     static constexpr std::size_t dim = 2;
 
-    // Create a mesh uniform at the min level
+    // Create a mesh uniform at the min level, periodic: on a domain without
+    // boundary, the adaptation computes the finest levels block by block
     samurai::Box<double, dim> box({0.0, 0.0}, {1.0, 1.0});
     auto config = samurai::mesh_config<dim>();
-    config.min_level(3).max_level(10).start_level(3);
+    config.min_level(3).max_level(10).start_level(3).periodic(true);
     auto mesh = samurai::mra::make_mesh(box, config);
 
     auto u = samurai::make_scalar_field<double>("u", mesh);
