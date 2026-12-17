@@ -190,7 +190,7 @@ To run Sphinx alone, call `sphinx-build -b html source build/html` from `docs/`.
 It reuses the Doxygen XML in `docs/xml/`, so run `make html` again after you change a header.
 When `docs/xml/` does not exist, `conf.py` runs Doxygen first; without Doxygen, the build goes on with a warning and empty API pages.
 
-Every pull request also gets a Read the Docs preview, linked from the checks of the pull request.
+Every pull request also gets two Read the Docs previews, linked from the checks of the pull request: `hpc-math-samurai` for the English site, `samurai-fr` for the French one.
 
 ### Compile the documentation snippets
 
