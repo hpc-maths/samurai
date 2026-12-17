@@ -6,42 +6,69 @@
 #ifdef SAMURAI_WITH_MPI
 
 #include <cstddef>
+#include <exception>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <boost/mpi/communicator.hpp>
+#include <boost/mpi/exception.hpp>
 #include <boost/mpi/packed_iarchive.hpp>
 #include <boost/mpi/packed_oarchive.hpp>
 #include <mpi.h>
 
 // The exchanges of serialised data with the neighbourhood: each rank sends each neighbour one message,
-// built by a packed archive, and reads the one each neighbour sends it. The messages are written in, and
-// received into, buffers that every exchange reuses, so that an exchange allocates no memory once the
-// buffers are large enough. A packed archive grows its buffer with MPI_Alloc_mem, and memory obtained
-// afresh at each message is costly to send on some networks.
-namespace samurai
+// built by a packed archive, and reads the one each neighbour sends it.
+//
+// Why the buffers are reused. A packed archive grows its buffer with MPI_Alloc_mem, and memory obtained
+// afresh at each message is costly to send on some networks: on Adastra (cray-mpich, Slingshot), an
+// 8-neighbour exchange of 200 B takes 19 us between nodes with reused buffers and about 150 us with fresh
+// ones. The messages are therefore written in, and received into, buffers owned by a
+// NeighbourExchangeContext, which every exchange through that context reuses: once they are large
+// enough, an exchange allocates no memory.
+//
+// Why samurai uses one context that is never destroyed. The meshes are rebuilt at each adaptation, so
+// buffers owned by a mesh would start empty each time. samurai exchanges through
+// world_neighbour_exchange_context(), a context on MPI_COMM_WORLD built at its first use and never
+// destroyed: a packed buffer is released by MPI_Free_mem, which must not be called after MPI_Finalize,
+// and a mesh may outlive it.
+//
+// These tools are internal to samurai, hence in samurai::detail.
+namespace samurai::detail
 {
-    /// The tag of the messages of an exchange: one fixed tag, or the rank of the receiver.
+    /// The tag of the messages of an exchange: one fixed tag, or the rank of the receiver. Both ranks
+    /// of a pair must use the same convention, and no other message with the same tag between the same
+    /// ranks may be in flight during the exchange.
     class NeighbourMessageTag
     {
       public:
 
+        /// Every message carries `tag`, which must be non-negative; the exchange also checks that it
+        /// does not exceed MPI_TAG_UB of its communicator.
         static NeighbourMessageTag fixed(int tag)
         {
+            if (tag < 0)
+            {
+                throw std::invalid_argument("samurai::detail::NeighbourMessageTag::fixed: the tag " + std::to_string(tag) + " is negative");
+            }
             return NeighbourMessageTag{tag};
         }
 
+        /// Every message carries the rank of its receiver in the communicator of the exchange.
         static NeighbourMessageTag receiver_rank()
         {
-            return NeighbourMessageTag{-1};
+            return NeighbourMessageTag{receiver_rank_mode};
         }
 
+        /// The tag of a message sent to `receiver`.
         int for_receiver(int receiver) const
         {
-            return m_tag < 0 ? receiver : m_tag;
+            return m_tag == receiver_rank_mode ? receiver : m_tag;
         }
 
       private:
+
+        static constexpr int receiver_rank_mode = -1;
 
         explicit NeighbourMessageTag(int tag)
             : m_tag(tag)
@@ -51,178 +78,314 @@ namespace samurai
         int m_tag;
     };
 
-    namespace detail
+    using packed_buffer = boost::mpi::packed_oarchive::buffer_type;
+
+    /// The communicator of a family of exchanges and the workspace they reuse: one outgoing buffer per
+    /// neighbour slot, one incoming buffer, the requests and the neighbours that take part.
+    ///
+    /// - Ranks: the neighbourhoods given to an exchange hold ranks in this communicator.
+    /// - Memory: the buffers only grow. A context keeps, until it is destroyed, the largest message it
+    ///   has sent to each neighbour slot and the largest one it has received.
+    /// - Lifetime: a context must be built after MPI_Init and destroyed before MPI_Finalize, because
+    ///   its buffers are released by MPI_Free_mem (see world_neighbour_exchange_context()).
+    /// - Threads: one exchange at a time per context, from one thread. An exchange started while
+    ///   another one runs on the same context, from a callback for instance, is refused.
+    /// - Errors: an exception thrown by a callback leaves the context usable (see
+    ///   exchange_with_neighbours). An MPI error leaves its messages and requests in an unknown state:
+    ///   the context then refuses any further exchange.
+    class NeighbourExchangeContext
     {
-        using packed_buffer = boost::mpi::packed_oarchive::buffer_type;
+      public:
 
-        // The buffers of the exchanges. They only grow, and are shared by all the exchanges, which are
-        // never nested. They are never destroyed: a packed buffer is released by MPI_Free_mem, which
-        // must not be called after MPI_Finalize, and a mesh may outlive it.
-        struct NeighbourBuffers
+        explicit NeighbourExchangeContext(const boost::mpi::communicator& comm)
+            : m_comm(comm)
         {
-            std::vector<packed_buffer> outgoing;
-            packed_buffer incoming;
-            std::vector<MPI_Request> requests;
-            bool in_use = false;
-        };
-
-        inline NeighbourBuffers& neighbour_buffers()
-        {
-            static NeighbourBuffers& buffers = *new NeighbourBuffers();
-            return buffers;
+            int* tag_ub = nullptr;
+            int found   = 0;
+            check(MPI_Comm_get_attr(m_comm, MPI_TAG_UB, static_cast<void*>(&tag_ub), &found), "MPI_Comm_get_attr");
+            m_tag_upper_bound = found != 0 ? *tag_ub : 32767; // the least value the standard allows
         }
 
-        // Marks the buffers as in use for the lifetime of an exchange.
-        class BuffersInUse
+        NeighbourExchangeContext(const NeighbourExchangeContext&)            = delete;
+        NeighbourExchangeContext& operator=(const NeighbourExchangeContext&) = delete;
+
+        const boost::mpi::communicator& communicator() const
+        {
+            return m_comm;
+        }
+
+      private:
+
+        enum class State
+        {
+            idle,
+            exchanging,
+            broken
+        };
+
+        // Throws boost::mpi::exception if `code` is an MPI error, and marks the context as broken.
+        void check(int code, const char* routine)
+        {
+            if (code != MPI_SUCCESS)
+            {
+                m_state = State::broken;
+                throw boost::mpi::exception(routine, code);
+            }
+        }
+
+        // The tag of a message to or from `rank`, checked against MPI_TAG_UB.
+        int message_tag(NeighbourMessageTag tag, int rank) const
+        {
+            const int value = tag.for_receiver(rank);
+            if (value > m_tag_upper_bound)
+            {
+                throw std::invalid_argument("samurai::detail::exchange_with_neighbours: the tag " + std::to_string(value)
+                                            + " exceeds MPI_TAG_UB (" + std::to_string(m_tag_upper_bound) + ")");
+            }
+            return value;
+        }
+
+        // Marks the context as in use for the lifetime of an exchange.
+        class Exchanging
         {
           public:
 
-            explicit BuffersInUse(NeighbourBuffers& buffers)
-                : m_buffers(buffers)
+            explicit Exchanging(NeighbourExchangeContext& context)
+                : m_context(context)
             {
-                if (m_buffers.in_use)
+                if (m_context.m_state == State::broken)
                 {
-                    throw std::logic_error("samurai::exchange_with_neighbours: an exchange was started inside another one");
+                    throw std::logic_error("samurai::detail::exchange_with_neighbours: an MPI error interrupted an earlier exchange "
+                                           "on this context, whose messages and requests are in an unknown state");
                 }
-                m_buffers.in_use = true;
+                if (m_context.m_state == State::exchanging)
+                {
+                    throw std::logic_error("samurai::detail::exchange_with_neighbours: an exchange was started inside another one "
+                                           "on the same context");
+                }
+                m_context.m_state = State::exchanging;
             }
 
-            ~BuffersInUse()
+            ~Exchanging()
             {
-                m_buffers.in_use = false;
+                if (m_context.m_state == State::exchanging)
+                {
+                    m_context.m_state = State::idle;
+                }
             }
 
-            BuffersInUse(const BuffersInUse&)            = delete;
-            BuffersInUse& operator=(const BuffersInUse&) = delete;
+            Exchanging(const Exchanging&)            = delete;
+            Exchanging& operator=(const Exchanging&) = delete;
 
           private:
 
-            NeighbourBuffers& m_buffers;
+            NeighbourExchangeContext& m_context;
         };
-
-        inline int neighbour_rank(int rank)
-        {
-            return rank;
-        }
-
-        template <class Neighbour>
-        int neighbour_rank(const Neighbour& neighbour)
-        {
-            return neighbour.rank;
-        }
-
-        // Sends the buffer `outgoing[slot(k)]` to each neighbour k that takes part, then receives the
-        // message of each of them, in the order of the neighbourhood, and gives it to read(ia, k).
-        template <class Neighbourhood, class TakesPart, class Slot, class Read>
-        void send_and_receive_messages(const boost::mpi::communicator& world,
-                                       const Neighbourhood& neighbours,
-                                       NeighbourMessageTag tag,
-                                       TakesPart&& takes_part,
-                                       Slot&& slot,
-                                       Read&& read,
-                                       NeighbourBuffers& buffers)
-        {
-            const MPI_Comm comm = world;
-
-            buffers.requests.clear();
-            for (std::size_t k = 0; k < neighbours.size(); ++k)
-            {
-                if (!takes_part(k))
-                {
-                    continue;
-                }
-                const int rank             = neighbour_rank(neighbours[k]);
-                const packed_buffer& bytes = buffers.outgoing[slot(k)];
-                buffers.requests.emplace_back();
-                MPI_Isend(bytes.data(), static_cast<int>(bytes.size()), MPI_PACKED, rank, tag.for_receiver(rank), comm, &buffers.requests.back());
-            }
-
-            const int receive_tag = tag.for_receiver(world.rank());
-            for (std::size_t k = 0; k < neighbours.size(); ++k)
-            {
-                if (!takes_part(k))
-                {
-                    continue;
-                }
-                const int rank = neighbour_rank(neighbours[k]);
-                MPI_Status status;
-                MPI_Probe(rank, receive_tag, comm, &status);
-                int count = 0;
-                MPI_Get_count(&status, MPI_PACKED, &count);
-                buffers.incoming.resize(static_cast<std::size_t>(count)); // never shrinks the capacity
-                MPI_Recv(buffers.incoming.data(), count, MPI_PACKED, rank, receive_tag, comm, MPI_STATUS_IGNORE);
-                boost::mpi::packed_iarchive ia(world, buffers.incoming, boost::archive::no_header, 0);
-                read(ia, k);
-            }
-
-            MPI_Waitall(static_cast<int>(buffers.requests.size()), buffers.requests.data(), MPI_STATUSES_IGNORE);
-        }
 
         // Clears `buffer` and gives write a packed archive over it.
         template <class Write>
-        void pack_message(const boost::mpi::communicator& world, packed_buffer& buffer, Write&& write)
+        void pack_message(packed_buffer& buffer, Write&& write) const
         {
             buffer.clear(); // keeps the capacity
-            boost::mpi::packed_oarchive oa(world, buffer);
+            boost::mpi::packed_oarchive oa(m_comm, buffer);
             write(oa);
+        }
+
+        // Sends the buffer `m_outgoing[slot(k)]` to each neighbour k of m_participants, then receives
+        // the message of each of them, in the order of the neighbourhood, and gives it to read(ia, k).
+        //
+        // If read throws, the remaining messages are still received, without being read, and the
+        // sends completed, before the first exception is thrown again: the context is then ready for
+        // another exchange. An MPI error is thrown at once and leaves the context broken.
+        template <class Neighbourhood, class Slot, class Read>
+        void send_and_receive_messages(const Neighbourhood& neighbours, NeighbourMessageTag tag, Slot&& slot, Read&& read);
+
+        template <class Neighbourhood, class TakesPart, class Write, class Read>
+        friend void exchange_with_neighbours(NeighbourExchangeContext& context,
+                                             const Neighbourhood& neighbours,
+                                             NeighbourMessageTag tag,
+                                             TakesPart&& takes_part,
+                                             Write&& write,
+                                             Read&& read);
+
+        template <class Neighbourhood, class Write, class Read>
+        friend void exchange_same_with_neighbours(NeighbourExchangeContext& context,
+                                                  const Neighbourhood& neighbours,
+                                                  NeighbourMessageTag tag,
+                                                  Write&& write,
+                                                  Read&& read);
+
+        boost::mpi::communicator m_comm;
+        int m_tag_upper_bound = 0;
+        std::vector<packed_buffer> m_outgoing;
+        packed_buffer m_incoming;
+        std::vector<std::size_t> m_participants;
+        std::vector<MPI_Request> m_requests;
+        std::vector<MPI_Status> m_statuses;
+        State m_state = State::idle;
+    };
+
+    /// The context of the exchanges of samurai, on MPI_COMM_WORLD. It is never destroyed, so that its
+    /// buffers survive the meshes, which are rebuilt at each adaptation, and are never released after
+    /// MPI_Finalize.
+    inline NeighbourExchangeContext& world_neighbour_exchange_context()
+    {
+        static NeighbourExchangeContext& context = *new NeighbourExchangeContext(boost::mpi::communicator{});
+        return context;
+    }
+
+    inline int neighbour_rank(int rank)
+    {
+        return rank;
+    }
+
+    template <class Neighbour>
+    int neighbour_rank(const Neighbour& neighbour)
+    {
+        return neighbour.rank;
+    }
+
+    template <class Neighbourhood, class Slot, class Read>
+    void
+    NeighbourExchangeContext::send_and_receive_messages(const Neighbourhood& neighbours, NeighbourMessageTag tag, Slot&& slot, Read&& read)
+    {
+        const MPI_Comm comm = m_comm;
+
+        // every tag is checked before the first message is sent
+        const int receive_tag = message_tag(tag, m_comm.rank());
+        for (const std::size_t k : m_participants)
+        {
+            message_tag(tag, neighbour_rank(neighbours[k]));
+        }
+
+        m_requests.clear();
+        for (const std::size_t k : m_participants)
+        {
+            const int rank             = neighbour_rank(neighbours[k]);
+            const packed_buffer& bytes = m_outgoing[slot(k)];
+            m_requests.push_back(MPI_REQUEST_NULL);
+            check(MPI_Isend(bytes.data(), static_cast<int>(bytes.size()), MPI_PACKED, rank, tag.for_receiver(rank), comm, &m_requests.back()),
+                  "MPI_Isend");
+        }
+
+        std::exception_ptr read_error;
+        for (const std::size_t k : m_participants)
+        {
+            const int rank = neighbour_rank(neighbours[k]);
+            MPI_Status status;
+            check(MPI_Probe(rank, receive_tag, comm, &status), "MPI_Probe");
+            int count = 0;
+            check(MPI_Get_count(&status, MPI_PACKED, &count), "MPI_Get_count");
+            m_incoming.resize(static_cast<std::size_t>(count)); // never shrinks the capacity
+            check(MPI_Recv(m_incoming.data(), count, MPI_PACKED, rank, receive_tag, comm, MPI_STATUS_IGNORE), "MPI_Recv");
+            if (read_error)
+            {
+                continue; // received only to leave no message behind
+            }
+            try
+            {
+                boost::mpi::packed_iarchive ia(m_comm, m_incoming, boost::archive::no_header, 0);
+                read(ia, k);
+            }
+            catch (...)
+            {
+                read_error = std::current_exception();
+            }
+        }
+
+        m_statuses.resize(m_requests.size());
+        const int code = MPI_Waitall(static_cast<int>(m_requests.size()), m_requests.data(), m_statuses.data());
+        if (code == MPI_ERR_IN_STATUS)
+        {
+            for (const auto& status : m_statuses)
+            {
+                if (status.MPI_ERROR != MPI_SUCCESS && status.MPI_ERROR != MPI_ERR_PENDING)
+                {
+                    check(status.MPI_ERROR, "MPI_Waitall");
+                }
+            }
+        }
+        check(code, "MPI_Waitall");
+
+        if (read_error)
+        {
+            std::rethrow_exception(read_error);
         }
     }
 
     /// Sends each neighbour k for which takes_part(k) holds what write(oa, k) serialises into the
     /// packed archive oa, and calls read(ia, k) with a packed archive over what neighbour k sent, for
-    /// the same neighbours: one message each way per neighbour. The neighbourhood is a random-access
-    /// range of ranks, or of anything with a `rank` member; both ranks of a pair must agree that they
-    /// exchange. write is called for every neighbour before read is called for any, the messages are
-    /// received in the order of the neighbourhood, and the exchange returns once every message is sent
-    /// and received. write and read must not start an exchange themselves.
+    /// the same neighbours: one message each way per neighbour, tagged by `tag`.
+    ///
+    /// The neighbourhood is a random-access range of ranks in the communicator of `context`, or of
+    /// anything with a `rank` member; both ranks of a pair must agree that they exchange.
+    ///
+    /// takes_part is called once per neighbour, before anything else; then write is called for each
+    /// neighbour that takes part, before any message is sent; then the messages are received, in the
+    /// order of the neighbourhood, and read is called for each. The exchange returns once every message
+    /// is sent and received. The callbacks must not start an exchange on the same context.
     ///
     /// Several payloads for one neighbour go into one message by writing them one after the other in
     /// write, and reading them back in the same order in read.
+    ///
+    /// Exceptions: an exception from takes_part or write is thrown before any message is sent; it
+    /// leaves the context usable, but the neighbours wait for messages that will not come, so it must
+    /// be thrown alike on every rank of the neighbourhood. An exception from read is thrown once every
+    /// other message is received and every send completed, and leaves the context usable. An MPI error
+    /// is thrown as boost::mpi::exception and leaves the context broken.
     template <class Neighbourhood, class TakesPart, class Write, class Read>
-    void
-    exchange_with_neighbours(const Neighbourhood& neighbours, NeighbourMessageTag tag, TakesPart&& takes_part, Write&& write, Read&& read)
+    void exchange_with_neighbours(NeighbourExchangeContext& context,
+                                  const Neighbourhood& neighbours,
+                                  NeighbourMessageTag tag,
+                                  TakesPart&& takes_part,
+                                  Write&& write,
+                                  Read&& read)
     {
         if (neighbours.size() == 0)
         {
             return;
         }
-        const boost::mpi::communicator world;
-        auto& buffers = detail::neighbour_buffers();
-        const detail::BuffersInUse in_use(buffers);
-        if (buffers.outgoing.size() < neighbours.size())
-        {
-            buffers.outgoing.resize(neighbours.size());
-        }
+        const NeighbourExchangeContext::Exchanging exchanging(context);
+        context.m_participants.clear();
         for (std::size_t k = 0; k < neighbours.size(); ++k)
         {
             if (takes_part(k))
             {
-                detail::pack_message(world,
-                                     buffers.outgoing[k],
-                                     [&](auto& oa)
-                                     {
-                                         write(oa, k);
-                                     });
+                context.m_participants.push_back(k);
             }
         }
-        detail::send_and_receive_messages(
-            world,
+        if (context.m_outgoing.size() < neighbours.size())
+        {
+            context.m_outgoing.resize(neighbours.size());
+        }
+        for (const std::size_t k : context.m_participants)
+        {
+            context.pack_message(context.m_outgoing[k],
+                                 [&](auto& oa)
+                                 {
+                                     write(oa, k);
+                                 });
+        }
+        context.send_and_receive_messages(
             neighbours,
             tag,
-            takes_part,
             [](std::size_t k)
             {
                 return k;
             },
-            read,
-            buffers);
+            read);
     }
 
     /// exchange_with_neighbours with every neighbour.
     template <class Neighbourhood, class Write, class Read>
-    void exchange_with_neighbours(const Neighbourhood& neighbours, NeighbourMessageTag tag, Write&& write, Read&& read)
+    void exchange_with_neighbours(NeighbourExchangeContext& context,
+                                  const Neighbourhood& neighbours,
+                                  NeighbourMessageTag tag,
+                                  Write&& write,
+                                  Read&& read)
     {
         exchange_with_neighbours(
+            context,
             neighbours,
             tag,
             [](std::size_t)
@@ -236,34 +399,35 @@ namespace samurai
     /// exchange_with_neighbours with every neighbour, sending all of them the same message, which
     /// write(oa) serialises once.
     template <class Neighbourhood, class Write, class Read>
-    void exchange_same_with_neighbours(const Neighbourhood& neighbours, NeighbourMessageTag tag, Write&& write, Read&& read)
+    void exchange_same_with_neighbours(NeighbourExchangeContext& context,
+                                       const Neighbourhood& neighbours,
+                                       NeighbourMessageTag tag,
+                                       Write&& write,
+                                       Read&& read)
     {
         if (neighbours.size() == 0)
         {
             return;
         }
-        const boost::mpi::communicator world;
-        auto& buffers = detail::neighbour_buffers();
-        const detail::BuffersInUse in_use(buffers);
-        if (buffers.outgoing.empty())
+        const NeighbourExchangeContext::Exchanging exchanging(context);
+        context.m_participants.resize(neighbours.size());
+        for (std::size_t k = 0; k < neighbours.size(); ++k)
         {
-            buffers.outgoing.resize(1);
+            context.m_participants[k] = k;
         }
-        detail::pack_message(world, buffers.outgoing.front(), write);
-        detail::send_and_receive_messages(
-            world,
+        if (context.m_outgoing.empty())
+        {
+            context.m_outgoing.resize(1);
+        }
+        context.pack_message(context.m_outgoing.front(), write);
+        context.send_and_receive_messages(
             neighbours,
             tag,
             [](std::size_t)
             {
-                return true;
-            },
-            [](std::size_t)
-            {
                 return std::size_t{0};
             },
-            read,
-            buffers);
+            read);
     }
 }
 
