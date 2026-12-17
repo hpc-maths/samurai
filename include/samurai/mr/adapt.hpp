@@ -103,8 +103,9 @@ namespace samurai
         };
     }
 
-    /// The block layout of Adapt::adapt_to_initial_condition. It sets the memory and the time of the call,
-    /// never its result: the cells and the values are the same, bit for bit, whatever the layout.
+    /// The block layout of Adapt::adapt_to_initial_condition, used on a domain periodic in every direction
+    /// and without hole only. It sets the memory and the time of the call, never its result: the cells and
+    /// the values are the same, bit for bit, whatever the layout.
     ///
     /// The levels from `level + depth` to the max level are computed one block at a time. A block is a
     /// cell of `level`, held at the max level with a halo of `halo` cells of level `level + depth - 2`
@@ -229,7 +230,12 @@ namespace samurai
         template <class... Fields>
         void operator()(double eps, double regularity, Fields&... other_fields);
 
-        /// Adapts the mesh to an initial condition without storing the mesh uniform at the max level.
+        /// Adapts the mesh to an initial condition, with the cells and the values of the mesh uniform at
+        /// the max level; on a domain periodic in every direction and without hole, without storing that
+        /// uniform mesh.
+        ///
+        /// Elsewhere, on a domain with a boundary or a hole, the automatic layout builds the uniform mesh
+        /// at the max level and needs its memory. More than one MPI process throws.
         ///
         /// The result is defined on the mesh uniform at the max level: each of its cells holds the cell
         /// average of `initial_condition`, computed by the Gauss-Legendre quadrature `quadrature`, and
@@ -243,8 +249,7 @@ namespace samurai
         /// The current mesh gives the domain only: its cells, its start level in particular, do not
         /// change the result. On a domain without boundary, the levels from `blocks.level +
         /// blocks.depth` to the max level are computed one block at a time, the coarser ones on the mesh
-        /// assembled from the blocks, so that the peak memory is far below that of the uniform mesh; on
-        /// a domain with a boundary, the uniform mesh at the max level is computed. See
+        /// assembled from the blocks, so that the peak memory is far below that of the uniform mesh. See
         /// initial_condition_blocks.
         ///
         /// `initial_condition` is called at every quadrature point of every cell of the max level, and
