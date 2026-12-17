@@ -297,6 +297,30 @@ namespace samurai
         EXPECT_THROW(samurai::graduation(tag, stencil), std::out_of_range);
     }
 
+    // A single level is always graded: make_graduation returns before it reads the domain, so it
+    // neither scans it for the periodic directions nor fails on an empty one.
+    TEST(graduation, single_level_does_not_read_the_domain)
+    {
+        constexpr size_t dim = 2;
+        const std::array<bool, dim> is_periodic{true, true};
+
+        struct DummyMesh
+        {
+        };
+
+        const std::vector<MPI_Subdomain<DummyMesh>> no_neighbours;
+
+        CellList<dim> cl;
+        for (int j = 0; j < 4; ++j)
+        {
+            cl[2][{j}].add_interval({0, 4});
+        }
+        const CellArray<dim> input{cl};
+        CellArray<dim> ca = input;
+        make_graduation(ca, CellArray<dim>{}, no_neighbours, is_periodic);
+        EXPECT_EQ(ca, input);
+    }
+
     // The overload taking a mesh reads the extent of the domain from the mesh: it must grade
     // across the periodic boundaries exactly as the overload that scans the domain.
     TEST(graduation, mesh_overload_wraps_the_periodic_directions)

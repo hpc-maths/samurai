@@ -493,10 +493,14 @@ namespace samurai
     // machinery is `if constexpr`-eliminated, so the interior-only sweep (the common
     // max_stencil_radius == 1 case) pays exactly zero for it. make_graduation picks the
     // <false> instantiation for radius <= 1, so that case is byte-for-byte the interior sweep.
-    template <std::size_t dim, class TInterval, size_t max_size, class MeshType, bool FoldBoundary = false>
+    //
+    // domain_extent() returns the number of cells of the domain at its finest level along each
+    // direction. It is only called with a periodic direction, once the level range is known to
+    // need a grading: computing it may scan the whole (global) domain.
+    template <std::size_t dim, class TInterval, size_t max_size, class MeshType, bool FoldBoundary = false, class DomainExtent>
     void graded_closure_single_pass(CellArray<dim, TInterval, max_size>& ca,
                                     const CellArray<dim, TInterval, max_size>& domain,
-                                    const std::array<int, dim>& domain_extent,
+                                    const DomainExtent& domain_extent,
                                     const std::array<bool, dim>& is_periodic,
                                     const size_t grad_width,
                                     [[maybe_unused]] const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
@@ -544,6 +548,9 @@ namespace samurai
                                               {
                                                   return b;
                                               });
+
+        const std::array<int, dim> nb_cells_finest_level = any_periodic ? domain_extent() : std::array<int, dim>{};
+
         // Graduation only ever refines EXISTING cells, so every F[l] must be clipped to
         // the mesh coverage - otherwise the grading expansion would spill cells outside
         // the mesh. Without neighbours the mesh fills its domain, so the precomputed
@@ -747,7 +754,7 @@ namespace samurai
             if (any_periodic)
             {
                 const lca_t base = expanded;
-                for (const auto& d : detail::get_periodic_directions(domain_extent, int(domain.max_level()) - int(l), is_periodic))
+                for (const auto& d : detail::get_periodic_directions(nb_cells_finest_level, int(domain.max_level()) - int(l), is_periodic))
                 {
                     // Union accumulation with a per-step lca_t reconstruction: a raw loop reads better than std::accumulate.
                     // cppcheck-suppress useStlAlgorithm
@@ -778,10 +785,10 @@ namespace samurai
 
     namespace detail
     {
-        template <std::size_t dim, class TInterval, class MeshType, size_t max_size>
+        template <std::size_t dim, class TInterval, class MeshType, size_t max_size, class DomainExtent>
         size_t make_graduation(CellArray<dim, TInterval, max_size>& ca,
                                const CellArray<dim, TInterval, max_size>& domain,
-                               const std::array<int, dim>& domain_extent,
+                               const DomainExtent& domain_extent,
                                const std::vector<MPI_Subdomain<MeshType>>& mpi_neighbourhood,
                                const std::array<bool, dim>& is_periodic,
                                const size_t grad_width,
@@ -848,32 +855,40 @@ namespace samurai
                            // least 2 (grad_width + 1) cells, the reach of the grading of a cell.
                            const NeighbourhoodScope<dim>& scope = NeighbourhoodScope<dim>::full())
     {
-        std::array<int, dim> domain_extent{};
-        if (std::find(is_periodic.begin(), is_periodic.end(), true) != is_periodic.end())
+        const auto domain_extent = [&]()
         {
             const auto& finest = domain[domain.max_level()];
             const auto min     = finest.min_indices();
             const auto max     = finest.max_indices();
+            std::array<int, dim> extent{};
             for (std::size_t d = 0; d < dim; ++d)
             {
-                domain_extent[d] = max[d] - min[d];
+                extent[d] = max[d] - min[d];
             }
-        }
+            return extent;
+        };
         return detail::make_graduation(ca, domain, domain_extent, mpi_neighbourhood, is_periodic, grad_width, max_stencil_radius, scope);
     }
 
-    // Graduate `ca` on the domain of `mesh`, with its neighbourhood, periodicity, graduation
-    // width, max stencil radius and neighbourhood scope. The domain is global: its extent comes
-    // from the mesh (see Domain::min_indices) rather than from a scan of the domain.
+    /// Grade `ca` in place on the domain of `mesh`, with the MPI neighbourhood, periodicity,
+    /// graduation width, max stencil radius and neighbourhood scope of `mesh`: the overload
+    /// taking a domain pyramid, with these arguments, except that the extent of the domain
+    /// along the periodic directions comes from the mesh (see Mesh_base::domain_min_indices())
+    /// instead of a scan of the domain, which is global under MPI. Prefer it when a mesh is
+    /// available. Under MPI, every rank must call it.
     template <std::size_t dim, class TInterval, size_t max_size, class Mesh>
         requires requires(const Mesh& mesh) { mesh.domain_pyramid(); }
     size_t make_graduation(CellArray<dim, TInterval, max_size>& ca, const Mesh& mesh)
     {
-        std::array<int, dim> domain_extent{};
-        for (std::size_t d = 0; d < dim; ++d)
+        const auto domain_extent = [&]()
         {
-            domain_extent[d] = mesh.domain_max_indices()[d] - mesh.domain_min_indices()[d];
-        }
+            std::array<int, dim> extent{};
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                extent[d] = mesh.domain_max_indices()[d] - mesh.domain_min_indices()[d];
+            }
+            return extent;
+        };
         return detail::make_graduation(ca,
                                        mesh.domain_pyramid(),
                                        domain_extent,
