@@ -105,8 +105,14 @@ Avec `--load-balancing-at N`, `make_MRAdapt` rééquilibre la charge tous les `N
 ### Sous-domaine et boîtes de niveau
 
 Le **sous-domaine** est la région couverte par les cellules possédées par un rang.
-`construct_subdomain` projette toutes les cellules possédées sur le niveau maximal, puis construit une pyramide de niveaux par projection d'ensemble vers l'extérieur (`.on(level)`).
+`construct_subdomain()` projette toutes les cellules possédées sur le niveau maximal, puis construit une pyramide de niveaux par projection d'ensemble vers l'extérieur (`.on(level)`).
 Le résultat est accessible par `Mesh_base::subdomain(level)` pour chaque niveau de 0 à `max_level()`.
+
+`construct_subdomain(ref_mesh)`, appelée lorsque `Mesh_base(ca, ref_mesh)` construit un maillage adapté ou issu d'un équilibrage de charge, vérifie d'abord si les nouvelles cellules couvrent la même région que celles de `ref_mesh`.
+Comme les cellules d'un maillage ne se chevauchent pas, les deux ensembles de cellules couvrent exactement la même région lorsque les cellules présentes seulement dans le nouveau maillage et celles présentes seulement dans `ref_mesh` ont la même empreinte sur le niveau maximal.
+Seules ces deux différences sont projetées sur le niveau maximal ; après une adaptation, elles ne contiennent que les cellules raffinées et déraffinées.
+Lorsque les empreintes sont égales, la pyramide du sous-domaine et ses boîtes de niveau sont copiées depuis `ref_mesh`. C'est le cas habituel, puisque l'adaptation ne déplace aucune cellule d'un rang à un autre.
+Sinon, par exemple après une migration de cellules par l'équilibrage de charge, le sous-domaine est reconstruit à partir de toutes les cellules possédées, comme décrit ci-dessus.
 
 Au niveau maximal, les sous-domaines sont disjoints.
 Aux niveaux plus grossiers, la projection d'ensemble vers l'extérieur peut les faire se chevaucher.
@@ -316,7 +322,7 @@ Tous les rangs doivent les appeler dans le même ordre.
 Les constructeurs, les itérations d'adaptation qui modifient les cellules et l'équilibrage de charge créent des maillages.
 `Mesh_base` exécute la séquence suivante :
 
-1. `construct_subdomain` construit la pyramide de sous-domaines locale et les boîtes, sans communication.
+1. `construct_subdomain` construit la pyramide de sous-domaines locale et les boîtes, sans communication. Pour un maillage adapté à partir d'un maillage de référence, elle les copie depuis la référence lorsque les cellules possédées couvrent la même région, et les reconstruit sinon ({ref}`partition et sous-domaine <reference-mpi-partition>`).
 2. `exchange_neighbour_meshes` réutilise un voisinage de référence après un unique `all_reduce`, ou exécute `find_neighbourhood` et `update_neighbour_subdomain`.
 3. `finalize_mesh` invalide les tables d'entrées et les plans d'échange obsolètes, puis échange :
    1. `cells`, avant la construction des cellules fantômes ;
@@ -477,6 +483,8 @@ Deux réserves subsistent :
 - **Le périmètre restreint réduit le temps d'échange des maillages.** Sur huit rangs, [#841](https://github.com/hpc-maths/samurai/pull/841) rapporte 15.5 s au lieu de 30.0 s pour la double réflexion de Mach de samurai-euler aux niveaux 3 à 8, et 0.94 s au lieu de 1.94 s pour `finite-volume-advection-2d` au niveau maximal 10.
   Ce sont des mesures particulières, et non des bornes générales de performance.
 - **La construction du plan a un coût fixe par maillage.** `record_exchange_plan` parcourt les interfaces avec chaque voisin actif à chaque niveau et échange les nombres de vérification, même si aucune mise à jour des cellules fantômes ne suit.
+- **Une migration paie la vérification du sous-domaine avant la reconstruction.** `construct_subdomain(ref_mesh)` projette les cellules migrées sur le niveau maximal avant de constater que la région a changé, puis projette toutes les cellules possédées.
+  Lorsque `finite-volume-burgers-os-2d-mpi`, sur huit rangs au niveau maximal 12, est passé d'un découpage en bandes à un découpage selon une courbe de Hilbert, la vérification a pris au plus 2 ms sur les 661 ms de la reconstruction du maillage.
 - **L'équilibrage de charge n'est pas local au voisinage.** Les nombres de cellules à migrer passent par `all_to_all`, et les stratégies peuvent attribuer des cellules à n'importe quel rang.
 - **Les copies complètes des voisins consomment de la mémoire.** Des stratégies comme `Metis`, `Scotch` et `Diffusion` demandent des maillages voisins complets.
   L'équilibreur de charge les ramène à des halos lorsqu'aucune cellule ne se déplace.
