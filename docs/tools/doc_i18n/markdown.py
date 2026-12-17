@@ -31,26 +31,35 @@ MYST_EXTENSIONS = {
     "substitution",
 }
 
-# Fenced directives whose body is code or markup, copied as is into the other
-# language. Every other directive holds prose and is translated.
-VERBATIM_DIRECTIVES = {
-    "code",
-    "code-block",
-    "code-cell",
-    "sourcecode",
-    "literalinclude",
-    "math",
-    "eval-rst",
-    "raw",
-    "doxygenclass",
-    "doxygenfile",
-    "doxygenfunction",
-    "doxygengroup",
-    "doxygennamespace",
-    "doxygenstruct",
-    "doxygentypedef",
-    "doxygenvariable",
+# The directives that hold prose, and what of them is translated. Any other
+# directive (code, includes, Doxygen, math, raw markup...) is copied as is into
+# the other language, its argument and options included.
+PROSE_DIRECTIVES = {
+    # name: whether its argument is prose
+    "admonition": True,
+    "attention": False,
+    "caution": False,
+    "danger": False,
+    "definition": True,
+    "diagram": False,
+    "error": False,
+    "figure": False,
+    "hint": False,
+    "image": False,
+    "important": False,
+    "note": False,
+    "plate": True,
+    "remark": False,
+    "seealso": False,
+    "sidebar": True,
+    "tip": False,
+    "toctree": False,
+    "topic": True,
+    "warning": False,
 }
+
+# Directive options whose value is prose. The option itself must stay.
+TRANSLATED_OPTIONS = {"alt", "caption"}
 
 # Top-level tokens that hold no prose.
 VERBATIM_TOKENS = {
@@ -110,8 +119,7 @@ def _is_verbatim(token) -> bool:
     if token.type in VERBATIM_TOKENS:
         return True
     if token.type in ("fence", "colon_fence"):
-        name = fence_directive(token.info)
-        return name is None or name in VERBATIM_DIRECTIVES
+        return fence_directive(token.info) not in PROSE_DIRECTIVES
     return False
 
 

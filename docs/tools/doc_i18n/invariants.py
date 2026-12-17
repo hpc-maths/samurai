@@ -1,29 +1,50 @@
 """What a translation must leave untouched in a block.
 
-A translated block keeps the code, the math, the link targets, the role targets,
-the directive names and options, the substitutions and the heading level of its
-source. ``invariants`` lists them; a block and its translation must give the same
-list, which catches a translator that edits a formula or drops a reference.
+The invariants of a block are read from the token stream of the MyST parser
+that cuts the pages (``markdown.py``), so they follow the syntax Sphinx reads:
+
+- the structure: the sequence of block tokens (headings and their level,
+  paragraphs, lists and their items, tables and their cells, quotes...);
+- the inline code, the math, the substitutions, the raw HTML;
+- the targets of links, images and reference definitions, and the attributes
+  of every element; the text of a link and the alternative text of an image
+  are prose;
+- the name and the target of a role (``{doc}`text <target>``` keeps
+  ``target``; a role without explicit target keeps its whole content);
+- for a directive: its name, every option it has, and its argument and option
+  values unless ``markdown.PROSE_DIRECTIVES`` and ``TRANSLATED_OPTIONS`` say
+  they are prose. The body of a prose directive is read like a page; the body
+  of any other directive must be copied as is.
+
+A block and its translation must give the same invariants.
 """
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 
-from .markdown import VERBATIM_DIRECTIVES, fence_directive
+from myst_parser.parsers.options import TokenizeError, options_to_items
 
-# Options whose value is prose: they are translated with the rest of the block.
-TRANSLATED_OPTIONS = {"alt", "caption"}
+from .markdown import PROSE_DIRECTIVES, TRANSLATED_OPTIONS, _parser, fence_directive
 
-OPTION_KEY = re.compile(r"[\w-]+")
-ROLE_NAME = re.compile(r"\{(?P<name>[^{}\s]+)\}$")
-INLINE_MATH = re.compile(r"(?<![\\$])\$(?=\S)(?P<content>[^$\n]+?)(?<=\S)\$(?!\$)")
-LINK_TARGET = re.compile(r"\]\((?P<target>[^)\s]*)(?:\s+\"[^\"]*\")?\)")
-AUTOLINK = re.compile(r"<(?P<target>https?://[^>\s]+)>")
-ATTRIBUTES = re.compile(r"\]\{(?P<attrs>[^}]*)\}")
-SUBSTITUTION = re.compile(r"\{\{(?P<name>[^}]*)\}\}")
-HEADING = re.compile(r"^(?P<marks>#{1,6})\s")
+# Block tokens whose content is code or markup, kept whole.
+VERBATIM_CONTENT = {
+    "amsmath",
+    "code_block",
+    "front_matter",
+    "html_block",
+    "math_block",
+    "math_block_label",
+    "myst_line_comment",
+    "myst_target",
+    "substitution_block",
+}
+
+# Inline tokens whose content is kept whole.
+INLINE_CONTENT = {"code_inline", "html_inline", "math_inline", "math_inline_double"}
+
+# Attributes that are prose.
+PROSE_ATTRIBUTES = {"alt", "title"}
 
 
 def _role_target(content: str) -> str:
@@ -35,165 +56,122 @@ def _role_target(content: str) -> str:
     return content
 
 
-def _fence(line: str) -> tuple[str, str] | None:
-    """Return the mark (```` ``` ````, ``~~~``, ``:::``...) and the info of a fence line."""
-    stripped = line.lstrip()
-    if not stripped or stripped[0] not in "`~:":
-        return None
-    length = len(stripped) - len(stripped.lstrip(stripped[0]))
-    if length < 3:
-        return None
-    return stripped[:length], stripped[length:].strip()
+def split_directive(content: str) -> tuple[list[tuple[str, str]] | None, str, str]:
+    """Return the options of a directive body, their raw text, and the rest of the body.
 
-
-def _option(line: str) -> tuple[str, str] | None:
-    """Return the key and the value of a directive option line ``:key: value``."""
-    stripped = line.lstrip()
-    if not stripped.startswith(":"):
-        return None
-    key, colon, value = stripped[1:].partition(":")
-    if not colon or not OPTION_KEY.fullmatch(key):
-        return None
-    return key, value
-
-
-def _take_code(prose: str, found: Counter) -> str:
-    """Record the inline code and the roles of some prose, and return it without them.
-
-    A code span opens with a run of backticks and closes at the next run of the
-    same length (CommonMark); ``{name}`` right before it makes it a role.
+    The options come first, either as ``:key: value`` lines or as a ``---``
+    block, as MyST reads them (``myst_parser.parsers.directives``). The options
+    are None when MyST could not read them.
     """
-    out: list[str] = []
-    i, n = 0, len(prose)
-    while i < n:
-        if prose[i] != "`":
-            out.append(prose[i])
-            i += 1
-            continue
-        j = i
-        while j < n and prose[j] == "`":
-            j += 1
-        k = j
-        close = -1
-        while k < n:
-            if prose[k] != "`":
-                k += 1
+    lines = content.split("\n")
+    raw: list[str] = []
+    if lines and lines[0].strip() == "---":
+        end = next((k for k in range(1, len(lines)) if lines[k].strip() == "---"), None)
+        if end is None:
+            return None, content, ""
+        raw, rest = lines[1:end], lines[end + 1 :]
+    else:
+        k = 0
+        while k < len(lines) and lines[k].lstrip().startswith(":"):
+            raw.append(lines[k].lstrip()[1:])
+            k += 1
+        rest = lines[k:]
+    text = "\n".join(raw)
+    try:
+        options, _ = options_to_items(text)
+    except TokenizeError:
+        options = None
+    return options, text, "\n".join(rest)
+
+
+class _Signature:
+    """The invariants of a text, collected token by token."""
+
+    def __init__(self):
+        self.found: Counter = Counter()
+        self.structure: list[str] = []
+
+    def add(self, kind: str, value: str) -> None:
+        self.found[(kind, value)] += 1
+
+    def text(self, text: str) -> None:
+        env: dict = {}
+        tokens = _parser().parse(text, env)
+        for label, reference in sorted(env.get("references", {}).items()):
+            self.add("reference", f"[{label}]: {reference['href']}")
+        for token in tokens:
+            self.token(token)
+
+    def token(self, token) -> None:
+        if token.type == "inline":
+            self.inline(token.children or [])
+            return
+        if token.nesting >= 0:
+            self.structure.append(f"{token.type}:{token.tag}" if token.tag else token.type)
+        self.attributes(token)
+        if token.type in ("fence", "colon_fence"):
+            self.fence(token)
+        elif token.type in VERBATIM_CONTENT:
+            self.add(token.type, f"{token.info} {token.content}".strip())
+
+    def attributes(self, token) -> None:
+        for key, value in sorted(token.attrs.items()):
+            if key in PROSE_ATTRIBUTES:
                 continue
-            m = k
-            while m < n and prose[m] == "`":
-                m += 1
-            if m - k == j - i:
-                close = k
-                break
-            k = m
-        if close < 0:
-            out.extend(prose[i:j])
-            i = j
-            continue
-        content = prose[j:close]
-        role = ROLE_NAME.search(prose, max(0, i - 64), i)
-        if role:
-            del out[len(out) - len(role.group(0)) :]
-            found[("role", f"{{{role.group('name')}}}{_role_target(content)}")] += 1
-        else:
-            found[("code", content.strip())] += 1
-        out.append(" ")
-        i = close + j - i
-    return "".join(out)
-
-
-def _take_display_math(prose: str, found: Counter) -> str:
-    """Record the ``$$ ... $$`` math of some prose, and return it without them."""
-    out = []
-    while (start := prose.find("$$")) >= 0 and (end := prose.find("$$", start + 2)) >= 0:
-        found[("math", prose[start + 2 : end].strip())] += 1
-        out.append(prose[:start] + " ")
-        prose = prose[end + 2 :]
-    out.append(prose)
-    return "".join(out)
-
-
-def _split_fences(text: str, found: Counter) -> str:
-    """Record the fences of a block and return its prose, code bodies removed.
-
-    The body of a code fence is recorded whole. A directive fence keeps its body,
-    which may hold prose and further fences; its name and options are recorded.
-    """
-    prose: list[str] = []
-    stack: list[tuple[str, str]] = []  # open directive fences: (character, length)
-    lines = text.split("\n")
-    k = 0
-    while k < len(lines):
-        line = lines[k]
-        fence = _fence(line)
-        if fence is None:
-            prose.append(line)
-            k += 1
-            continue
-        mark, info = fence
-        if stack and not info and mark[0] == stack[-1][0] and len(mark) >= len(stack[-1][1]):
-            stack.pop()
-            k += 1
-            continue
-        name = fence_directive(info)
-        if name is None or name in VERBATIM_DIRECTIVES:
-            # A code fence or a verbatim directive: everything to its closing fence.
-            body = [line]
-            k += 1
-            while k < len(lines):
-                close = _fence(lines[k])
-                body.append(lines[k])
-                k += 1
-                if close and not close[1] and close[0][0] == mark[0] and len(close[0]) >= len(mark):
-                    break
-            found[("code block", "\n".join(body).strip())] += 1
-            continue
-        found[("directive", name)] += 1
-        stack.append((mark[0], mark))
-        k += 1
-        # The options right after the opening line.
-        while k < len(lines) and (option := _option(lines[k])):
-            key, value = option
-            if key in TRANSLATED_OPTIONS:
-                prose.append(value)
+            if key in ("href", "src"):
+                self.add("target", str(value))
             else:
-                found[("option", f"{key}: {value.strip()}")] += 1
-            k += 1
+                self.add("attribute", f"{token.type} {key}={value}")
+
+    def inline(self, children) -> None:
+        for child in children:
+            self.attributes(child)
+            if child.type in INLINE_CONTENT:
+                self.add(child.type, child.content.strip())
+            elif child.type == "myst_role":
+                self.add("role", f"{{{child.meta['name']}}}{_role_target(child.content)}")
+            elif child.type == "substitution_inline":
+                self.add("substitution", child.content.strip())
+            elif child.type == "image":
+                self.structure.append("image")
+            if child.children:
+                self.inline(child.children)
+
+    def fence(self, token) -> None:
+        name = fence_directive(token.info)
+        if name not in PROSE_DIRECTIVES:
+            # A code fence, or a directive whose body is code or markup.
+            self.add("verbatim fence", f"{token.info.strip()}\n{token.content}")
+            return
+        self.add("directive", name)
+        argument = token.info.strip()[len(name) + 2 :].strip()
+        if not PROSE_DIRECTIVES[name]:
+            self.add("argument", f"{name} {argument}")
+        elif argument:
+            self.add("argument", f"{name} (prose)")
+        options, raw, body = split_directive(token.content)
+        if options is None:
+            self.add("options", raw)
+        else:
+            for key, value in options:
+                self.add("option", key if key in TRANSLATED_OPTIONS else f"{key}: {value}")
         if name == "toctree":
-            # Each entry links to a page: the title may change, the page may not.
-            while k < len(lines) and not _fence(lines[k]):
-                entry = lines[k].strip()
-                if entry:
-                    found[("toctree entry", _role_target(entry))] += 1
-                k += 1
-    return "\n".join(prose)
+            # Each entry links to a page: its title may change, its page may not.
+            for line in body.split("\n"):
+                if line.strip():
+                    self.add("toctree entry", _role_target(line))
+            return
+        self.structure.append("[")
+        self.text(body)
+        self.structure.append("]")
 
 
 def invariants(text: str) -> Counter:
     """Return the elements of a block that its translation must keep, with their counts."""
-    found: Counter = Counter()
-    prose = _split_fences(text, found)
-
-    def take(pattern, kind, value):
-        nonlocal prose
-
-        def record(match):
-            found[(kind, value(match))] += 1
-            return " "
-
-        prose = pattern.sub(record, prose)
-
-    prose = _take_code(prose, found)
-    prose = _take_display_math(prose, found)
-    take(INLINE_MATH, "math", lambda m: m.group("content").strip())
-    take(LINK_TARGET, "link", lambda m: m.group("target"))
-    take(AUTOLINK, "link", lambda m: m.group("target"))
-    take(ATTRIBUTES, "attributes", lambda m: m.group("attrs").strip())
-    take(SUBSTITUTION, "substitution", lambda m: m.group("name").strip())
-    for line in prose.split("\n"):
-        if heading := HEADING.match(line):
-            found[("heading", len(heading.group("marks")))] += 1
-    return found
+    signature = _Signature()
+    signature.text(text)
+    signature.add("structure", " ".join(signature.structure))
+    return signature.found
 
 
 def compare(source: str, translation: str) -> list[str]:
