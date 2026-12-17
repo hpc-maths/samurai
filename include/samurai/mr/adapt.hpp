@@ -673,9 +673,10 @@ namespace samurai
                 });
         }
 
-        // The halo absorbs what differs from the whole domain near its outer boundary.
+        // The halo absorbs what differs from the whole domain near its outer boundary. The configuration
+        // of the mesh is already resolved: the command line must not override the levels of the block.
         auto block_config = mesh.cfg();
-        block_config.min_level(halo_level).start_level(max_level).periodic(false);
+        block_config.min_level(halo_level).start_level(max_level).periodic(false).disable_args_parse();
         return mesh_t{
             typename mesh_t::ca_type{block_list, false},
             block_config

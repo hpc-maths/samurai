@@ -549,6 +549,57 @@ namespace samurai
         EXPECT_THROW(detail::resolve_initial_condition_blocks({.depth = 3}, 2, 12, 1, true), std::invalid_argument);
     }
 
+    // Sets args::min_level and args::start_level, as --min-level and --start-level do, for its lifetime.
+    class level_arguments_guard
+    {
+      public:
+
+        level_arguments_guard(std::size_t min_level_arg, std::size_t start_level_arg)
+        {
+            args::min_level   = min_level_arg;
+            args::start_level = start_level_arg;
+        }
+
+        ~level_arguments_guard()
+        {
+            args::min_level   = m_min_level;
+            args::start_level = m_start_level;
+        }
+
+        level_arguments_guard(const level_arguments_guard&)            = delete;
+        level_arguments_guard& operator=(const level_arguments_guard&) = delete;
+        level_arguments_guard(level_arguments_guard&&)                 = delete;
+        level_arguments_guard& operator=(level_arguments_guard&&)      = delete;
+
+      private:
+
+        std::size_t m_min_level   = args::min_level;
+        std::size_t m_start_level = args::start_level;
+    };
+
+    // With --min-level and --start-level on the command line, the mesh of the call reads them, the
+    // meshes of the blocks keep their own levels: the result is still that of the uniform mesh.
+    TEST(adapt_initial_condition, command_line_levels)
+    {
+        SKIP_WITH_SEVERAL_PROCESSES();
+        static constexpr std::size_t dim = 2;
+        const level_arguments_guard guard(min_level, min_level);
+        const auto f = initial_conditions<dim>()[1].second;
+        auto run     = [&](const initial_condition_blocks& blocks)
+        {
+            auto config = mesh_config<dim>().min_level(min_level + 1).max_level(max_level<dim>).periodic(true);
+            auto mesh   = unit_box_mesh<dim>(config);
+            EXPECT_EQ(mesh.min_level(), min_level);
+            auto u          = make_scalar_field<double>("u", mesh);
+            auto mra_config = samurai::mra_config().epsilon(1e-3);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, blocks);
+            return cells_and_values(u);
+        };
+        const auto reference = run(uniform);
+        EXPECT_TRUE(run({.level = 3, .depth = 3, .halo = 1}) == reference);
+        EXPECT_TRUE(run({.level = 2, .depth = 2, .halo = 1}) == reference);
+    }
+
     // With equal min and max levels, the mesh is uniform and holds the cell averages.
     TEST(adapt_initial_condition, single_level)
     {
