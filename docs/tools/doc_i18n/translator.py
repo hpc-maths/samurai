@@ -134,9 +134,9 @@ def request_text(page: str, jobs: list[Job], source: str, target: str) -> tuple[
     return "\n".join(parts), sources
 
 
-def parse_answer(answer: str) -> dict[int, str]:
-    """Return the text of each ``<block id=\"N\">`` element of an answer."""
-    return {int(m.group("id")): m.group("text").strip() for m in ANSWER.finditer(answer)}
+def parse_answer(answer: str) -> list[tuple[int, str]]:
+    """Return the id and the text of each ``<block id=\"N\">`` element of an answer, in order."""
+    return [(int(m.group("id")), m.group("text").strip()) for m in ANSWER.finditer(answer)]
 
 
 class Translator:
@@ -157,8 +157,9 @@ class Translator:
 
     def translate(self, page: str, jobs: list[Job], source: str, target: str) -> list[list[str]]:
         """Return the translated blocks of each job, checked against their sources."""
-        if not jobs:
-            return []
+        if not any(job.sources for job in jobs):
+            # Nothing to translate: no request.
+            return [[] for _ in jobs]
         if self.backend == "identity":
             return [list(job.sources) for job in jobs]
         system = system_prompt(source, target, glossary_text(self.glossary, source, target))
@@ -181,19 +182,29 @@ class Translator:
                 for i, problems in failures.items()
             )
             raise TranslationError(f"the translation keeps breaking the rules:\n{details}")
+        texts = dict(answers)  # _check made each id appear exactly once
         result, k = [], 0
         for job in jobs:
-            result.append([answers[k + i] for i in range(len(job.sources))])
+            result.append([texts[k + i] for i in range(len(job.sources))])
             k += len(job.sources)
         return result
 
 
-def _check(sources: list[str], answers: dict[int, str]) -> dict[int, list[str]]:
-    failures = {}
+def _check(sources: list[str], answers: list[tuple[int, str]]) -> dict[int, list[str]]:
+    """Return the problems of each block: every id once, and the invariants kept."""
+    failures: dict[int, list[str]] = {}
+    texts: dict[int, list[str]] = {}
+    for i, text in answers:
+        texts.setdefault(i, []).append(text)
+    for i in sorted(texts.keys() - range(len(sources))):
+        failures[i] = ["not a block of the request"]
     for i, source in enumerate(sources):
-        if i not in answers:
+        found = texts.get(i, [])
+        if not found:
             failures[i] = ["missing from the answer"]
-        elif problems := compare(source, answers[i]):
+        elif len(found) > 1:
+            failures[i] = [f"answered {len(found)} times"]
+        elif problems := compare(source, found[0]):
             failures[i] = problems
     return failures
 

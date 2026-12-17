@@ -10,7 +10,8 @@ Commands:
                         (--all: every such page); with --from fr, translate a
                         new French page into English
     record PAGE...      accept both versions of a page as they are, after a person
-                        edited both sides or fixed a translation by hand
+                        edited both sides or fixed a translation by hand; a page
+                        whose two versions were deleted leaves the lock
 
 Run it from anywhere, on a workstation: it needs the samurai-doc environment, and
 the ``claude`` command (or the ``anthropic`` package) to translate. See "Translate the documentation"
@@ -41,18 +42,30 @@ from doc_i18n.sync import (  # noqa: E402
 from doc_i18n.translator import DEFAULT_MODEL, Job, TranslationError, Translator  # noqa: E402
 
 
+def _missing(tree: Tree, page: str) -> str | None:
+    """Return what is wrong with a page of the lock whose files are not both there."""
+    english = tree.path(tree.source_lang, page).exists()
+    translated = tree.path(tree.target, page).exists()
+    if english and translated:
+        return None
+    if not english and not translated:
+        return f"{page}: both versions were deleted; run record {page} to drop it from the lock"
+    gone = "English" if not english else "French"
+    return (
+        f"{page}: the {gone} page is missing; restore it, or delete the other one as well"
+        f" and run record {page}"
+    )
+
+
 def _status(tree: Tree, lock: dict) -> tuple[list[str], list[str]]:
     """Return the pending changes and the problems of the whole tree."""
     pending, problems = [], []
-    pages = translated_pages(tree)
-    for page in pages:
+    for page in translated_pages(tree):
         if page not in lock:
             problems.append(f"{page}: a French page that the lock does not know; run add or record")
-        elif not tree.path(tree.source_lang, page).exists():
-            problems.append(f"{page}: the English page is missing")
     for page in sorted(lock):
-        if page not in pages:
-            problems.append(f"{page}: in the lock, but the translated page is missing")
+        if missing := _missing(tree, page):
+            problems.append(missing)
             continue
         plan = plan_page(tree, page, lock[page])
         if plan.changes:
@@ -82,6 +95,10 @@ def cmd_sync(tree: Tree, args) -> int:
     status = 0
     for page in sorted(lock):
         if args.pages and page not in args.pages:
+            continue
+        if missing := _missing(tree, page):
+            print(missing)
+            status = 1
             continue
         plan = plan_page(tree, page, lock[page])
         if not plan.changes:
@@ -145,6 +162,12 @@ def cmd_add(tree: Tree, args) -> int:
         if not source_path.is_file():
             print(f"{page}: {source_path} is not a page")
             return 1
+        if tree.path(other, page).exists():
+            print(
+                f"{page}: {tree.path(other, page)} already exists; to keep it as the translation,"
+                f" run record {page}"
+            )
+            return 1
         sources[page] = parse(source_path.read_text(encoding="utf-8"))
 
     status = 0
@@ -177,10 +200,26 @@ def cmd_add(tree: Tree, args) -> int:
 
 
 def cmd_record(tree: Tree, args) -> int:
-    """Accept pages as in step, after a check of their structure."""
+    """Accept pages as in step, after a check of their structure.
+
+    A page whose two versions were deleted leaves the lock.
+    """
     lock = read_lock(tree)
     status = 0
     for page in args.pages:
+        english = tree.path(tree.source_lang, page).exists()
+        translated = tree.path(tree.target, page).exists()
+        if not english and not translated:
+            if lock.pop(page, None) is not None:
+                print(f"{page}: dropped from the lock")
+            else:
+                print(f"{page}: no such page")
+                status = 1
+            continue
+        if not (english and translated):
+            print(_missing(tree, page))
+            status = 1
+            continue
         problems = check_pair(tree, page)
         if problems:
             for problem in problems:

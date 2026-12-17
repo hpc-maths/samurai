@@ -196,6 +196,121 @@ class CheckCommandTest(PageCase):
         self.assertEqual(status, 0, output)
 
 
+class CommandTest(PageCase):
+    """The commands that write pages or the lock, with a translator that needs no model."""
+
+    def run_command(self, name, **options):
+        import argparse
+        import contextlib
+        import io
+
+        import sync_translations
+
+        args = argparse.Namespace(
+            backend="identity",
+            model="",
+            pages=[],
+            origin="en",
+            all=False,
+            jobs=1,
+            dry_run=False,
+            prefer=None,
+        )
+        for key, value in options.items():
+            setattr(args, key, value)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = getattr(sync_translations, f"cmd_{name}")(self.tree, args)
+        return status, output.getvalue()
+
+    def setUp(self):
+        super().setUp()
+        write_lock(self.tree, {"page.md": self.lock})
+
+    def test_add_refuses_to_overwrite_a_translation(self):
+        write_lock(self.tree, {})
+        status, output = self.run_command("add", pages=["page.md"])
+        self.assertEqual(status, 1)
+        self.assertIn("record page.md", output)
+        self.assertEqual(self.fr.read_text(), FR)
+
+    def test_add_refuses_to_overwrite_an_english_page(self):
+        write_lock(self.tree, {})
+        status, output = self.run_command("add", pages=["page.md"], origin="fr")
+        self.assertEqual(status, 1)
+        self.assertIn("record page.md", output)
+        self.assertEqual(self.en.read_text(), EN)
+
+    def test_add_page_without_prose_needs_no_request(self):
+        from unittest import mock
+
+        from doc_i18n.translator import Translator
+
+        code = "```cpp\nint a = 0;\n```\n"
+        (self.tree.source / "code.md").write_text(code)
+        with mock.patch.object(Translator, "complete", side_effect=AssertionError("a request")):
+            status, output = self.run_command("add", pages=["code.md"], backend="anthropic")
+        self.assertEqual(status, 0, output)
+        self.assertEqual((self.tree.translated / "code.md").read_text(), code)
+
+    def test_check_reports_a_missing_english_page(self):
+        self.en.unlink()
+        status, output = self.run_command("check")
+        self.assertEqual(status, 1)
+        self.assertIn("the English page is missing", output)
+        status, output = self.run_command("sync")
+        self.assertEqual(status, 1)
+        self.assertIn("the English page is missing", output)
+
+    def test_deleted_page_leaves_the_lock(self):
+        self.en.unlink()
+        self.fr.unlink()
+        status, output = self.run_command("check")
+        self.assertEqual(status, 1)
+        self.assertIn("record page.md", output)
+        self.assertEqual(self.run_command("record", pages=["page.md"])[0], 0)
+        self.assertEqual(self.run_command("check"), (0, "0 translated pages in step.\n"))
+
+    def test_renamed_page(self):
+        self.en.rename(self.tree.source / "renamed.md")
+        self.fr.rename(self.tree.translated / "renamed.md")
+        self.assertEqual(self.run_command("check")[0], 1)
+        status, output = self.run_command("record", pages=["page.md", "renamed.md"])
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.run_command("check"), (0, "1 translated pages in step.\n"))
+
+    def test_record_refuses_half_a_page(self):
+        self.fr.unlink()
+        status, output = self.run_command("record", pages=["page.md"])
+        self.assertEqual(status, 1)
+        self.assertIn("the French page is missing", output)
+
+
+class AnswerTest(unittest.TestCase):
+    """The answer of the model must give every block once, and nothing else."""
+
+    def problems(self, answer):
+        from doc_i18n.translator import _check, parse_answer
+
+        return _check(["One.", "Two."], parse_answer(answer))
+
+    def test_exact_answer(self):
+        self.assertEqual(self.problems('<block id="0">Un.</block><block id="1">Deux.</block>'), {})
+
+    def test_duplicated_id(self):
+        answer = '<block id="0">Un.</block><block id="0">Autre.</block><block id="1">Deux.</block>'
+        self.assertEqual(self.problems(answer), {0: ["answered 2 times"]})
+
+    def test_extra_id(self):
+        answer = '<block id="0">Un.</block><block id="1">Deux.</block><block id="2">Trois.</block>'
+        self.assertEqual(self.problems(answer), {2: ["not a block of the request"]})
+
+    def test_missing_id(self):
+        self.assertEqual(
+            self.problems('<block id="0">Un.</block>'), {1: ["missing from the answer"]}
+        )
+
+
 class InvariantTest(unittest.TestCase):
     def test_link_text_may_change_but_not_its_target(self):
         self.assertEqual(
@@ -221,6 +336,67 @@ class InvariantTest(unittest.TestCase):
         source = "```{note}\nRun:\n\n~~~bash\nmake\n~~~\n```"
         bad = "```{note}\nLancez :\n\n~~~bash\nmake all\n~~~\n```"
         self.assertTrue(compare(source, bad))
+
+    def assertKept(self, source, good, bad):
+        """good translates source; bad loses something that must stay."""
+        self.assertEqual(compare(source, good), [])
+        self.assertTrue(compare(source, bad), bad)
+
+    def test_link_target_with_parentheses(self):
+        self.assertKept(
+            "[doi](https://doi.org/10.1016/0021-9991(77)90095-X)",
+            "[doi](https://doi.org/10.1016/0021-9991(77)90095-X)",
+            "[doi](https://doi.org/10.1016/0021-9991(77)90096-X)",
+        )
+
+    def test_figure_path(self):
+        self.assertKept(
+            "```{figure} ./figures/mesh.png\n:alt: A mesh\n\nThe mesh.\n```",
+            "```{figure} ./figures/mesh.png\n:alt: Un maillage\n\nLe maillage.\n```",
+            "```{figure} ./figures/other.png\n:alt: Un maillage\n\nLe maillage.\n```",
+        )
+
+    def test_alt_option_stays(self):
+        self.assertKept(
+            "```{image} ./a.png\n:alt: A mesh\n:width: 50%\n```",
+            "```{image} ./a.png\n:alt: Un maillage\n:width: 50%\n```",
+            "```{image} ./a.png\n:width: 50%\n```",
+        )
+
+    def test_list_items_stay(self):
+        self.assertKept(
+            "- one\n- two\n  1. three\n",
+            "- un\n- deux\n  1. trois\n",
+            "- un\n  1. trois\n",
+        )
+
+    def test_reference_definition_target(self):
+        self.assertKept(
+            "See [the guide][guide].\n\n[guide]: howto/mesh.md\n",
+            "Voir [le guide][guide].\n\n[guide]: howto/mesh.md\n",
+            "Voir [le guide][guide].\n\n[guide]: howto/maillage.md\n",
+        )
+
+    def test_image_target_and_alternative_text(self):
+        self.assertKept(
+            "![A mesh](./mesh.png)", "![Un maillage](./mesh.png)", "![Un maillage](./other.png)"
+        )
+
+    def test_heading_level(self):
+        self.assertKept("## Mesh", "## Maillage", "### Maillage")
+
+    def test_unknown_directive_is_copied(self):
+        for name in ("doxygenconcept", "doxygenenum", "a-directive-added-later"):
+            source = f"```{{{name}}} samurai::thing\n:project: samurai\n\nSome text.\n```"
+            self.assertKept(source, source, source.replace("Some text", "Du texte"))
+            self.assertTrue(compare(source, source.replace("samurai::thing", "samurai::chose")))
+
+    def test_prose_argument_of_a_directive(self):
+        self.assertKept(
+            "```{admonition} A title\nText.\n```",
+            "```{admonition} Un titre\nTexte.\n```",
+            "```{admonition}\nTexte.\n```",
+        )
 
 
 if __name__ == "__main__":

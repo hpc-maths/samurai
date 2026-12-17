@@ -465,8 +465,10 @@ The two versions of a page have the same blocks in the same order: headings, par
 The sync compares each page with the lock: a block changed in one language is translated into the other, and a code block is copied as is.
 The translator gets the translation it replaces, and changes only what the new source requires, so the diff of a one-sentence change is one sentence.
 
-Every translated block keeps the code, the math, the link and role targets, the directive options and the substitutions of its source.
-The sync checks it, and the CI does too (`check`, in the `docs` job), so a translation can drop neither a formula nor a reference.
+Every translated block keeps the structure of its source (headings, paragraphs, list items, table cells), its code, math, substitutions and raw HTML, the targets of its links, images and roles, and the options of its directives.
+The sync checks it on the tokens of the MyST parser, and the CI does too (`check`, in the `docs` job), so a translation can drop neither a formula, nor a reference, nor a list item.
+Only the directives listed in `PROSE_DIRECTIVES` (`docs/tools/doc_i18n/markdown.py`) are translated, with their argument when it is a title and their `alt` and `caption` options; any other directive is copied as is.
+Add a new directive that holds prose to that list.
 The French headings keep the anchors of their English title, so `page.md#section` links and the language switch keep working.
 
 The terms come from `docs/i18n/glossary.toml`, which follows `CONTEXT.md`; add a term there before you translate pages that use it.
@@ -496,6 +498,19 @@ python docs/tools/sync_translations.py add howto/mesh.md
 
 A page written in French first goes to `docs/fr/`, then `add howto/new_page.md --from fr` writes its English version in `docs/source/`.
 `add --all --jobs 6` translates every page that has no translation yet, six at a time.
+`add` never overwrites a page: when both versions already exist, `record` the page instead.
+
+### Delete or rename a page
+
+Delete or rename the page in both languages, then tell the lock:
+
+```bash
+git mv docs/source/howto/old.md docs/source/howto/new.md
+git mv docs/fr/howto/old.md docs/fr/howto/new.md
+python docs/tools/sync_translations.py record howto/old.md howto/new.md
+```
+
+`record` drops from the lock a page whose two versions are gone, and records a page whose two versions are there.
 
 ## Check your changes with pre-commit
 
