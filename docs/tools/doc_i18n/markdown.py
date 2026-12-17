@@ -49,7 +49,7 @@ PROSE_DIRECTIVES = {
     "important": False,
     "note": False,
     "plate": True,
-    "remark": False,
+    "remark": True,
     "seealso": False,
     "sidebar": True,
     "tip": False,
@@ -124,12 +124,21 @@ def _is_verbatim(token) -> bool:
 
 
 def parse(text: str) -> Page:
-    """Cut a page into its top-level blocks."""
+    """Cut a page into its top-level blocks.
+
+    Markup that gives no token, such as a reference definition, belongs to the
+    block before it; before the first block, it is a verbatim block of its own,
+    so that the prefix of a page only holds blank lines.
+    """
     lines = text.splitlines(keepends=True)
     starts: list[tuple[int, int, bool]] = []
     for token in _parser().parse(text):
         if token.level == 0 and token.map is not None and token.nesting >= 0:
             starts.append((token.map[0], token.map[1], _is_verbatim(token)))
+    first = starts[0][0] if starts else len(lines)
+    leading = next((k for k in range(first) if lines[k].strip()), None)
+    if leading is not None:
+        starts.insert(0, (leading, first, True))
     page = Page()
     if not starts:
         page.prefix = text
@@ -154,29 +163,10 @@ def heading_titles(text: str) -> list[str]:
     MyST joins the text and the inline code of a heading and slugifies the
     result (``myst_parser.mdit_to_docutils.base.compute_unique_slug``).
     """
-    return [anchor for anchor, _ in heading_texts(text, {})]
-
-
-def heading_texts(text: str, substitutions: dict[str, str]) -> list[tuple[str, str]]:
-    """Return, for each heading, the title of its MyST anchor and its displayed text.
-
-    The displayed text also holds the values of the substitutions; docutils
-    makes the id of the section from it.
-    """
-    headings = []
+    titles = []
     tokens = _parser().parse(text)
     for k, token in enumerate(tokens):
         if token.type == "heading_open":
             children = tokens[k + 1].children or []
-            anchor = "".join(c.content for c in children if c.type in ("text", "code_inline"))
-            shown = "".join(
-                (
-                    str(substitutions.get(c.content.strip(), ""))
-                    if c.type == "substitution_inline"
-                    else c.content
-                )
-                for c in children
-                if c.type in ("text", "code_inline", "substitution_inline")
-            )
-            headings.append((anchor, shown))
-    return headings
+            titles.append("".join(c.content for c in children if c.type in ("text", "code_inline")))
+    return titles

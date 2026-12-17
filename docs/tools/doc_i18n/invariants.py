@@ -16,7 +16,11 @@ that cuts the pages (``markdown.py``), so they follow the syntax Sphinx reads:
   they are prose. The body of a prose directive is read like a page; the body
   of any other directive must be copied as is.
 
-A block and its translation must give the same invariants.
+A block is read with the reference definitions of its whole page
+(``page_references``), so that ``[text][label]`` is a link even when its
+definition lies in another block, and a translation that changes the label
+loses the link. A block and its translation, read with the same definitions,
+must give the same invariants.
 """
 
 from __future__ import annotations
@@ -84,22 +88,30 @@ def split_directive(content: str) -> tuple[list[tuple[str, str]] | None, str, st
     return options, text, "\n".join(rest)
 
 
+def page_references(text: str) -> dict:
+    """Return the reference definitions of a page, as the parser keeps them."""
+    env: dict = {}
+    _parser().parse(text, env)
+    return env.get("references", {})
+
+
 class _Signature:
     """The invariants of a text, collected token by token."""
 
-    def __init__(self):
+    def __init__(self, references: dict):
         self.found: Counter = Counter()
         self.structure: list[str] = []
+        self.references = references
 
     def add(self, kind: str, value: str) -> None:
         self.found[(kind, value)] += 1
 
     def text(self, text: str) -> None:
-        env: dict = {}
-        tokens = _parser().parse(text, env)
-        for label, reference in sorted(env.get("references", {}).items()):
+        # The definitions of this text, then its tokens with those of the page.
+        for label, reference in sorted(page_references(text).items()):
             self.add("reference", f"[{label}]: {reference['href']}")
-        for token in tokens:
+        env = {"references": {**page_references(text), **self.references}}
+        for token in _parser().parse(text, env):
             self.token(token)
 
     def token(self, token) -> None:
@@ -148,7 +160,10 @@ class _Signature:
         if not PROSE_DIRECTIVES[name]:
             self.add("argument", f"{name} {argument}")
         elif argument:
+            # A title: its words are prose, its code, math, roles and links are not.
             self.add("argument", f"{name} (prose)")
+            for inline in _parser().parseInline(argument, {"references": self.references}):
+                self.inline(inline.children or [])
         options, raw, body = split_directive(token.content)
         if options is None:
             self.add("options", raw)
@@ -166,17 +181,23 @@ class _Signature:
         self.structure.append("]")
 
 
-def invariants(text: str) -> Counter:
-    """Return the elements of a block that its translation must keep, with their counts."""
-    signature = _Signature()
+def invariants(text: str, references: dict | None = None) -> Counter:
+    """Return the elements of a block that its translation must keep, with their counts.
+
+    ``references`` holds the reference definitions of the page of the block.
+    """
+    signature = _Signature(references or {})
     signature.text(text)
     signature.add("structure", " ".join(signature.structure))
     return signature.found
 
 
-def compare(source: str, translation: str) -> list[str]:
-    """Return the differences between the invariants of a block and of its translation."""
-    expected, actual = invariants(source), invariants(translation)
+def compare(source: str, translation: str, references: dict | None = None) -> list[str]:
+    """Return the differences between the invariants of a block and of its translation.
+
+    Both are read with ``references``, the definitions of the page of the source.
+    """
+    expected, actual = invariants(source, references), invariants(translation, references)
     problems = []
     for key in sorted(expected.keys() | actual.keys(), key=repr):
         if expected[key] != actual[key]:

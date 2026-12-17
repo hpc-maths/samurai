@@ -398,6 +398,60 @@ class InvariantTest(unittest.TestCase):
             "```{admonition}\nTexte.\n```",
         )
 
+    def test_reference_used_in_another_block(self):
+        from doc_i18n.invariants import page_references
+
+        page = "See [the guide][guide].\n\nMore text.\n\n[guide]: howto/mesh.md\n"
+        references = page_references(page)
+        self.assertEqual(
+            compare("See [the guide][guide].", "Voir [le guide][guide].", references), []
+        )
+        self.assertTrue(compare("See [the guide][guide].", "Voir [le guide][gids].", references))
+
+    def test_answer_checked_with_the_references_of_the_page(self):
+        from doc_i18n.invariants import page_references
+        from doc_i18n.translator import _check, parse_answer
+
+        references = page_references("[guide]: howto/mesh.md\n")
+        answer = parse_answer('<block id="0">Voir [le guide][gids].</block>')
+        self.assertTrue(_check(["See [the guide][guide]."], answer, references))
+
+    def test_math_code_and_roles_of_a_directive_title(self):
+        source = "```{plate} The mesh at $t = 1.5$ with `mesh` and {ref}`fig <fig-mesh>`\n:figure: mesh\n\nCaption.\n```"
+        good = "```{plate} Le maillage en $t = 1.5$ avec `mesh` et {ref}`fig <fig-mesh>`\n:figure: mesh\n\nLégende.\n```"
+        self.assertEqual(compare(source, good), [])
+        for bad in (
+            good.replace("$t = 1.5$", "$t = 2$"),
+            good.replace("`mesh`", "`maillage`"),
+            good.replace("<fig-mesh>", "<fig-maillage>"),
+        ):
+            self.assertTrue(compare(source, bad), bad)
+
+    def test_term_of_a_remark(self):
+        self.assertKept(
+            "```{remark} A term\nText.\n```",
+            "```{remark} Un terme\nTexte.\n```",
+            "```{remark}\nTexte.\n```",
+        )
+
+
+class PrefixTest(PageCase):
+    """What comes before the first block of a page is a block of its own."""
+
+    def test_definition_before_the_first_heading(self):
+        en = "[guide]: first.md\n\n# Title\n\nSee [the guide][guide].\n"
+        fr = "[guide]: first.md\n\n# Titre\n\nVoir [le guide][guide].\n"
+        self.assertEqual(render(parse(en)), en)
+        self.assertEqual(parse(en).prefix, "")
+        self.assertTrue(parse(en).blocks[0].verbatim)
+        self.en.write_text(en)
+        self.fr.write_text(fr)
+        lock = pairs_of(parse(en), parse(fr))
+        self.assertEqual(check_pair(self.tree, "page.md"), [])
+        self.fr.write_text(fr.replace("first.md", "second.md"))
+        self.assertTrue(check_pair(self.tree, "page.md"))
+        self.assertTrue(plan_page(self.tree, "page.md", lock).changes)
+
 
 if __name__ == "__main__":
     unittest.main()
