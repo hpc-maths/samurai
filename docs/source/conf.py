@@ -451,6 +451,14 @@ def run_doxygen_if_xml_missing(app, config):
         )
 
 
+def add_template_texts(app, config):
+    """Give the page template the words of the build language (_ext/localized.py)."""
+    import localized  # pylint: disable=import-outside-toplevel
+
+    config.html_context = {**config.html_context, "sm_text": localized.texts(config.language)}
+
+
 def setup(app):
     """Generate the Doxygen XML, if it is missing, once the configuration is read."""
     app.connect("config-inited", run_doxygen_if_xml_missing)
+    app.connect("config-inited", add_template_texts)

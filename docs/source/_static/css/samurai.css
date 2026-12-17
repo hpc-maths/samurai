@@ -233,6 +233,9 @@ body {
   border-radius: 3px;
 }
 
+/* The language selector stays hidden until Read the Docs lists a translation. */
+.sm-version[hidden] { display: none; }
+
 .sm-version select {
   appearance: none;
   border: 0;
