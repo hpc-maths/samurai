@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -1881,33 +1882,48 @@ namespace samurai
                                     });
     }
 
-    // For non-overlapping cell sets, A and B cover the same region iff the max-level footprints of
-    // A \ B and B \ A are equal. After an adaptation, these differences hold only the changed cells.
+    // The cells A of this mesh do not overlap, so they cover the subdomain S of ref_mesh iff they lie in S
+    // and have its volume. The cells of A that ref_mesh also holds lie in S, so only the others are tested
+    // against S: after an adaptation, they are the refined and coarsened cells. The volume, counted in
+    // cells of max_level(), comes first: it is cheap and rejects most of the meshes whose region changed.
     template <class D, class Config>
     bool Mesh_base<D, Config>::covers_same_region(const self_type& ref_mesh) const
     {
         const auto& here_cells  = m_cells[mesh_id_t::cells];
         const auto& there_cells = ref_mesh.m_cells[mesh_id_t::cells];
+        const auto& region      = ref_mesh.m_subdomain[max_level()];
         if (here_cells.max_level() > max_level() || there_cells.max_level() > max_level())
         {
             return false;
         }
-        lcl_type only_here  = {max_level(), origin_point(), scaling_factor()};
-        lcl_type only_there = {max_level(), origin_point(), scaling_factor()};
+
+        // Volume of S not yet covered by A; checked before each subtraction so that it cannot wrap
+        std::size_t uncovered = region.nb_cells();
         for (std::size_t level = 0; level <= max_level(); ++level)
         {
-            difference(here_cells[level], there_cells[level])(
-                [&](const auto& i, const auto& index)
-                {
-                    add_on_max_level(only_here, level, i, index);
-                });
-            difference(there_cells[level], here_cells[level])(
-                [&](const auto& i, const auto& index)
-                {
-                    add_on_max_level(only_there, level, i, index);
-                });
+            const std::size_t shift    = dim * (max_level() - level);
+            const std::size_t n_cells  = here_cells[level].nb_cells();
+            const std::size_t capacity = shift < std::numeric_limits<std::size_t>::digits ? uncovered >> shift : 0;
+            if (n_cells > capacity)
+            {
+                return false;
+            }
+            uncovered -= n_cells << shift;
         }
-        return lca_type{only_here} == lca_type{only_there};
+        if (uncovered != 0)
+        {
+            return false;
+        }
+
+        for (std::size_t level = 0; level <= max_level(); ++level)
+        {
+            const auto only_here = difference(here_cells[level], there_cells[level]).to_lca();
+            if (!difference(only_here, region).empty())
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Materialises `reference` (a full-resolution LCA defined at its own
