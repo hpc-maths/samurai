@@ -141,7 +141,8 @@ int main(int argc, char* argv[])
     std::size_t nfiles   = 1;
     bool no_output       = false;
 
-    bool pause = false;
+    bool pause            = false;
+    bool check_subdomains = false;
 
     app.add_option("--min-corner", min_corner, "The min corner of the first box")->capture_default_str()->group("Simulation parameters");
     app.add_option("--max-corner", max_corner, "The max corner of the first box")->capture_default_str()->group("Simulation parameters");
@@ -156,6 +157,8 @@ int main(int argc, char* argv[])
     app.add_option("--nfiles", nfiles, "Number of output files (0 saves every time step)")->capture_default_str()->group("Output");
     app.add_flag("--no-output", no_output, "Do not write any output file")->group("Output");
     app.add_flag("--pause", pause, "Pause before starting the simulation")->group("Debugging");
+    app.add_flag("--check-subdomains", check_subdomains, "Check at every time step that all the subdomains hold the same cells")
+        ->group("Debugging");
     app.allow_extras();
     SAMURAI_PARSE(argc, argv);
 
@@ -183,7 +186,13 @@ int main(int argc, char* argv[])
     // The levels are those of the mesh configuration, overridable by --min-level and --max-level.
     // The multiresolution analysis requires the initial mesh to be uniform at the max level;
     // it is adapted before the first time step.
-    auto config = samurai::mesh_config<dim>().min_level(4).max_level(10).max_stencil_size(4).graduation_width(2).disable_minimal_ghost_width();
+    auto config = samurai::mesh_config<dim>()
+                      .min_level(4)
+                      .max_level(10)
+                      .max_stencil_size(4)
+                      .graduation_width(2)
+                      .disable_minimal_ghost_width()
+                      .periodic(true);
     config.parse_args();
     const std::size_t max_level = config.max_level();
 
@@ -196,7 +205,6 @@ int main(int argc, char* argv[])
     }
     cells[max_level] = {max_level, box, min_corner, approx_box_tol, scaling_factor};
     auto mesh        = samurai::mra::make_mesh(cells, config);
-    mesh.cfg().periodic(true);
     mesh.box_like();
     mesh = {cells, mesh};
 
@@ -260,6 +268,8 @@ int main(int argc, char* argv[])
     }
     const double dt_save = (nfiles == 0) ? dt : Tf / static_cast<double>(nfiles);
 
+    // Timed apart from the construction and the first adaptation of the mesh, which are done once
+    samurai::times::timers.start("time loop");
     while (t != Tf)
     {
         // Move to next timestep
@@ -273,7 +283,10 @@ int main(int argc, char* argv[])
 
         // Mesh adaptation
         MRadaptation(mra_config);
-        check_diff(mesh);
+        if (check_subdomains)
+        {
+            check_diff(mesh);
+        }
         u1.resize();
         u2.resize();
         unp1.resize();
@@ -294,6 +307,7 @@ int main(int argc, char* argv[])
 
         std::cout << std::endl;
     }
+    samurai::times::timers.stop("time loop");
 
     samurai::finalize();
     return 0;
