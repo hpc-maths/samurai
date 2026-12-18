@@ -8,14 +8,20 @@
 #   flavour    build that runs it: "seq" (default), "mpi" or "petsc"
 #   ranks      number of MPI processes (mpi flavour only); without it, the demo
 #              runs without mpiexec
-#   tolerance  absolute tolerance given to h5diff -d; 0 (default) asks for
-#              bit-identical files
-#   control    the case perf uses to tell a noisy machine from a slowdown
+#   tolerance  absolute tolerance given to h5diff -d; with 0 (default), the
+#              values must be equal and the HDF5 structure the same
+#   control    the case perf reports as a measure of the drift of the machine
 #   env        extra environment variables of the run
+#   metrics    timers perf compares (default: "total runtime", "ghost update",
+#              "mesh adaptation"); each must appear in the --timers table
 #   covers     what the case exercises, shown by `devcheck.py list`
 #
 # Keep each case short (a few seconds) and its number of output files small:
 # the whole kernel runs in each verify.
+
+# Targets that bundle the test files of the SPLIT_TESTS executables, which a
+# changed test file never selects.
+aggregate_targets = ["test_samurai_lib"]
 
 [[case]]
 name = "advection-2d"
@@ -46,6 +52,7 @@ control = true
 name = "amr-burgers-hat"
 target = "finite-volume-amr-burgers-hat"
 args = ["--max-level", "12", "--nfiles", "4"]
+metrics = ["total runtime", "ghost update"]
 covers = "AMR"
 
 [[case]]
@@ -90,15 +97,117 @@ flavour = "petsc"
 covers = "PETSc, implicit schemes"
 env = { OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1" }
 
+# A test is what verify builds and runs. Fields:
+#   name     name used by the areas and by --tests
+#   flavour  build that defines it: "seq" (default), "mpi" or "petsc"
+#   targets  CMake targets to build (default: [name])
+#   label    run the CTest tests of this label; without it, each target runs
+#            through the CTest tests that call its executable, or directly
+#            when CTest has none (the SPLIT_TESTS executables)
+#
+# verify also runs, without any declaration, the test executables that compile
+# a changed file of tests/, as the CMake code model of the build reports them,
+# and --tests accepts any executable target of the build.
+
+[[test]]
+name = "mpi"
+flavour = "mpi"
+label = "mpi"
+# See the MPI job of .github/workflows/ci.yml.
+targets = ["mpi_tests", "mpi-load-balancing-2d", "mpi-load-balancing-3d", "mpi-ghost-cases"]
+
+[[test]]
+name = "test_fv_operators_petsc"
+flavour = "petsc"
+
+[[test]]
+name = "test_adapt"
+
+[[test]]
+name = "test_arguments"
+
+[[test]]
+name = "test_bc_ghost_values"
+
+[[test]]
+name = "test_cell_array"
+
+[[test]]
+name = "test_cell_list"
+
+[[test]]
+name = "test_domain"
+
+[[test]]
+name = "test_domain_with_hole"
+
+[[test]]
+name = "test_entry_table"
+
+[[test]]
+name = "test_field"
+
+[[test]]
+name = "test_flux_tables"
+
+[[test]]
+name = "test_fv_operators"
+
+[[test]]
+name = "test_ghost_update"
+
+[[test]]
+name = "test_graduation"
+
+[[test]]
+name = "test_hdf5"
+
+[[test]]
+name = "test_interval"
+
+[[test]]
+name = "test_level_cell_list"
+
+[[test]]
+name = "test_mesh_config"
+
+[[test]]
+name = "test_mra"
+
+[[test]]
+name = "test_periodic"
+
+[[test]]
+name = "test_projection_prediction_roundtrip"
+
+[[test]]
+name = "test_restart"
+
+[[test]]
+name = "test_subset"
+
+[[test]]
+name = "test_subset_dynamic"
+
+[[test]]
+name = "test_timers"
+
+[[test]]
+name = "test_uniform_mesh"
+
 # An area maps the files changed since the reference to the tests verify runs.
 # A path ending with "/" matches a directory, any other path is a prefix of the
-# file name. A test is a test file built alone (SPLIT_TESTS), except "mpi", which
-# stands for the CTest label of the MPI tests. Every changed test file
-# tests/test_*.cpp is run as well.
+# file name. The mapping is incremental: a changed file of include/ or tests/
+# that selects no test is listed at the end of verify, which then checks only
+# part of the change. It does not replace the full suite nor the CI.
 
 [[area]]
 paths = ["include/samurai/bc/", "include/samurai/bc.hpp", "include/samurai/algorithm/update_"]
 tests = ["test_bc_ghost_values", "test_periodic", "test_projection_prediction_roundtrip"]
+
+[[area]]
+paths = ["include/samurai/algorithm/graduation.hpp"]
+tests = ["test_graduation", "test_adapt"]
 
 [[area]]
 paths = ["include/samurai/mr/"]
@@ -129,7 +238,30 @@ paths = ["include/samurai/domain", "include/samurai/periodic_bands.hpp"]
 tests = ["test_domain", "test_domain_with_hole", "test_periodic"]
 
 [[area]]
-paths = ["include/samurai/mpi/", "include/samurai/load_balancing/"]
+paths = ["include/samurai/mesh.hpp", "include/samurai/mesh_config.hpp", "include/samurai/uniform_mesh.hpp"]
+tests = ["test_mesh_config", "test_uniform_mesh", "test_ghost_update", "test_adapt"]
+
+[[area]]
+paths = [
+    "include/samurai/interval.hpp",
+    "include/samurai/cell_array.hpp",
+    "include/samurai/cell_list.hpp",
+    "include/samurai/level_cell_array.hpp",
+    "include/samurai/level_cell_list.hpp",
+    "include/samurai/list_of_intervals.hpp",
+]
+tests = ["test_interval", "test_cell_array", "test_cell_list", "test_level_cell_list"]
+
+[[area]]
+paths = ["include/samurai/timers.hpp"]
+tests = ["test_timers"]
+
+[[area]]
+paths = ["include/samurai/arguments.hpp"]
+tests = ["test_arguments"]
+
+[[area]]
+paths = ["include/samurai/mpi/", "include/samurai/load_balancing/", "tests/mpi/"]
 tests = ["mpi"]
 
 [[area]]
