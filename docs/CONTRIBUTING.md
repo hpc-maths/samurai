@@ -164,6 +164,45 @@ To run an MPI test by hand, call `mpiexec` yourself:
 mpiexec -n 4 ./build/dev-mpi/tests/mpi/test_lb_graph
 ```
 
+### Check a change against a reference
+
+`tools/devcheck/devcheck.py` answers two questions in a few minutes:
+did a change alter the results, and did it slow anything down?
+It builds a fixed kernel of five demos, listed in `tools/devcheck/cases.toml`,
+instead of the whole suite.
+Build the reference once; it is cached by commit:
+
+```bash
+python tools/devcheck/devcheck.py build-ref upstream/main
+```
+
+Then, after each edit:
+
+```bash
+python tools/devcheck/devcheck.py verify
+python tools/devcheck/devcheck.py perf
+```
+
+`verify` builds the demos of your tree in `build-devcheck/`, runs them and
+compares each HDF5 file with the reference, bit for bit.
+It also builds and runs, at `-O1`, the tests of the areas your change touches
+since the reference, for example `test_bc_ghost_values` for a change in
+`include/samurai/bc/`.
+After a change in `include/samurai/bc/`, it takes about 2 minutes, half of it
+to build three test files.
+It exits with 1 when a file differs or a test fails.
+
+`perf` runs each demo with `--timers`, alternately with the reference and your
+binaries, and compares the medians of the total runtime, the ghost update and
+the mesh adaptation.
+Run it on mains power: on battery, the timings of a laptop mean nothing.
+
+Run the script from the conda environment of the build, the same for the
+reference and for your tree.
+`--mpi` (in `samurai-mpi-env`) and `--petsc` (in `samurai-mpi-petsc-env`)
+check the MPI and the PETSc demos.
+`python tools/devcheck/devcheck.py --help` describes every option.
+
 ## Build the documentation
 
 The documentation is built with Sphinx, MyST and Breathe, from the sources in `docs/source/`.

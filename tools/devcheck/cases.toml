@@ -1,0 +1,137 @@
+# Cases and test areas of devcheck.py.
+#
+# A case runs one demo of the kernel. Fields:
+#   name       short name, used by --cases and in the reports
+#   target     CMake target of the demo
+#   args       command-line arguments; devcheck adds --path and runs the demo
+#              in its own directory
+#   flavour    build that runs it: "seq" (default), "mpi" or "petsc"
+#   ranks      number of MPI processes (mpi flavour only); without it, the demo
+#              runs without mpiexec
+#   tolerance  absolute tolerance given to h5diff -d; 0 (default) asks for
+#              bit-identical files
+#   control    the case perf uses to tell a noisy machine from a slowdown
+#   env        extra environment variables of the run
+#   covers     what the case exercises, shown by `devcheck.py list`
+#
+# Keep each case short (a few seconds) and its number of output files small:
+# the whole kernel runs in each verify.
+
+[[case]]
+name = "advection-2d"
+target = "finite-volume-advection-2d"
+args = ["--nfiles", "4"]
+covers = "box, ghost width 2, multiresolution"
+
+[[case]]
+name = "burgers"
+target = "finite-volume-burgers"
+args = ["--Tf", "0.1", "--min-level", "6", "--max-level", "8", "--nfiles", "4"]
+covers = "box, ghost width 3, Dirichlet<3>"
+
+[[case]]
+name = "advection-3d"
+target = "finite-volume-advection-3d"
+args = ["--max-level", "7", "--nfiles", "4"]
+covers = "3D box, multiresolution"
+
+[[case]]
+name = "obstacle"
+target = "finite-volume-linear-convection-obstacle"
+args = ["--nfiles", "4"]
+covers = "domain with a hole; control case of perf"
+control = true
+
+[[case]]
+name = "amr-burgers-hat"
+target = "finite-volume-amr-burgers-hat"
+args = ["--max-level", "12", "--nfiles", "4"]
+covers = "AMR"
+
+[[case]]
+name = "mpi-advection-2d-np1"
+target = "finite-volume-advection-2d"
+args = ["--Tf", "0.05", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 1
+covers = "MPI build on one process"
+
+[[case]]
+name = "mpi-advection-2d-np4"
+target = "finite-volume-advection-2d"
+args = ["--Tf", "0.05", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 4
+covers = "subdomains, neighbour exchanges"
+
+[[case]]
+name = "mpi-burgers-np1"
+target = "finite-volume-burgers"
+args = ["--Tf", "0.1", "--min-level", "6", "--max-level", "8", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 1
+covers = "MPI build on one process, Dirichlet<3>"
+
+[[case]]
+name = "mpi-burgers-np4"
+target = "finite-volume-burgers"
+args = ["--Tf", "0.1", "--min-level", "6", "--max-level", "8", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 4
+covers = "subdomains, Dirichlet<3>"
+
+# MUMPS is bit-reproducible only on one thread: without these variables two runs
+# differ by about 1e-13.
+[[case]]
+name = "lid-driven-cavity"
+target = "finite-volume-lid-driven-cavity"
+args = ["--Tf", "0.1", "--min-level", "3", "--max-level", "6", "--nfiles", "4"]
+flavour = "petsc"
+covers = "PETSc, implicit schemes"
+env = { OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1" }
+
+# An area maps the files changed since the reference to the tests verify runs.
+# A path ending with "/" matches a directory, any other path is a prefix of the
+# file name. A test is a test file built alone (SPLIT_TESTS), except "mpi", which
+# stands for the CTest label of the MPI tests. Every changed test file
+# tests/test_*.cpp is run as well.
+
+[[area]]
+paths = ["include/samurai/bc/", "include/samurai/bc.hpp", "include/samurai/algorithm/update_"]
+tests = ["test_bc_ghost_values", "test_periodic", "test_projection_prediction_roundtrip"]
+
+[[area]]
+paths = ["include/samurai/mr/"]
+tests = ["test_adapt", "test_mra"]
+
+[[area]]
+paths = ["include/samurai/schemes/fv/"]
+tests = ["test_flux_tables", "test_fv_operators"]
+
+[[area]]
+paths = ["include/samurai/tables/", "include/samurai/tables.hpp"]
+tests = ["test_entry_table", "test_flux_tables"]
+
+[[area]]
+paths = ["include/samurai/subset/"]
+tests = ["test_subset", "test_subset_dynamic"]
+
+[[area]]
+paths = ["include/samurai/field/", "include/samurai/field.hpp"]
+tests = ["test_field"]
+
+[[area]]
+paths = ["include/samurai/io/"]
+tests = ["test_hdf5", "test_restart"]
+
+[[area]]
+paths = ["include/samurai/domain", "include/samurai/periodic_bands.hpp"]
+tests = ["test_domain", "test_domain_with_hole", "test_periodic"]
+
+[[area]]
+paths = ["include/samurai/mpi/", "include/samurai/load_balancing/"]
+tests = ["mpi"]
+
+[[area]]
+paths = ["include/samurai/petsc/", "include/samurai/petsc.hpp"]
+tests = ["test_fv_operators_petsc"]
