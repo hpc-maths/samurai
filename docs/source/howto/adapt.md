@@ -40,9 +40,101 @@ The example below builds a 2D mesh with levels 3 to 7, sets the field `u` to a G
 
 Give the field its values before the first adaptation.
 `samurai::mra::make_mesh` puts every cell at the maximum level, and the adaptation needs the solution there to decide which cells it can coarsen.
+If the mesh uniform at the maximum level is too large, adapt to the initial condition from a coarse mesh instead, as the next section explains.
 
 Attach the boundary conditions of the field with `samurai::make_bc` before adapting too, as the [boundary conditions how-to guide](bc.md) explains.
 Near a non-periodic boundary, the adaptation reads the ghosts outside the domain, and the boundary conditions fill them.
+
+## Adapt to the initial condition from a coarse mesh
+
+The mesh uniform at the maximum level is the largest mesh of the simulation: with a high maximum level, it may not fit in memory.
+On a domain periodic in every direction and without hole, the adaptation can skip it: build the mesh at a coarse level and give it the initial condition as a function of a point.
+On any other domain, the same call gives the same result but builds the uniform mesh, with its memory.
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
+  :language: c++
+  :start-after: // Create a mesh uniform at the min level
+  :end-before: std::cout << "After
+  :dedent:
+```
+
+1. Set `start_level` on the mesh configuration: `samurai::mra::make_mesh` puts every cell at that level instead of the maximum level.
+2. Write the initial condition as a callable that takes a point (`x[0]`, `x[1]`, ...) and returns the value there: a number for a scalar field, or one value per component for a vector field.
+3. Call `adapt_to_initial_condition` on the adaptation, with the configuration and the callable.
+
+The result is the one of the uniform mesh at the maximum level, cells and values bit for bit:
+
+- each cell of the maximum level holds the average of the initial condition over the cell, computed by a Gauss-Legendre quadrature;
+- each coarser cell holds the field projection of its children, the mean of their values: never a quadrature over the coarse cell;
+- from there, the levels are coarsened one at a time, from the maximum level down, with the criterion and the graduation of `MRadaptation(mra_config)`, until each level stops changing.
+
+The criterion only reads values that depend on the initial condition and on the cell, so the result depends neither on the start level nor on the order of the computation.
+The current mesh only gives the domain.
+On a domain periodic in every direction and without hole, the call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
+On a domain with a boundary or a hole, it builds the uniform mesh at the maximum level: near a boundary, the adaptation reads ghosts that the boundary conditions fill from the coarser levels down to the min level, which depend on cells far from any block.
+
+Run the example, which builds a periodic mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
+
+```bash
+./mr_adapt_initial_condition
+```
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition_output.txt
+  :language: text
+```
+
+With `--start-level 10`, the same program builds the uniform mesh of $1024 \times 1024$ cells first and prints the same adapted mesh.
+
+Keep these points in mind:
+
+- The initial condition is called at every quadrature point of every cell of the maximum level, and again in the halos of the blocks: about 1.4 times the calls of a uniform mesh in 2D. Keep it cheap, and pure: a point must give the same value at every call. Do not count on one call per cell.
+- The field passed to `make_MRAdapt` must be the only one that drives the adaptation. The other fields on the mesh are not transferred: resize them and set their values after the call.
+- The details must be absolute: with `relative_detail(true)` or `--mr-rel-detail`, which normalise them over the current mesh, the call throws `std::invalid_argument`.
+- The default quadrature is exact for polynomials of degree $2(2s+1)+1$, with $s$ the prediction stencil radius: 4 points per direction for $s = 1$. To choose another one, pass a `samurai::GaussLegendre<degree>` object after the callable: `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<5>{})`.
+- The block layout, a `samurai::initial_condition_blocks` passed last, sets the memory and the time of the call, never its result. The default suits most cases; `{.level = 0}` builds the uniform mesh instead.
+  A layout with a level or a depth set on a domain with a boundary, or a halo smaller than the prediction stencil radius, throws `std::invalid_argument` before any computation; so does, once the blocks are computed, a halo that gives a mesh that is not graded.
+- `max_iterations` is not read: each level is coarsened until it stops changing. The mesh can therefore differ slightly from the one of `MRadaptation(mra_config)` from the same uniform mesh, which stops after `max_level - min_level` passes.
+- The domain is the one of the mesh, built at its start level: a box whose corners do not fall on the cells of that level is rounded to them.
+- The call is not implemented with several MPI processes: it throws `std::runtime_error`.
+
+### Skip the regions where the initial condition is constant
+
+An initial condition made of plateaus, such as a shock or a Riemann problem, is constant on most of the domain, and the cells there hold the same average.
+Wrap it in `samurai::box_evaluable` to skip these regions:
+
+```c++
+auto initial_condition = [](const auto& x)
+{
+    const auto r2 = (x[0] - 0.5) * (x[0] - 0.5) + (x[1] - 0.5) * (x[1] - 0.5);
+    return r2 < 0.09 ? 1.0 : 0.1;
+};
+MRadaptation.adapt_to_initial_condition(mra_config, samurai::box_evaluable(initial_condition));
+```
+
+The call then also evaluates the initial condition on boxes, with bounds of the coordinates instead of a point, and finds where it takes a single value.
+There, it computes no quadrature and does not descend to the maximum level.
+The result is the same, cells and values bit for bit: a cell of the result is left whole only when the initial condition is constant around it, over the cells that its details read, and when a constant field has no significant detail there.
+
+The initial condition is then evaluated on boxes too, so write it for both:
+
+- take the point as `const auto& x`;
+- declare with `auto` the values computed from `x`, not with `double`; the constants may stay `double`;
+- use arithmetic, comparisons, `&&`, `||`, `!`, `?:`, and the functions `sqrt`, `abs`, `fabs`, `min`, `max`, `fmin`, `fmax`, `floor`, `ceil`, `exp` and `tanh`, called unqualified: `tanh(x[0])`, not `std::tanh(x[0])`.
+
+Anything else does not compile with the wrapper: remove the wrapper to come back to the call above.
+A comparison that is true on part of a box only, or a value that varies over it, makes the call descend into the box, so a smooth initial condition costs what it costs without the wrapper, plus the evaluations on boxes.
+`tanh` of an argument beyond 22 is taken as exactly 1, as the C library returns it, so the plateaus of a smooth front are skipped too.
+
+In 3D up to level 7, the initial condition of a sphere is called on 1.8 million points instead of 350 million, and the call takes 0.35 s instead of 0.89 s; the rest of the time is the coarsening of the levels, common to both.
+
+Keep these points in mind:
+
+- The field must be scalar.
+- The program must use IEEE arithmetic: with `-ffast-math`, the wrapped call does not compile.
+- The initial condition must be pure, as above: the box evaluations assume that a point always gives the same value.
+- `tanh` assumes that the C library returns exactly 1 from 22 on, as the libraries derived from fdlibm, glibc included, do.
+- Near a boundary that is not periodic, the details read the ghosts that the boundary conditions fill: the call descends to the maximum level along the boundary.
+- The block layout is not read, and the uniform mesh is never built, on a domain with a boundary or a hole too: the memory of the call follows the size of the result.
 
 ## Create the adaptation
 

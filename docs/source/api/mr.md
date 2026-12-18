@@ -44,6 +44,26 @@ The adaptation calls it when the program runs with `--refine-boundary`.
 A call to the `samurai::Adapt` object repeats the tagging and the mesh update up to `min(max_iterations, max_level - min_level)` times, and stops as soon as the mesh no longer changes.
 The fields passed after the configuration follow the new mesh without driving the adaptation.
 The overload that takes `eps` and `regularity` as numbers is deprecated.
+`adapt_to_initial_condition` builds the adapted mesh of an initial condition, given as a function of a point: the result is that of the uniform mesh holding the cell averages of the initial condition, coarsened one level at a time from the finest, cells and values bit for bit.
+On a domain periodic in every direction and without hole, it computes the finest levels one block at a time instead of storing the uniform mesh; `samurai::initial_condition_blocks` sets the blocks, which change the memory and the time of the call, never its result.
+On any other domain, it builds the uniform mesh at the maximum level.
+
+```{doxygenstruct} samurai::initial_condition_blocks
+:members:
+```
+
+An initial condition wrapped in `samurai::box_evaluable` is also evaluated on boxes, with `samurai::enclosure` coordinates, so that the call skips the regions where it is constant, with the same result.
+
+```{doxygenfunction} samurai::box_evaluable
+```
+
+```{doxygenclass} samurai::enclosure
+:members:
+```
+
+```{doxygenclass} samurai::decision
+:members:
+```
 
 ```{doxygenclass} samurai::Adapt
 :members:
