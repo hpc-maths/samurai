@@ -311,10 +311,16 @@ namespace samurai
         /// overlap, as on a box. The B.C. of the direction -axis runs after that of +axis (see
         /// apply_field_bc), so a ghost within reach of both faces belongs to the rank of the boundary
         /// cell in -axis.
+        /// @throws std::invalid_argument when `axis` is not an axis of the mesh
         template <bool to_send, class Mesh>
         auto
         exchanged_directional_bc_ghosts(std::size_t level, std::size_t axis, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
         {
+            if (axis >= Mesh::dim)
+            {
+                throw std::invalid_argument(
+                    fmt::format("exchanged_directional_bc_ghosts: axis {} of a mesh of dimension {}", axis, Mesh::dim));
+            }
             using mesh_id_t  = typename Mesh::mesh_id_t;
             using lca_t      = typename Mesh::lca_type;
             using interval_t = typename Mesh::interval_t;
@@ -375,6 +381,7 @@ namespace samurai
 
     /// The B.C. ghosts of the faces of `axis` at `level` that this rank fills for `neighbour` when a
     /// scheme applies the B.C. of that axis again (see ExchangedCells).
+    /// @throws std::invalid_argument when `axis` is not an axis of the mesh
     template <class Mesh>
     auto directional_bc_ghosts_sent_to(std::size_t level, std::size_t axis, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
@@ -383,6 +390,7 @@ namespace samurai
 
     /// The B.C. ghosts of the faces of `axis` at `level` that `neighbour` fills for this rank (see
     /// directional_bc_ghosts_sent_to).
+    /// @throws std::invalid_argument when `axis` is not an axis of the mesh
     template <class Mesh>
     auto
     directional_bc_ghosts_received_from(std::size_t level, std::size_t axis, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)

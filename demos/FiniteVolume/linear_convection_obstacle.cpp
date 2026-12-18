@@ -1,6 +1,12 @@
 // Copyright 2018-2024 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
+// Linear convection (WENO5 fluxes, SSPRK3 time stepping) of a square around a square hole, on an
+// adapted mesh built from a DomainBuilder. The summary printed at the end (mass, L2 norm, extrema and
+// number of cells per level) does not depend on the partition: an MPI run must build the same mesh
+// and give the same values up to round-off as the sequential one, on a domain that is not a box. With
+// --no-hole, the domain is a box.
+
 #include <samurai/domain_builder.hpp>
 #include <samurai/io/hdf5.hpp>
 #include <samurai/mr/adapt.hpp>
@@ -8,7 +14,13 @@
 #include <samurai/samurai.hpp>
 #include <samurai/schemes/fv.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <functional>
+#include <limits>
+#include <vector>
+
 namespace fs = std::filesystem;
 
 template <class Field>
@@ -31,6 +43,57 @@ void save(const fs::path& path, const std::string& filename, const Field& u, con
     samurai::save(path, fmt::format("{}{}", filename, suffix), mesh, u, level_);
 }
 
+// Prints, on the first rank, quantities of the whole mesh that do not depend on the partition.
+template <class Field>
+void print_summary(const Field& u)
+{
+    constexpr std::size_t dim = Field::dim;
+    const auto& mesh          = u.mesh();
+
+    double mass = 0;
+    double l2   = 0;
+    double umin = std::numeric_limits<double>::max();
+    double umax = std::numeric_limits<double>::lowest();
+    std::vector<std::size_t> cells_per_level(mesh.max_level() + 1, 0);
+    samurai::for_each_cell(mesh,
+                           [&](const auto& cell)
+                           {
+                               const double volume = std::pow(cell.length, dim);
+                               mass += u[cell] * volume;
+                               l2 += u[cell] * u[cell] * volume;
+                               umin = std::min(umin, u[cell]);
+                               umax = std::max(umax, u[cell]);
+                               ++cells_per_level[cell.level];
+                           });
+    bool first_rank = true;
+#ifdef SAMURAI_WITH_MPI
+    boost::mpi::communicator world;
+    mass = boost::mpi::all_reduce(world, mass, std::plus<double>());
+    l2   = boost::mpi::all_reduce(world, l2, std::plus<double>());
+    umin = boost::mpi::all_reduce(world, umin, boost::mpi::minimum<double>());
+    umax = boost::mpi::all_reduce(world, umax, boost::mpi::maximum<double>());
+    for (auto& n : cells_per_level)
+    {
+        n = boost::mpi::all_reduce(world, n, std::plus<std::size_t>());
+    }
+    first_rank = world.rank() == 0;
+#endif
+    if (first_rank)
+    {
+        std::cout << fmt::format("mass = {:.15e}, L2 norm = {:.15e}, min = {:.15e}, max = {:.15e}", mass, std::sqrt(l2), umin, umax)
+                  << std::endl;
+        std::cout << "cells per level:";
+        for (std::size_t level = 0; level < cells_per_level.size(); ++level)
+        {
+            if (cells_per_level[level] > 0)
+            {
+                std::cout << fmt::format(" {}: {}", level, cells_per_level[level]);
+            }
+        }
+        std::cout << std::endl;
+    }
+}
+
 int main(int argc, char* argv[])
 {
     auto& app = samurai::initialize("Finite volume example for the linear convection equation", argc, argv);
@@ -44,9 +107,13 @@ int main(int argc, char* argv[])
     //--------------------//
 
     // Time integration
-    double Tf  = 3;
-    double dt  = 0;
-    double cfl = 0.95;
+    double Tf          = 3;
+    double dt          = 0;
+    double cfl         = 0.95;
+    std::size_t nsteps = std::numeric_limits<std::size_t>::max();
+
+    // Domain
+    bool no_hole = false;
 
     // Multiresolution parameters
     std::size_t min_level = 1;
@@ -60,6 +127,8 @@ int main(int argc, char* argv[])
     app.add_option("--Tf", Tf, "Final time")->capture_default_str()->group("Simulation parameters");
     app.add_option("--dt", dt, "Time step")->capture_default_str()->group("Simulation parameters");
     app.add_option("--cfl", cfl, "The CFL")->capture_default_str()->group("Simulation parameters");
+    app.add_option("--nmax", nsteps, "Stop after this number of time steps, before the final time")->group("Simulation parameters");
+    app.add_flag("--no-hole", no_hole, "Remove the hole: the domain is a box")->capture_default_str()->group("Simulation parameters");
     app.add_option("--path", path, "Output path")->capture_default_str()->group("Output");
     app.add_option("--filename", filename, "File name prefix")->capture_default_str()->group("Output");
     app.add_option("--nfiles", nfiles, "Number of output files")->capture_default_str()->group("Output");
@@ -71,7 +140,10 @@ int main(int argc, char* argv[])
     //--------------------//
 
     samurai::DomainBuilder<dim> domain({-1., -1.}, {1., 1.});
-    domain.remove({0.0, 0.0}, {0.4, 0.4});
+    if (!no_hole)
+    {
+        domain.remove({0.0, 0.0}, {0.4, 0.4});
+    }
 
     auto config = samurai::mesh_config<dim>().min_level(min_level).max_level(max_level).max_stencil_size(6);
     auto mesh   = samurai::mra::make_mesh(domain, config);
@@ -136,7 +208,7 @@ int main(int argc, char* argv[])
     }
 
     double t = 0;
-    while (t != Tf)
+    while (t != Tf && nt < nsteps)
     {
         // Move to next timestep
         t += dt;
@@ -172,7 +244,7 @@ int main(int argc, char* argv[])
         samurai::swap(u, unp1);
 
         // Save the result
-        if (nfiles == 0 || t >= static_cast<double>(nsave) * dt_save || t == Tf)
+        if (nfiles == 0 || t >= static_cast<double>(nsave) * dt_save || t == Tf || nt == nsteps)
         {
             if (nfiles != 1)
             {
@@ -187,6 +259,8 @@ int main(int argc, char* argv[])
 
         std::cout << std::endl;
     }
+
+    print_summary(u);
 
     samurai::finalize();
     return 0;

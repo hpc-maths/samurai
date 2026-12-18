@@ -10,7 +10,7 @@ Pour la compilation et l'exécution, consultez le {doc}`guide pratique MPI <../h
 Pour la migration des cellules, consultez la {doc}`référence sur l'équilibrage de charge <load_balancing>`.
 
 La couche MPI est activée par `SAMURAI_WITH_MPI`.
-Elle prend en charge les maillages multirésolution (`MRMesh`) et les maillages construits à partir d'une `Box`.
+Elle prend en charge les maillages multirésolution (`MRMesh`) et les maillages construits à partir d'une `Box` ou d'un `DomainBuilder`, dont le domaine peut comporter des trous.
 Sauf mention contraire, les noms appartiennent à `samurai` ; ceux qui sont explicitement préfixés par `detail::` appartiennent à `samurai::detail`.
 
 (reference-mpi-rules)=
@@ -421,7 +421,8 @@ Consultez la {doc}`référence sur l'équilibrage de charge <load_balancing>` po
 ### Évaluation du schéma
 
 Un schéma appelle `update_ghost_if_needed` avant d'évaluer les cellules locales.
-L'évaluation elle-même ne requiert aucune communication.
+L'évaluation des cellules et des flux est locale.
+Sur un domaine qui n'est pas une boîte, les conditions aux limites directionnelles appliquées avant les flux d'une direction exigent un échange MPI aux coins rentrants, décrit ci-dessous : tous les rangs doivent y prendre part.
 Les deux rangs évaluent une interface entre une cellule possédée et une cellule fantôme, chacun pour sa propre cellule.
 
 Sur un domaine qui n'est pas une boîte, un schéma applique de nouveau les conditions aux limites d'une direction avant ses flux dans cette direction (`FVScheme::apply_directional_bc`) : en un coin rentrant, la mise à jour des cellules fantômes a laissé la valeur de la dernière direction.

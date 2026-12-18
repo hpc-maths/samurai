@@ -10,7 +10,7 @@ For build and execution instructions, see the {doc}`MPI how-to guide <../howto/m
 For cell migration, see the {doc}`load balancing reference <load_balancing>`.
 
 The MPI layer is enabled by `SAMURAI_WITH_MPI`.
-It supports multiresolution meshes (`MRMesh`) and meshes constructed from a `Box`.
+It supports multiresolution meshes (`MRMesh`) and meshes constructed from a `Box` or from a `DomainBuilder`, whose domain may have holes.
 Unless stated otherwise, names are in `samurai`; names explicitly prefixed by `detail::` are in `samurai::detail`.
 
 (reference-mpi-rules)=
@@ -421,7 +421,8 @@ See the {doc}`load balancing reference <load_balancing>` for the full algorithm.
 ### Scheme evaluation
 
 A scheme calls `update_ghost_if_needed` before evaluating local cells.
-Evaluation itself requires no communication.
+The evaluation of the cells and of the fluxes is local.
+On a domain that is not a box, the directional boundary conditions applied before the fluxes of a direction need an MPI exchange at the re-entrant corners, described below: every rank must take part in it.
 Both ranks evaluate an interface between an owned cell and a ghost, each for its own cell.
 
 On a domain that is not a box, a scheme applies the boundary conditions of a direction again before its fluxes in that direction (`FVScheme::apply_directional_bc`): at a re-entrant corner, the ghost update has left the value of the last direction.

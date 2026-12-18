@@ -158,11 +158,13 @@ The velocity field has a zero Dirichlet condition, so the boundary of the box an
        --nfiles 12
    ```
 
-   It prints one line per time step and ends with:
+   It prints one line per time step and ends with a summary of the whole mesh, which does not depend on the number of MPI processes:
 
    ```text
    iteration 504: t = 3.00, dt = 0.0059375
    iteration 505: t = 3.00, dt = 0.0015625000000208545
+   mass = 2.499999999999922e-01, L2 norm = 2.000000001906928e+01, min = -2.876778834407366e-05, max = 1.600000001525541e+03
+   cells per level: 1: 1520 2: 48 3: 64
    ```
 
 3. Open `linear_convection_obstacle_ite_<n>.xdmf`, from `_ite_0` (initial state) to `_ite_12` (final state), in ParaView.

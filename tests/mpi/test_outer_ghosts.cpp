@@ -499,6 +499,11 @@ namespace samurai
         EXPECT_NO_THROW(update_directional_bc_ghosts(u, dim - 1));
         EXPECT_THROW(update_directional_bc_ghosts(u, dim), std::invalid_argument);
         EXPECT_THROW(directional_bc_ghosts(3), std::invalid_argument);
+
+        // the selections refuse the axis before they read the neighbour
+        const typename decltype(mesh)::mpi_subdomain_t neighbour(0);
+        EXPECT_THROW(directional_bc_ghosts_sent_to(level, dim, mesh, neighbour), std::invalid_argument);
+        EXPECT_THROW(directional_bc_ghosts_received_from(level, dim, mesh, neighbour), std::invalid_argument);
     }
 
     // The ghosts a direction gives are asked for a cartesian direction only.

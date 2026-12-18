@@ -60,6 +60,34 @@ namespace samurai::detail
         return static_cast<std::size_t>(mesh.ghost_width() + 1) / 2;
     }
 
+    // The steps of update_outer_ghosts in a direction, at the iteration of `level`, in this order:
+    // projection of the B.C. of level + 1 onto `level` (projects_bc_at), B.C. and polynomial
+    // extrapolation at `level` (applies_bc_at), prediction of the B.C. ghosts of `level` onto
+    // level + 1 (predicts_bc_from). update_outer_ghosts runs them and outer_layer_written_in_direction
+    // tells from them which ghosts a direction writes: both read these predicates, so that the owner of
+    // a ghost under MPI follows the sequential update.
+    template <class Mesh>
+    bool projects_bc_at(const Mesh& mesh, std::size_t level)
+    {
+        return level < mesh.max_level();
+    }
+
+    template <class Mesh>
+    bool applies_bc_at(const Mesh& mesh, std::size_t level)
+    {
+        return level >= mesh.min_level();
+    }
+
+    template <class Mesh>
+    bool predicts_bc_from(const Mesh& mesh, std::size_t level)
+    {
+        return level >= mesh.min_level() && level < mesh.max_level();
+    }
+
+    // The first layer that the polynomial extrapolation fills from the inner ghosts of the boundary,
+    // those of the union that the projection of the B.C. fills: their own layer is the first one.
+    inline constexpr std::size_t first_layer_extrapolated_from_inner_ghosts = 2;
+
     /**
      * The number of ghost layers outside the domain that update_outer_ghosts fills at `level` in each
      * direction, whatever the B.C. of the field: the ghost width from the min level up, and below it,
@@ -418,14 +446,14 @@ namespace samurai::detail
         };
 
         // at the iteration of `level`: the projection of the B.C. of level + 1
-        if (level < mesh.max_level())
+        if (projects_bc_at(mesh, level))
         {
             for (std::size_t layer = 1; layer <= outer_half_ghost_width(mesh); ++layer)
             {
                 add(bc_projection_ghosts(mesh, sets, level, direction, static_cast<int>(layer)));
             }
         }
-        if (level >= mesh.min_level())
+        if (applies_bc_at(mesh, level))
         {
             // the B.C. and the polynomial extrapolation beyond its layers, from the boundary cells
             for (std::size_t layer = 1; layer <= ghost_width; ++layer)
@@ -435,7 +463,7 @@ namespace samurai::detail
             }
             // the polynomial extrapolation from the inner ghosts
             for_each_extrapolated_ghost_layer(
-                2,
+                first_layer_extrapolated_from_inner_ghosts,
                 ghost_width,
                 [&](auto stencil_size_, std::size_t layer)
                 {
@@ -445,7 +473,7 @@ namespace samurai::detail
                 });
         }
         // at the iteration of level - 1: the prediction of the B.C. ghosts of level - 1
-        if (level > mesh.min_level() && level <= mesh.max_level())
+        if (level > 0 && predicts_bc_from(mesh, level - 1))
         {
             add(self(bc_prediction_ghosts(mesh, sets, level, direction)));
         }

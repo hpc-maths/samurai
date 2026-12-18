@@ -223,25 +223,28 @@ namespace samurai
         // At a re-entrant corner, where the outer layers of several directions
         // overlap, the direction that writes the ghost last gives its value
         // whatever the B.C.: it is the rule that tells which rank fills such a
-        // ghost under MPI (see detail::outer_layers_given_by_directions).
+        // ghost under MPI (see detail::outer_layers_given_by_directions). Each
+        // step runs at the levels its predicate gives (detail::projects_bc_at,
+        // applies_bc_at, predicts_bc_from), which the owner computation reads
+        // too.
         for_each_cartesian_direction<dim>(
             [&](auto direction_index, const auto& direction)
             {
                 if (!mesh.is_periodic(direction_index))
                 {
-                    if (level < mesh.max_level())
+                    if (detail::projects_bc_at(mesh, level))
                     {
                         // Project the B.C. from level+1 to level
                         detail::project_bc_layers(level, direction, field);
                     }
-                    if (level >= mesh.min_level())
+                    if (detail::applies_bc_at(mesh, level))
                     {
                         // Apply the B.C. at the same level as the cells, and fill the ghost layers it
                         // leaves by polynomial extrapolation
                         apply_field_bc(level, direction, field);
                         update_further_ghosts_by_polynomial_extrapolation(level, direction, field);
                     }
-                    if (level < mesh.max_level() && level >= mesh.min_level())
+                    if (detail::predicts_bc_from(mesh, level))
                     {
                         // Predict the B.C. to level+1 (prediction of order 0, which is the same as a projection).
                         // After the extrapolation: the parents lie in half the ghost width, beyond the layers
