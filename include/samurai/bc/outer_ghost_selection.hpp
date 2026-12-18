@@ -4,8 +4,8 @@
 #pragma once
 
 // The selections of the ghosts outside a domain that update_outer_ghosts writes, direction after
-// direction, and the rule that tells, at a re-entrant corner of a domain that is not a box, which
-// direction gives the value of a ghost: the write tables (outer_ghost_tables.hpp) lay their stencils on
+// direction, and the rule that tells, at a re-entrant corner of the domain, which direction gives
+// the value of a ghost: the write tables (outer_ghost_tables.hpp) lay their stencils on
 // these selections with the cells of the mesh, and the owner of an outer ghost under MPI
 // (mpi/outer_ghost_owner.hpp) is decided by the same selections, with the cells of a rank and of its
 // neighbours. Implementation details: nothing here is part of the API.
@@ -50,14 +50,25 @@ namespace samurai::detail
     }
 
     /**
-     * The number of ghost layers outside a domain that is not a box that update_outer_ghosts fills at
-     * `level` in each direction, whatever the B.C. of the field: the ghost width from the min level
-     * up, and below it, where only the projection of the B.C. fills them, half of it.
+     * The number of ghost layers outside the domain that the projection of the B.C. fills, and the
+     * number of layers of B.C. ghosts whose children predict_bc fills: half the ghost width, whatever
+     * the B.C. of the field. The ghost layers of a level cover half as many layers of the level below.
+     */
+    template <class Mesh>
+    std::size_t outer_half_ghost_width(const Mesh& mesh)
+    {
+        return static_cast<std::size_t>(mesh.ghost_width() + 1) / 2;
+    }
+
+    /**
+     * The number of ghost layers outside the domain that update_outer_ghosts fills at `level` in each
+     * direction, whatever the B.C. of the field: the ghost width from the min level up, and below it,
+     * where only the projection of the B.C. fills them, half of it.
      */
     template <class Mesh>
     int outer_ghost_layers(const Mesh& mesh, std::size_t level)
     {
-        return level < mesh.min_level() ? (mesh.ghost_width() + 1) / 2 : mesh.ghost_width();
+        return level < mesh.min_level() ? static_cast<int>(outer_half_ghost_width(mesh)) : mesh.ghost_width();
     }
 
     /**
@@ -265,20 +276,15 @@ namespace samurai::detail
         return difference(origins, sets.cells(level)).on(level);
     }
 
-    // The ghosts of `level` below the `n_layers` layers of B.C. ghosts of the boundary cells of
-    // level - 1 outside the domain in `direction`: those predict_bc copies from their parent. With
-    // `outer_width` > 0, on a domain that is not a box, only those within `outer_width` cells of the
-    // faces in `direction`, without those within `outer_width` cells of the faces of the directions
-    // after it: the prediction runs once every direction has filled the ghosts of `level`, and must
-    // not take over the ghosts that a later direction gives the value of (see
-    // outer_layer_of_later_directions).
+    // The ghosts of `level` below the B.C. ghosts of the boundary cells of level - 1 outside the
+    // domain in `direction`, in half the ghost width (see outer_half_ghost_width): those predict_bc
+    // copies from their parent. On a domain that is not a box, only those within the ghost width of the
+    // faces in `direction`, without those within the ghost width of the faces of the directions after
+    // it: the prediction runs once every direction has filled the ghosts of `level`, and must not take
+    // over the ghosts that a later direction gives the value of (see outer_layer_of_later_directions).
+    // The outer layers of the faces of a box do not overlap, so the selection stops there.
     template <class Mesh, class Sets>
-    auto bc_prediction_ghosts(const Mesh& mesh,
-                              const Sets& sets,
-                              std::size_t level,
-                              const DirectionVector<Mesh::dim>& direction,
-                              std::size_t n_layers,
-                              std::size_t outer_width)
+    auto bc_prediction_ghosts(const Mesh& mesh, const Sets& sets, std::size_t level, const DirectionVector<Mesh::dim>& direction)
     {
         using lca_t = typename Mesh::lca_type;
         using lcl_t = typename Mesh::lcl_type;
@@ -287,7 +293,7 @@ namespace samurai::detail
         auto parent_domain             = self(mesh.domain(parent_level));
         const lca_t parent_boundary(intersection(sets.cells(parent_level), mesh.domain_face(parent_level, direction)));
         lcl_t parents(parent_level, mesh.origin_point(), mesh.scaling_factor());
-        for (int layer = 1; layer <= static_cast<int>(n_layers); ++layer)
+        for (int layer = 1; layer <= static_cast<int>(outer_half_ghost_width(mesh)); ++layer)
         {
             difference(translate(parent_boundary, layer * direction), parent_domain)(
                 [&](const auto& i, const auto& index)
@@ -297,22 +303,14 @@ namespace samurai::detail
         }
         const lca_t bc_ghosts(parents);
         auto ghosts = intersection(bc_ghosts, sets.reference(level)).on(level);
-        if (outer_width == 0)
+        if (mesh.domain().is_box())
         {
+            // the outer layers of the faces of a box do not overlap: nothing to leave to another direction
             return lca_t(ghosts);
         }
-        const int width = static_cast<int>(outer_width);
+        const int width = mesh.ghost_width();
         return lca_t(difference(intersection(ghosts, domain_face_outer_layer(mesh, level, direction, width)),
                                 outer_layer_of_later_directions(mesh, level, direction, width)));
-    }
-
-    // The number of ghost layers outside a domain that is not a box that the projection of the B.C.
-    // fills, and the number of layers of B.C. ghosts whose children predict_bc fills: half the ghost
-    // width, whatever the B.C. (see outer_ghost_layers).
-    template <class Mesh>
-    std::size_t outer_half_ghost_width(const Mesh& mesh)
-    {
-        return static_cast<std::size_t>(mesh.ghost_width() + 1) / 2;
     }
 
     // The cells of the meshes that `for_each_mesh` gives (under MPI, the mesh of a rank and those of
@@ -449,7 +447,7 @@ namespace samurai::detail
         // at the iteration of level - 1: the prediction of the B.C. ghosts of level - 1
         if (level > mesh.min_level() && level <= mesh.max_level())
         {
-            add(self(bc_prediction_ghosts(mesh, sets, level, direction, outer_half_ghost_width(mesh), ghost_width)));
+            add(self(bc_prediction_ghosts(mesh, sets, level, direction)));
         }
         return lca_t(written);
     }

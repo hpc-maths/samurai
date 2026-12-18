@@ -248,6 +248,7 @@ Explicit finite volume schemes call `samurai::update_ghost_if_needed` on their i
 
 On an adapted mesh, a ghost update applies the conditions at every level that holds cells.
 The outer ghosts of a level are also filled from the finer level, as the average of their children, and from the coarser level by a copy of the parent value, which is the prediction of stencil radius 0 (order 1).
+These two steps depend on the ghost width of the mesh, not on the condition: the projection fills half the ghost width, and the prediction fills the ghosts within the ghost width of the faces from the parents in half the ghost width.
 
 ### Domains that are not a box
 
@@ -264,7 +265,7 @@ It then treats the cartesian directions one after the other, and for each direct
 Below the min level, at `min_level - 1` and `min_level - 2` where the prediction of the cells of the min level puts ghosts, only the projection of step 1 writes the face ghosts, from their children, and the corner ghosts hold the copies of the corner ghosts of the min level and the level above it.
 
 A ghost beyond several faces holds the value of the last direction that writes it.
-The projection covers half the ghost width below the min level and the prediction covers the ghosts within the ghost width of the faces, whatever the number of layers the condition fills, so that the same direction gives a ghost for every field.
+Since the projection and the prediction cover the same layers whatever the number of layers the condition fills, the same direction gives a ghost for every field.
 Under MPI, the rank of that direction computes the ghost and sends it to the others.
 The MPI tests of the outer ghosts (`tests/mpi/test_outer_ghosts.cpp`) check that a partition in columns on 2 ranks and partitions that scatter the cells on 2, 3 and 4 ranks give the values of a single process, around a hole with a face refined over four levels and around a cubic hole in 3D.
 

@@ -248,6 +248,7 @@ Les schémas volumes finis explicites appellent `samurai::update_ghost_if_needed
 
 Sur un maillage adapté, une mise à jour des cellules fantômes applique les conditions à chaque niveau qui contient des cellules.
 Les cellules fantômes extérieures d'un niveau sont aussi remplies depuis le niveau plus fin, par la moyenne de leurs enfants, et depuis le niveau plus grossier par copie de la valeur du parent, c'est-à-dire la prédiction de rayon du stencil 0 (ordre 1).
+Ces deux étapes dépendent de la largeur de fantômes du maillage, et non de la condition : la projection de champ remplit la moitié de la largeur de fantômes, et la prédiction remplit les cellules fantômes situées dans la largeur de fantômes des faces à partir des parents situés dans la moitié de la largeur de fantômes.
 
 ### Domaines qui ne sont pas une boîte
 
@@ -264,7 +265,7 @@ Elle traite ensuite les directions cartésiennes l'une après l'autre et, pour c
 Sous le niveau minimal, aux niveaux `min_level - 1` et `min_level - 2`, où la prédiction des cellules du niveau minimal place des cellules fantômes, seule la projection de champ de l'étape 1 écrit les cellules fantômes de face, à partir de leurs enfants, et les cellules fantômes de coin contiennent les copies des cellules fantômes de coin du niveau minimal et du niveau immédiatement supérieur.
 
 Une cellule fantôme située au-delà de plusieurs faces prend la valeur de la dernière direction qui l'écrit.
-La projection de champ couvre la moitié de la largeur de fantômes sous le niveau minimal et la prédiction couvre les cellules fantômes situées dans la largeur de fantômes des faces, quel que soit le nombre de couches que remplit la condition, de sorte que c'est la même direction qui fixe une cellule fantôme donnée pour tous les champs.
+Comme la projection de champ et la prédiction couvrent les mêmes couches quel que soit le nombre de couches que remplit la condition, c'est la même direction qui fixe une cellule fantôme donnée pour tous les champs.
 En MPI, le rang qui traite cette direction calcule la cellule fantôme et l'envoie aux autres rangs.
 Les tests MPI des cellules fantômes extérieures (`tests/mpi/test_outer_ghosts.cpp`) vérifient qu'un découpage en colonnes sur 2 rangs, ainsi que des découpages qui dispersent les cellules sur 2, 3 et 4 rangs, donnent les mêmes valeurs qu'un seul processus, autour d'un trou dont une face est raffinée sur quatre niveaux et autour d'un trou cubique en 3D.
 

@@ -224,18 +224,18 @@ namespace samurai
                 2);
         }
 
-        // The ghosts of `level` below the `n_layers` layers of B.C. ghosts at
-        // level - 1 outside the domain in `direction`, each after its parent:
-        // those predict_bc copies from their parent (see bc_prediction_ghosts).
+        // The ghosts of `level` below the B.C. ghosts of level - 1 outside the
+        // domain in `direction`, each after its parent: those predict_bc copies
+        // from their parent (see bc_prediction_ghosts).
         template <std::size_t dim>
         auto bc_prediction_table()
         {
             return stencil_table(
-                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t n_layers, std::size_t outer_width)
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction)
                 {
-                    return bc_prediction_ghosts(mesh, MeshCellSets{mesh}, level, direction, n_layers, outer_width);
+                    return bc_prediction_ghosts(mesh, MeshCellSets{mesh}, level, direction);
                 },
-                [](std::size_t, const DirectionVector<dim>&, std::size_t, std::size_t)
+                [](std::size_t, const DirectionVector<dim>&)
                 {
                     LevelStencil<2, dim> stencil{
                         {-1, 0},
