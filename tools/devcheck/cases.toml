@@ -1,0 +1,269 @@
+# Cases and test areas of devcheck.py.
+#
+# A case runs one demo of the kernel. Fields:
+#   name       short name, used by --cases and in the reports
+#   target     CMake target of the demo
+#   args       command-line arguments; devcheck adds --path and runs the demo
+#              in its own directory
+#   flavour    build that runs it: "seq" (default), "mpi" or "petsc"
+#   ranks      number of MPI processes (mpi flavour only); without it, the demo
+#              runs without mpiexec
+#   tolerance  absolute tolerance given to h5diff -d; with 0 (default), the
+#              values must be equal and the HDF5 structure the same
+#   control    the case perf reports as a measure of the drift of the machine
+#   env        extra environment variables of the run
+#   metrics    timers perf compares (default: "total runtime", "ghost update",
+#              "mesh adaptation"); each must appear in the --timers table
+#   covers     what the case exercises, shown by `devcheck.py list`
+#
+# Keep each case short (a few seconds) and its number of output files small:
+# the whole kernel runs in each verify.
+
+# Targets that bundle the test files of the SPLIT_TESTS executables, which a
+# changed test file never selects.
+aggregate_targets = ["test_samurai_lib"]
+
+[[case]]
+name = "advection-2d"
+target = "finite-volume-advection-2d"
+args = ["--nfiles", "4"]
+covers = "box, ghost width 2, multiresolution"
+
+[[case]]
+name = "burgers"
+target = "finite-volume-burgers"
+args = ["--Tf", "0.1", "--min-level", "6", "--max-level", "8", "--nfiles", "4"]
+covers = "box, ghost width 3, Dirichlet<3>"
+
+[[case]]
+name = "advection-3d"
+target = "finite-volume-advection-3d"
+args = ["--max-level", "7", "--nfiles", "4"]
+covers = "3D box, multiresolution"
+
+[[case]]
+name = "obstacle"
+target = "finite-volume-linear-convection-obstacle"
+args = ["--nfiles", "4"]
+covers = "domain with a hole; control case of perf"
+control = true
+
+[[case]]
+name = "amr-burgers-hat"
+target = "finite-volume-amr-burgers-hat"
+args = ["--max-level", "12", "--nfiles", "4"]
+metrics = ["total runtime", "ghost update"]
+covers = "AMR"
+
+[[case]]
+name = "mpi-advection-2d-np1"
+target = "finite-volume-advection-2d"
+args = ["--Tf", "0.05", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 1
+covers = "MPI build on one process"
+
+[[case]]
+name = "mpi-advection-2d-np4"
+target = "finite-volume-advection-2d"
+args = ["--Tf", "0.05", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 4
+covers = "subdomains, neighbour exchanges"
+
+[[case]]
+name = "mpi-burgers-np1"
+target = "finite-volume-burgers"
+args = ["--Tf", "0.1", "--min-level", "6", "--max-level", "8", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 1
+covers = "MPI build on one process, Dirichlet<3>"
+
+[[case]]
+name = "mpi-burgers-np4"
+target = "finite-volume-burgers"
+args = ["--Tf", "0.1", "--min-level", "6", "--max-level", "8", "--nfiles", "4"]
+flavour = "mpi"
+ranks = 4
+covers = "subdomains, Dirichlet<3>"
+
+# MUMPS is bit-reproducible only on one thread: without these variables two runs
+# differ by about 1e-13.
+[[case]]
+name = "lid-driven-cavity"
+target = "finite-volume-lid-driven-cavity"
+args = ["--Tf", "0.1", "--min-level", "3", "--max-level", "6", "--nfiles", "4"]
+flavour = "petsc"
+covers = "PETSc, implicit schemes"
+env = { OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1" }
+
+# A test is what verify builds and runs. Fields:
+#   name     name used by the areas and by --tests
+#   flavour  build that defines it: "seq" (default), "mpi" or "petsc"
+#   targets  CMake targets to build (default: [name])
+#   label    run the CTest tests of this label; without it, each target runs
+#            through the CTest tests that call its executable, or directly
+#            when CTest has none (the SPLIT_TESTS executables)
+#
+# verify also runs, without any declaration, the test executables that compile
+# a changed file of tests/, as the CMake code model of the build reports them,
+# and --tests accepts any executable target of the build.
+
+[[test]]
+name = "mpi"
+flavour = "mpi"
+label = "mpi"
+# See the MPI job of .github/workflows/ci.yml.
+targets = ["mpi_tests", "mpi-load-balancing-2d", "mpi-load-balancing-3d", "mpi-ghost-cases"]
+
+[[test]]
+name = "test_fv_operators_petsc"
+flavour = "petsc"
+
+[[test]]
+name = "test_adapt"
+
+[[test]]
+name = "test_arguments"
+
+[[test]]
+name = "test_bc_ghost_values"
+
+[[test]]
+name = "test_cell_array"
+
+[[test]]
+name = "test_cell_list"
+
+[[test]]
+name = "test_domain"
+
+[[test]]
+name = "test_domain_with_hole"
+
+[[test]]
+name = "test_entry_table"
+
+[[test]]
+name = "test_field"
+
+[[test]]
+name = "test_flux_tables"
+
+[[test]]
+name = "test_fv_operators"
+
+[[test]]
+name = "test_ghost_update"
+
+[[test]]
+name = "test_graduation"
+
+[[test]]
+name = "test_hdf5"
+
+[[test]]
+name = "test_interval"
+
+[[test]]
+name = "test_level_cell_list"
+
+[[test]]
+name = "test_mesh_config"
+
+[[test]]
+name = "test_mra"
+
+[[test]]
+name = "test_periodic"
+
+[[test]]
+name = "test_projection_prediction_roundtrip"
+
+[[test]]
+name = "test_restart"
+
+[[test]]
+name = "test_subset"
+
+[[test]]
+name = "test_subset_dynamic"
+
+[[test]]
+name = "test_timers"
+
+[[test]]
+name = "test_uniform_mesh"
+
+# An area maps the files changed since the reference to the tests verify runs.
+# A path ending with "/" matches a directory, any other path is a prefix of the
+# file name. The mapping is incremental: a changed file of include/ or tests/
+# that selects no test is listed at the end of verify, which then checks only
+# part of the change. It does not replace the full suite nor the CI.
+
+[[area]]
+paths = ["include/samurai/bc/", "include/samurai/bc.hpp", "include/samurai/algorithm/update_"]
+tests = ["test_bc_ghost_values", "test_periodic", "test_projection_prediction_roundtrip"]
+
+[[area]]
+paths = ["include/samurai/algorithm/graduation.hpp"]
+tests = ["test_graduation", "test_adapt"]
+
+[[area]]
+paths = ["include/samurai/mr/"]
+tests = ["test_adapt", "test_mra"]
+
+[[area]]
+paths = ["include/samurai/schemes/fv/"]
+tests = ["test_flux_tables", "test_fv_operators"]
+
+[[area]]
+paths = ["include/samurai/tables/", "include/samurai/tables.hpp"]
+tests = ["test_entry_table", "test_flux_tables"]
+
+[[area]]
+paths = ["include/samurai/subset/"]
+tests = ["test_subset", "test_subset_dynamic"]
+
+[[area]]
+paths = ["include/samurai/field/", "include/samurai/field.hpp"]
+tests = ["test_field"]
+
+[[area]]
+paths = ["include/samurai/io/"]
+tests = ["test_hdf5", "test_restart"]
+
+[[area]]
+paths = ["include/samurai/domain", "include/samurai/periodic_bands.hpp"]
+tests = ["test_domain", "test_domain_with_hole", "test_periodic"]
+
+[[area]]
+paths = ["include/samurai/mesh.hpp", "include/samurai/mesh_config.hpp", "include/samurai/uniform_mesh.hpp"]
+tests = ["test_mesh_config", "test_uniform_mesh", "test_ghost_update", "test_adapt"]
+
+[[area]]
+paths = [
+    "include/samurai/interval.hpp",
+    "include/samurai/cell_array.hpp",
+    "include/samurai/cell_list.hpp",
+    "include/samurai/level_cell_array.hpp",
+    "include/samurai/level_cell_list.hpp",
+    "include/samurai/list_of_intervals.hpp",
+]
+tests = ["test_interval", "test_cell_array", "test_cell_list", "test_level_cell_list"]
+
+[[area]]
+paths = ["include/samurai/timers.hpp"]
+tests = ["test_timers"]
+
+[[area]]
+paths = ["include/samurai/arguments.hpp"]
+tests = ["test_arguments"]
+
+[[area]]
+paths = ["include/samurai/mpi/", "include/samurai/load_balancing/", "tests/mpi/"]
+tests = ["mpi"]
+
+[[area]]
+paths = ["include/samurai/petsc/", "include/samurai/petsc.hpp"]
+tests = ["test_fv_operators_petsc"]

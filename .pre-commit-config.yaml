@@ -37,3 +37,13 @@ repos:
         # CHANGELOG.md is written by release-please. The PR template starts
         # at a level-2 heading (MD041) because it becomes a PR body.
         exclude: ^(CHANGELOG\.md|\.github/PULL_REQUEST_TEMPLATE\.md)$
+  # The tests of tools/devcheck need no build; the pre-commit job of the CI
+  # runs them with the other hooks.
+  - repo: local
+    hooks:
+      - id: devcheck-tests
+        name: devcheck tests
+        entry: python -m unittest discover -s tools/devcheck
+        language: python
+        files: ^tools/devcheck/
+        pass_filenames: false

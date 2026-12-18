@@ -164,6 +164,63 @@ To run an MPI test by hand, call `mpiexec` yourself:
 mpiexec -n 4 ./build/dev-mpi/tests/mpi/test_lb_graph
 ```
 
+### Check a change against a reference
+
+`tools/devcheck/devcheck.py` answers two questions in a few minutes:
+did a change alter the results, and did it slow anything down?
+It builds a fixed kernel of five demos, listed in `tools/devcheck/cases.toml`,
+instead of the whole suite.
+Build the reference once; it is cached by commit:
+
+```bash
+python tools/devcheck/devcheck.py build-ref upstream/main
+```
+
+Then, after each edit:
+
+```bash
+python tools/devcheck/devcheck.py verify
+python tools/devcheck/devcheck.py perf
+```
+
+`verify` builds the demos of your tree in `build-devcheck/`, runs them and
+compares each HDF5 file with the reference with `h5diff`: same structure and
+equal values, with a zero absolute tolerance unless the case in `cases.toml`
+sets one.
+It also builds and runs, at `-O1`, the tests of your change since the
+reference: the tests the areas of `cases.toml` list for the changed files,
+for example `test_bc_ghost_values` for a change in `include/samurai/bc/`,
+and the test executables that compile a changed file of `tests/`.
+After a change in `include/samurai/bc/`, it takes about 2 minutes, half of it
+to build three test files.
+It exits with 1 when a file differs or a test fails.
+The changed files of `include/` and `tests/` that select no test are listed at
+the end: for them, the check is partial.
+`verify` complements the full test suite and the CI; it does not replace them.
+`--tests` runs given tests instead, such as `--mpi --tests test_lb_graph`.
+
+`perf` runs each demo with `--timers`, alternately with the reference and your
+binaries, and compares the total runtime, the ghost update and the mesh
+adaptation run by run.
+It reports a change when it exceeds the threshold (3 % by default) and every
+pair of runs agrees on its sign, which needs at least 3 pairs (`--repeat 3`,
+5 by default): with fewer, every change is "unsure".
+It also shows how much the control case moved, as a measure of the drift of
+the machine.
+It always exits with 0: read its report.
+Run it on mains power: on battery, the timings of a laptop mean nothing.
+
+Run the script from the conda environment of the build, the same for the
+reference and for your tree: a reference is cached per commit, compiler and
+set of conda packages, and `verify` refuses one built in another environment.
+`--mpi` runs the MPI demos and tests, in `samurai-mpi-env`.
+`--petsc` runs the PETSc demo and tests, in `samurai-env` once `petsc` and
+`pkg-config` are installed (see [Test with PETSc](#test-with-petsc)).
+The script needs Python 3.11 or later.
+Run `python tools/devcheck/devcheck.py <command> --help` to see the options of
+a command.
+`python -m unittest discover -s tools/devcheck` tests the script itself.
+
 ## Build the documentation
 
 The documentation is built with Sphinx, MyST and Breathe, from the sources in `docs/source/`.
