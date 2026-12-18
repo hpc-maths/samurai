@@ -1024,6 +1024,8 @@ def requested_tests(config: Config, tests: str, flavour: str) -> list[str]:
     It needs no build, so verify calls it before building anything.
     """
     names = [t.strip() for t in tests.split(",") if t.strip()]
+    if not names:
+        raise DevcheckError(f"--tests {tests!r} names no test: use --no-tests to run none")
     for name in names:
         test = config.tests.get(name)
         if test is not None and test.flavour != flavour:
@@ -1137,7 +1139,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     cases = select_cases(config.cases, flavour, args.cases)
     ref = find_reference(args, root, config, flavour)
     build_dir = absolute(args.build_dir) if args.build_dir else root / BUILD_DIR_NAME[flavour]
-    names = requested_tests(config, args.tests, flavour) if args.tests else []
+    names = requested_tests(config, args.tests, flavour) if args.tests is not None else []
 
     log(f"build of the current tree in {build_dir}")
     phase = time.monotonic()
@@ -1150,7 +1152,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     model: BuildModel | None = None
     if not args.no_tests:
         model = read_build_model(root, build_dir)
-        if names:
+        if args.tests is not None:
             selection = tests_from_names(config, names, model, flavour)
         else:
             stale = stale_area_paths(config.areas, git("ls-files", cwd=root).splitlines())
@@ -1382,6 +1384,10 @@ def cmd_perf(args: argparse.Namespace) -> int:
     build_dir = absolute(args.build_dir) if args.build_dir else root / BUILD_DIR_NAME[flavour]
     power_check(args)
 
+    # The same configuration as verify, which shares this build directory:
+    # configuring without the tests would reconfigure it at every switch
+    # between the two commands. The test options only apply under tests/, so
+    # the demos compile as in the reference build.
     configure(root, build_dir, flavour, True, ref.manifest)
     targets = sorted({c.target for c in cases})
     build_targets(root, build_dir, targets, args.jobs or len(targets))

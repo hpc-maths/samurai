@@ -783,7 +783,18 @@ class ExplicitTestsTest(unittest.TestCase):
             ["test_lb_graph", "mpi"],
         )
 
+    def test_empty_list_is_an_error(self) -> None:
+        for tests in ("", ",", " , "):
+            with self.subTest(tests=tests):
+                with self.assertRaisesRegex(DevcheckError, "names no test"):
+                    devcheck.requested_tests(config(), tests, "seq")
+
     def test_verify_fails_before_building(self) -> None:
+        for tests, message in (("mpi", "test mpi needs the mpi build"), (",", "names no test")):
+            with self.subTest(tests=tests):
+                self.check_verify_fails_before_building(tests, message)
+
+    def check_verify_fails_before_building(self, tests: str, message: str) -> None:
         stderr = io.StringIO()
         ref = mock.Mock(sha="a" * 40, manifest=manifest())
         with (
@@ -797,10 +808,10 @@ class ExplicitTestsTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(stderr),
         ):
-            self.assertEqual(devcheck.main(["verify", "--tests", "mpi"]), 2)
+            self.assertEqual(devcheck.main(["verify", "--tests", tests]), 2)
         configure.assert_not_called()
         build_targets.assert_not_called()
-        self.assertIn("test mpi needs the mpi build", stderr.getvalue())
+        self.assertIn(message, stderr.getvalue())
 
 
 class RelativePathsTest(TempDir):
