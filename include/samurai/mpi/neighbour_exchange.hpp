@@ -160,8 +160,8 @@ namespace samurai::detail
         static void abandon(AbandonedWorkspace* workspace) noexcept
         {
             static std::atomic<AbandonedWorkspace*> abandoned{nullptr};
-            workspace->next = abandoned.load(std::memory_order_relaxed);
-            while (!abandoned.compare_exchange_weak(workspace->next, workspace, std::memory_order_release, std::memory_order_relaxed))
+            workspace->next = abandoned.load();
+            while (!abandoned.compare_exchange_weak(workspace->next, workspace))
             {
             }
         }
