@@ -161,7 +161,7 @@ Each specialization of `Explicit` overrides `apply(d, output, input)`:
 | `NonLinear` `FluxBasedScheme` | boundary conditions of `d`; the report of `d`; the flux tables if the report says they are used, the legacy traversal otherwise |
 | `FluxKernelScheme` | the same, with the kernel in place of the flux function |
 
-The boundary conditions of `d` are applied by `FVScheme::apply_directional_bc(input, d)`, which fills the ghosts of `d` outside the domain only when the domain is not a box (on a box, the ghost update of step 1 has filled them).
+The boundary conditions of `d` are applied by `FVScheme::apply_directional_bc(input, d)`, which fills the ghosts of `d` outside the domain only when the domain is not a box (on a box, the ghost update of step 1 has filled them); with MPI, it then sends the ghosts of a re-entrant corner from the rank of their boundary cell (see the {doc}`MPI subdomains reference <mpi_subdomains>`).
 The linear families always run the legacy traversal; the rest of the page is about the non-linear direction.
 
 ### The non-linear direction

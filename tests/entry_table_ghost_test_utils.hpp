@@ -198,8 +198,7 @@ namespace samurai::test
                 [&](const auto& direction)
                 {
                     const DirectionVector<dim> dir(direction);
-                    const auto table = detail::record_entries(adapted,
-                                                              detail::bc_projection_table<dim>()(level, dir, std::size_t{1}, std::size_t{0}));
+                    const auto table = detail::record_entries(adapted, detail::bc_projection_table<dim>()(level, dir, std::size_t{1}));
                     n_projected += table.entries.size();
                     n_children += table.pool.size();
                     detail::for_each_extrapolated_ghost_layer(

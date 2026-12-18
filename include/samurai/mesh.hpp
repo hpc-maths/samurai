@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <set>
@@ -360,7 +361,7 @@ namespace samurai
         bool restricts_exchanges() const;
         void finalize_mesh(const coords_t& origin_point, double scaling_factor);
 
-        void partition_mesh(std::size_t start_level, const Box<double, dim>& global_box);
+        void partition_mesh(std::size_t start_level);
         std::size_t max_nb_cells(std::size_t level) const;
 
 #ifdef SAMURAI_WITH_MPI
@@ -460,7 +461,7 @@ namespace samurai
         publish_domain(std::move(domain_cells), domain_ref.origin_point(), domain_ref.scaling_factor());
 
 #ifdef SAMURAI_WITH_MPI
-        partition_mesh(m_config.start_level(), b);
+        partition_mesh(m_config.start_level());
 #else
         this->m_cells[mesh_id_t::cells][m_config.start_level()] = domain_pyramid()[m_config.start_level()];
 #endif
@@ -485,24 +486,26 @@ namespace samurai
             throw std::runtime_error("Periodicity is not implemented with DomainBuilder.");
         }
 
-#ifdef SAMURAI_WITH_MPI
-        throw std::runtime_error("MPI is not implemented with DomainBuilder.");
-#else
         double scaling_factor_ = m_config.scaling_factor();
         compute_scaling_factor(domain_builder, scaling_factor_);
         m_config.scaling_factor() = scaling_factor_;
 
-        // Build the domain by adding and removing boxes
+        // Build the domain by adding and removing boxes: every rank builds the same one.
         cl_type domain_cl = construct_initial_mesh(domain_builder,
                                                    m_config.start_level(),
                                                    m_config.approx_box_tol(),
                                                    m_config.scaling_factor());
+        ca_type domain_cells;
+        build_pyramid(domain_cells, lca_type{domain_cl[m_config.start_level()]});
+        publish_domain(std::move(domain_cells), domain_builder.origin_point(), m_config.scaling_factor());
 
-        m_cells[mesh_id_t::cells] = {domain_cl, false};
+#ifdef SAMURAI_WITH_MPI
+        partition_mesh(m_config.start_level());
+#else
+        m_cells[mesh_id_t::cells][m_config.start_level()] = domain_pyramid()[m_config.start_level()];
 #endif
 
         construct_subdomain();
-        construct_domain(domain_builder.origin_point(), m_config.scaling_factor());
         exchange_neighbour_meshes();
         finalize_mesh(domain_builder.origin_point(), m_config.scaling_factor());
     }
@@ -635,9 +638,17 @@ namespace samurai
     {
 #ifdef SAMURAI_WITH_MPI
         ScopedTimer timer("record_exchange_plan");
-        const auto scope        = neighbourhood_scope();
-        m_exchange_plan         = make_exchange_plan(derived_cast(), scope);
-        const auto disagreement = detail::check_exchange_plan(m_exchange_plan, derived_cast(), scope);
+        const auto scope  = neighbourhood_scope();
+        m_exchange_plan   = make_exchange_plan(derived_cast(), scope);
+        auto disagreement = detail::check_exchange_plan(m_exchange_plan, derived_cast(), scope);
+#ifndef NDEBUG
+        // the same cells, not only as many (see detail::check_exchange_plan_cells), once every rank knows
+        // that the numbers agree: the messages of the check have the sizes of the plan
+        if (!mpi::all_reduce(mpi::communicator(), !disagreement.empty(), std::logical_or<>()))
+        {
+            disagreement = detail::check_exchange_plan_cells(derived_cast());
+        }
+#endif
         if (!disagreement.empty())
         {
             mpi::communicator world;
@@ -681,10 +692,12 @@ namespace samurai
             bool added_owned = false;
             for (std::size_t level = ref.min_level(); level <= max_level(); ++level)
             {
+                const auto given = outer_layers_given(*this, level);
                 for (const auto& neighbour : m_mpi_neighbourhood)
                 {
                     for_each_owned_outer_ghosts(*this,
                                                 level,
+                                                given,
                                                 subdomain(level),
                                                 neighbour.mesh[mesh_id_t::reference][level],
                                                 [&](auto&& owned_ghosts)
@@ -1381,9 +1394,11 @@ namespace samurai
     }
 
     // Ghosts at `fine_level` that the ghosts outside the domain at a coarser
-    // level read: the children of the face ghosts that project_bc fills (from
-    // min_level - 1 on, facing the union) and those of the corner ghosts that
-    // project_corner_below fills (from a source level in [min_level, max_level]).
+    // level read: the children of the face ghosts that project_bc fills (at
+    // every level of the reference, facing the union: down to min_level - 2,
+    // where the prediction of the cells of min_level puts ghosts) and those of
+    // the corner ghosts that project_corner_below fills (from a source level in
+    // [min_level, max_level]).
     template <class D, class Config>
     auto Mesh_base<D, Config>::outer_ghost_sources(std::size_t fine_level) const -> lca_type
     {
@@ -1403,19 +1418,19 @@ namespace samurai
         };
         const std::size_t level = fine_level - 1;
         const auto& ref         = m_cells[mesh_id_t::reference];
+        for_each_cartesian_direction<dim>(
+            [&](auto d, const auto& direction)
+            {
+                if (!is_periodic(d))
+                {
+                    for (int layer = 1; layer <= ghost_width(); ++layer)
+                    {
+                        add(difference(intersection(ref[level], translate(m_union[level], layer * direction)), domain(level)).on(fine_level));
+                    }
+                }
+            });
         if (fine_level >= min_lvl)
         {
-            for_each_cartesian_direction<dim>(
-                [&](auto d, const auto& direction)
-                {
-                    if (!is_periodic(d))
-                    {
-                        for (int layer = 1; layer <= ghost_width(); ++layer)
-                        {
-                            add(difference(intersection(ref[level], translate(m_union[level], layer * direction)), domain(level)).on(fine_level));
-                        }
-                    }
-                });
             for_each_diagonal_direction<dim>(
                 [&](const auto& direction)
                 {
@@ -2143,7 +2158,7 @@ namespace samurai
 #endif
 
     template <class D, class Config>
-    void Mesh_base<D, Config>::partition_mesh([[maybe_unused]] std::size_t start_level, [[maybe_unused]] const Box<double, dim>& global_box)
+    void Mesh_base<D, Config>::partition_mesh([[maybe_unused]] std::size_t start_level)
     {
 #ifdef SAMURAI_WITH_MPI
         mpi::communicator world;
@@ -2152,53 +2167,33 @@ namespace samurai
 
         const auto& domain_at_start_level = domain(start_level);
 
-        std::size_t subdomain_start = 0;
-        std::size_t subdomain_end   = 0;
+        // Each rank receives a contiguous block of cells in traversal order, rank r the cells
+        // [r * n / size, (r + 1) * n / size): the blocks differ by one cell at most, whatever the
+        // number and the lengths of the intervals. An interval that straddles two blocks is split.
+        const auto n_cells = domain_at_start_level.nb_cells();
+        const auto block   = [&](int r)
+        {
+            return n_cells * static_cast<std::size_t>(r) / static_cast<std::size_t>(size);
+        };
+        const std::size_t subdomain_start = block(rank);
+        const std::size_t subdomain_end   = block(rank + 1);
+
         lcl_type subdomain_cells(start_level, origin_point(), scaling_factor());
-        // in 1D MPI, we need a specific partitioning
-        if (dim == 1)
-        {
-            std::size_t n_cells               = domain_at_start_level.nb_cells();
-            std::size_t n_cells_per_subdomain = n_cells / static_cast<std::size_t>(size);
-            subdomain_start                   = n_cells_per_subdomain * static_cast<std::size_t>(rank);
-            subdomain_end                     = n_cells_per_subdomain * (static_cast<std::size_t>(rank) + 1);
-            // for the last rank, we have to take all the last cells;
-            if (rank == size - 1)
-            {
-                subdomain_end = n_cells;
-            }
-            for_each_meshinterval(domain_at_start_level,
-                                  [&](auto mi)
+        std::size_t first_cell = 0; // the number of cells before the current interval
+        for_each_meshinterval(domain_at_start_level,
+                              [&](auto mi)
+                              {
+                                  const std::size_t length = static_cast<std::size_t>(mi.i.size());
+                                  const std::size_t lo     = std::max(first_cell, subdomain_start);
+                                  const std::size_t hi     = std::min(first_cell + length, subdomain_end);
+                                  if (lo < hi)
                                   {
-                                      for (auto i = mi.i.start; i < mi.i.end; ++i)
-                                      {
-                                          if (static_cast<std::size_t>(i) >= subdomain_start && static_cast<std::size_t>(i) < subdomain_end)
-                                          {
-                                              subdomain_cells[mi.index].add_point(i);
-                                          }
-                                      }
-                                  });
-        }
-        else if (dim >= 2)
-        {
-            auto subdomain_nb_intervals = domain_at_start_level.nb_intervals() / static_cast<std::size_t>(size);
-            subdomain_start             = static_cast<std::size_t>(rank) * subdomain_nb_intervals;
-            subdomain_end               = (static_cast<std::size_t>(rank) + 1) * subdomain_nb_intervals;
-            if (rank == size - 1)
-            {
-                subdomain_end = domain_at_start_level.nb_intervals();
-            }
-            std::size_t k = 0;
-            for_each_meshinterval(domain_at_start_level,
-                                  [&](auto mi)
-                                  {
-                                      if (k >= subdomain_start && k < subdomain_end)
-                                      {
-                                          subdomain_cells[mi.index].add_interval(mi.i);
-                                      }
-                                      ++k;
-                                  });
-        }
+                                      const auto start = mi.i.start + static_cast<value_t>(lo - first_cell);
+                                      const auto end   = mi.i.start + static_cast<value_t>(hi - first_cell);
+                                      subdomain_cells[mi.index].add_interval({start, end});
+                                  }
+                                  first_cell += length;
+                              });
 
         this->m_cells[mesh_id_t::cells][start_level] = subdomain_cells;
 #endif

@@ -122,7 +122,7 @@ Ces démos ne demandent aucune option CMake supplémentaire.
 | `finite-volume-level-set-amr` | Transport d'une level-set 2D dans un tourbillon, sur un maillage AMR. Voir {doc}`tutorial/level_set`. |
 | `finite-volume-level-set-mra` | Le même problème sur un maillage de multirésolution. Voir {doc}`tutorial/level_set`. |
 | `finite-volume-level-set-from-scratch` | Le même problème, avec les schémas écrits dans le programme. |
-| `finite-volume-linear-convection-obstacle` | Convection 2D dans un domaine troué. Voir {doc}`howto/geometry`. |
+| `finite-volume-linear-convection-obstacle` | Convection 2D dans un domaine troué, avec des valeurs globales affichées à la fin pour vérifier qu'un calcul MPI reproduit le calcul séquentiel ; `--no-hole` supprime le trou, `--nmax` arrête le calcul après un nombre donné de pas. Voir {doc}`howto/geometry`. |
 
 Commandes de lancement, depuis `build/demos/FiniteVolume` :
 

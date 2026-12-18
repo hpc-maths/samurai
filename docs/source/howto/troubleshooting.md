@@ -128,24 +128,17 @@ The program exits with status 1.
 Without `scaling_factor`, samurai chooses a scaling factor that fits.
 See the [troubleshooting section of the box guide](box.md#troubleshooting).
 
-## A DomainBuilder with periodicity or MPI
+## A DomainBuilder with periodicity
 
 ```text
 terminate called after throwing an instance of 'std::runtime_error'
   what():  Periodicity is not implemented with DomainBuilder.
 ```
 
-or, in an MPI build:
+**Cause**: `samurai::mra::make_mesh` received a `DomainBuilder` (a domain made of several boxes or with holes) and a periodic mesh configuration.
+Periodicity is not supported with a `DomainBuilder`.
 
-```text
-terminate called after throwing an instance of 'std::runtime_error'
-  what():  MPI is not implemented with DomainBuilder.
-```
-
-**Cause**: `samurai::mra::make_mesh` received a `DomainBuilder` (a domain made of several boxes or with holes) and either a periodic mesh configuration or a build with `SAMURAI_WITH_MPI`.
-Neither is supported with a `DomainBuilder`.
-
-**Fix**: build the mesh from a single `samurai::Box` if you need periodicity or MPI, or run the program with a sequential build.
+**Fix**: build the mesh from a single `samurai::Box` if you need periodicity.
 See [Build the mesh](box.md#build-the-mesh) in the box guide.
 
 ## Boundary condition stencil larger than the mesh allows

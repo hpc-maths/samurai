@@ -248,6 +248,32 @@ Explicit finite volume schemes call `samurai::update_ghost_if_needed` on their i
 
 On an adapted mesh, a ghost update applies the conditions at every level that holds cells.
 The outer ghosts of a level are also filled from the finer level, as the average of their children, and from the coarser level by a copy of the parent value, which is the prediction of stencil radius 0 (order 1).
+These two steps depend on the ghost width of the mesh, not on the condition: the projection fills half the ghost width, and the prediction fills the ghosts within the ghost width of the faces from the parents in half the ghost width.
+
+### Domains that are not a box
+
+A domain is not a box when it is built from a `samurai::DomainBuilder` with holes or removed boxes, or from a cell list whose cells do not fill a box.
+Outside such a domain, the outer layers of several directions overlap at the re-entrant corners, and a ghost there can be written by each of them.
+At each level from the min level to the max level, `samurai::update_outer_ghosts` first fills the corner ghosts by polynomial extrapolation and copies them to the two coarser levels.
+It then treats the cartesian directions one after the other, and for each direction:
+
+1. below the max level, it projects the condition from the finer level;
+2. from the min level on, it applies the condition;
+3. from the min level on, it extrapolates the layers beyond those the condition fills;
+4. from the min level on and below the max level, it predicts the ghosts of the finer level from those of this level.
+
+Below the min level, at `min_level - 1` and `min_level - 2` where the prediction of the cells of the min level puts ghosts, only the projection of step 1 writes the face ghosts, from their children, and the corner ghosts hold the copies of the corner ghosts of the min level and the level above it.
+
+A ghost beyond several faces holds the value of the last direction that writes it.
+Since the projection and the prediction cover the same layers whatever the number of layers the condition fills, the same direction gives a ghost for every field.
+Under MPI, the rank of that direction computes the ghost and sends it to the others.
+The MPI tests of the outer ghosts (`tests/mpi/test_outer_ghosts.cpp`) check that a partition in columns on 2 ranks and partitions that scatter the cells on 2, 3 and 4 ranks give the values of a single process, around a hole with a face refined over four levels and around a cubic hole in 3D.
+
+```{note}
+Up to version 0.36, all the conditions of a level ran before all the extrapolations, and the prediction from the coarser level came after both: the value of a corner ghost depended on the number of layers the condition fills.
+On a domain that is not a box, a condition that fills fewer layers than the ghost width (`samurai::Dirichlet<1>` with the default ghost width of 2) now gives other values at the corners of the holes, and the adapted mesh can change: the final mesh of the demo `finite-volume-linear-convection-obstacle` goes from 4032 to 3966 cells.
+Box domains are unchanged: their outer layers do not overlap.
+```
 
 The implicit schemes assembled with PETSc read the conditions to write the boundary equations into the matrix.
 They assemble `samurai::Dirichlet` and `samurai::Neumann` only, with the order equal to the number of boundary ghosts of the scheme.

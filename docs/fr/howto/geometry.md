@@ -36,8 +36,9 @@ Il affiche :
 L'aire couverte est celle du canal moins celle des deux obstacles, $2 - 2 \times 0.25^2 = 1.875$.
 {{ project }} déduit la longueur des cellules des boîtes : ici, la longueur au niveau 0 vaut 0,25, donc une cellule au niveau maximal 5 a pour côté $0.25 / 2^5 = 0.0078125$.
 
-Un maillage construit avec `DomainBuilder` ne peut pas être périodique ni être construit avec MPI.
-Le [guide pratique sur les boîtes](box.md) détaille ces limites et la taille minimale d'un trou.
+Un maillage construit avec `DomainBuilder` ne peut pas être périodique.
+Avec MPI, les solveurs PETSc refusent un domaine troué : les schémas explicites y tournent sur un nombre quelconque de processus.
+Le [guide pratique sur les boîtes](box.md) détaille cette limite et la taille minimale d'un trou.
 
 ## Creuser un obstacle à partir d'une fonction level-set
 
@@ -157,11 +158,13 @@ Le champ de vitesse a une condition de Dirichlet nulle : le bord de la boîte et
        --nfiles 12
    ```
 
-   Elle affiche une ligne par pas de temps et se termine par :
+   Elle affiche une ligne par pas de temps et se termine par un résumé de l'ensemble du maillage, qui ne dépend pas du nombre de processus MPI :
 
    ```text
    iteration 504: t = 3.00, dt = 0.0059375
    iteration 505: t = 3.00, dt = 0.0015625000000208545
+   mass = 2.499999999999922e-01, L2 norm = 2.000000001906928e+01, min = -2.876778834407366e-05, max = 1.600000001525541e+03
+   cells per level: 1: 1520 2: 48 3: 64
    ```
 
 3. Ouvrez `linear_convection_obstacle_ite_<n>.xdmf`, de `_ite_0` (état initial) à `_ite_12` (état final), dans ParaView.

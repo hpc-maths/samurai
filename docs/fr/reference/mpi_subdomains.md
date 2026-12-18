@@ -10,7 +10,7 @@ Pour la compilation et l'exécution, consultez le {doc}`guide pratique MPI <../h
 Pour la migration des cellules, consultez la {doc}`référence sur l'équilibrage de charge <load_balancing>`.
 
 La couche MPI est activée par `SAMURAI_WITH_MPI`.
-Elle prend en charge les maillages multirésolution (`MRMesh`) et les maillages construits à partir d'une `Box`.
+Elle prend en charge les maillages multirésolution (`MRMesh`) et les maillages construits à partir d'une `Box` ou d'un `DomainBuilder`, dont le domaine peut comporter des trous.
 Sauf mention contraire, les noms appartiennent à `samurai` ; ceux qui sont explicitement préfixés par `detail::` appartiennent à `samurai::detail`.
 
 (reference-mpi-rules)=
@@ -28,7 +28,7 @@ Deux invariants régissent chaque échange entre deux rangs.
    Cette marge borne les cellules requises par la construction des cellules fantômes, la prédiction et la graduation.
 
 `NeighbourhoodScope` garantit le premier invariant ; `neighbourhood_margin()` garantit le second.
-À la construction d'un maillage, `detail::check_exchange_plan` vérifie que les envois et les réceptions appariés ont des tailles identiques.
+À la construction d'un maillage, `detail::check_exchange_plan` vérifie que les envois et les réceptions appariés ont des tailles identiques et, dans les compilations de débogage, `detail::check_exchange_plan_cells` vérifie qu'ils contiennent les mêmes cellules dans le même ordre.
 Une incohérence interrompt l'exécution avec un diagnostic, au lieu de corrompre silencieusement les données ou de provoquer un interblocage ({ref}`reference-mpi-plan`).
 
 (reference-mpi-example)=
@@ -81,19 +81,16 @@ La portée des cellules fantômes est donnée par `ghost_physical_reach()`.
 
 ### Partition initiale
 
-Pour un maillage construit à partir d'une `Box`, le domaine est créé au niveau `mesh_config::start_level()`, qui vaut par défaut le niveau maximal.
-`Mesh_base::partition_mesh` attribue un bloc contigu à chaque rang :
+Pour un maillage construit à partir d'une `Box` ou d'un `DomainBuilder`, le domaine est créé au niveau `mesh_config::start_level()`, qui vaut par défaut le niveau maximal.
+`Mesh_base::partition_mesh` attribue à chaque rang un bloc contigu de cellules, dans l'ordre de parcours : avec $n$ cellules au niveau de départ, le rang `r` reçoit les cellules $\lfloor r n / \mathrm{size} \rfloor$ à $\lfloor (r + 1) n / \mathrm{size} \rfloor - 1$.
+Les rangs diffèrent donc d'au plus une cellule, quels que soient le nombre et la longueur des intervalles.
+Un intervalle à cheval sur deux blocs est partagé entre eux.
+Pour une boîte dont le nombre de lignes est un multiple du nombre de rangs, chaque bloc se compose de lignes entières en 2D et de lignes de plans entières en 3D.
 
-- en 1D, chaque rang reçoit environ `n / size` cellules, où `n` est le nombre de cellules au niveau de départ ;
-- en 2D et en 3D, il reçoit environ `n / size` intervalles dans l'ordre de parcours.
-  Pour une boîte, un intervalle couvre une ligne entière selon x : la partition se compose donc de lignes en 2D et de lignes de plans en 3D.
-
-Le dernier rang reçoit le reste.
 Dans l'exemple fil rouge, les 64 lignes du niveau 6 sont réparties en quatre blocs de 16 lignes : le rang `r` possède les lignes $16r$ à $16r + 15$.
 
 Les constructeurs à partir d'un tableau de cellules (cell array) ou d'une liste de cellules (cell list), `Mesh_base(ca, config)`, conservent la répartition de l'appelant : les cellules fournies appartiennent au rang qui les fournit.
 Le domaine global est l'union de tous les sous-domaines, assemblée par un unique `all_gather`.
-Dans une compilation MPI, construire un maillage à partir d'un `DomainBuilder` lève `std::runtime_error`.
 
 ### Modifications de la partition
 
@@ -151,7 +148,9 @@ Il contient :
 - son plan d'échange des cellules fantômes et des marqueurs, `Mesh_base::exchange_plan()`.
 
 `update_sub_mesh` construit les cellules fantômes du schéma à partir des cellules voisines situées à moins de `max_stencil_radius()` du sous-domaine local, et en déduit les cellules fantômes de prédiction par projection d'ensemble.
-`complete_reference_from_neighbours` ajoute les enfants possédés par d'autres rangs dont les cellules fantômes hors domaine ont besoin.
+Une cellule fantôme de prédiction se trouve à moins du rayon de prédiction du sous-domaine, quel que soit le rang qui détient les cellules qui en ont besoin.
+Hors du domaine, elle n'appartient à aucun sous-domaine : un rang conserve celles dont les cellules de ses voisins ont besoin à moins du rayon de prédiction de son propre sous-domaine, comme un seul processus les conserve à moins de ce rayon du domaine.
+`complete_reference_from_neighbours` ajoute les enfants possédés par d'autres rangs dont les cellules fantômes hors domaine ont besoin, à chaque niveau de la référence, jusqu'à `min_level() - 2`.
 Les opérateurs discrets de bord lisent ainsi les mêmes enfants que dans une exécution séquentielle.
 Avant ces enfants, elle ajoute les cellules fantômes hors domaine détenues par un voisin et dont le rang de calcul est le rang local (`for_each_owned_outer_ghosts`).
 L'adaptation lit ces cellules fantômes à partir du niveau `min_level() - 1` ; sans cette étape, un rang dont les cellules proches du bord sont beaucoup plus fines n'en détiendrait aucune, et aucun rang ne les remplirait.
@@ -349,6 +348,47 @@ Les échanges périodiques utilisent `update_ghost_periodic` et le même plan, u
 Les cellules d'interface se trouvent à l'intérieur du domaine global et appartiennent à un rang voisin. Les cellules fantômes hors domaine se trouvent à l'extérieur du domaine global et sont remplies par les conditions aux limites. Toutes ces cellules peuvent se trouver hors du sous-domaine local ; « hors domaine » se rapporte toujours au domaine global, jamais au sous-domaine. Une cellule réelle a un propriétaire, le rang qui la détient ; une cellule fantôme hors domaine n'en a pas, mais elle a un rang de calcul, celui qui évalue sa condition aux limites : le rang dont le sous-domaine contient la cellule de bord à partir de laquelle la condition la remplit, couche par couche (`out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`).
 Le rang de calcul calcule la valeur et l'envoie aux rangs qui stockent la cellule fantôme.
 
+Sur un domaine qui n'est pas une boîte, une cellule fantôme située en un coin rentrant (le coin d'un trou) se trouve dans la largeur de fantômes des faces de plusieurs directions.
+Dans un seul processus, `update_outer_ghosts` traite les directions dans l'ordre +x, -x, +y, -y (+z, -z), et une direction n'écrit la cellule fantôme que si ses tables d'écriture la sélectionnent.
+À l'itération du niveau de la cellule fantôme, la condition aux limites et l'extrapolation au-delà de ses couches l'écrivent lorsqu'elle fait face à une cellule de bord de ce niveau, la projection de la condition aux limites lorsqu'elle fait face à une cellule de bord plus fine, et l'extrapolation depuis une cellule fantôme intérieure qui recouvre des cellules de bord plus fines seulement lorsque tout le stencil d'extrapolation se trouve dans la référence.
+À l'itération du niveau inférieur, la prédiction l'écrit lorsque son parent fait face à une cellule de bord d'un niveau plus grossier.
+La direction qui écrit la cellule fantôme en dernier donne sa valeur, et son rang de calcul est le rang de la cellule de bord de cette direction ; une cellule fantôme qu'aucune direction n'écrit revient à la dernière direction dont la couche extérieure la contient.
+`detail::outer_layers_given_by_directions` (`bc/outer_ghost_selection.hpp`) calcule ces cellules fantômes avec les sélections des tables d'écriture (`detail::outer_layer_written_in_direction`), à partir des cellules et de la référence du rang et de celles que ses voisins ont envoyées, de sorte que la règle ne dépend que du maillage, et non des conditions aux limites du champ.
+
+#### Pourquoi les rangs s'accordent sur la direction d'une cellule fantôme
+
+Deux rangs qui détiennent une cellule fantôme hors domaine $g$ de niveau $L$ doivent lui trouver la même direction : chacun décide à partir de ses propres cellules et des copies de ses voisins, et un désaccord leur fait attendre des cellules fantômes différentes.
+L'argument ci-dessous utilise $R$ = `max_stencil_radius()`, qui est aussi la largeur de fantômes, $h = \lceil R / 2 \rceil$, le rayon de prédiction $P$ et la marge $M$ du périmètre restreint.
+
+**La règle est ponctuelle.** Le fait que la direction $k$ donne $g$ dépend du domaine, que chaque rang détient en entier, et de l'écriture ou non de $g$ par chaque direction.
+Pour savoir si une direction $d$ écrit $g$, on lit, le long de l'axe de $d$ qui passe par $g$ :
+
+| Écriture | Lectures |
+| --- | --- |
+| projection de la C.L. ($L$ < niveau max) | la référence en $g$ ; l'union des cellules plus fines en $g - t d$, $1 \le t \le h$ |
+| C.L. et extrapolation depuis une cellule de bord | la référence en $g$ ; les cellules de $L$ en $g - \ell d$, $1 \le \ell \le R$ |
+| extrapolation depuis une cellule fantôme intérieure | la référence en $g - m d$, $0 \le m \le 2R - 1$, où se trouve le stencil ; l'union et les cellules de $L$ en $g - \ell d$, $2 \le \ell \le R$ |
+| prédiction ($L$ > niveau min) | la référence en $g$ ; les cellules de $L - 1$ en $p - t d$, $1 \le t \le h$, où $p$ est le parent de $g$ |
+
+**Les cellules sont vues dans la marge.** Soit $c$ une cellule de niveau $l \le L$ d'un rang $N$, à moins de $M$ cellules de niveau $l$ de la boîte d'un rang $A$ à ce niveau, et à moins de $2R + 2P + 2$ cellules de niveau $L$ de celle-ci.
+$N$ est un voisin de $A$ : sa portée des cellules fantômes vaut au moins $(2R + 4P + 4) h_L$, puisqu'il possède une cellule de niveau $l \le L$, et `find_neighbourhood` conserve les paires plus proches que la plus grande de leurs portées.
+$c$ se trouve dans la boîte de $N$ au niveau $l$, donc les deux boîtes sont à moins de $M$ l'une de l'autre : la paire échange au niveau $l$ (`are_near`), et `cut_for` conserve $c$ dans la copie que reçoit $A$.
+
+**Les cellules lues sont dans la marge.** Une cellule fantôme que détient $A$ se trouve dans la portée de sa construction des cellules fantômes, soit $e = R + 2P + 2$ cellules de niveau $L$ de sa boîte (la moitié de `ghost_physical_reach`).
+Les cellules de niveau $L$ lues pour $g$ se trouvent à moins de $e + R = 2R + 2P + 2 < M$ cellules de cette boîte, celles de niveau $L - 1$ à moins de $\lceil e / 2 \rceil + h + 1 < M$ cellules de niveau $L - 1$, et les cellules des niveaux plus grossiers plus près encore.
+Les deux rangs voient donc toutes les cellules de niveau $L$ et inférieur que lit la règle : celles du maillage global.
+
+**L'union est calculée à partir des cellules plus grossières.** L'union des cellules plus fines en $x$ ne peut pas être lue à partir des cellules plus fines : une cellule de niveau $L + j$ contenue dans $x$ se trouve jusqu'à $2^j (e + R)$ cellules de son niveau de la boîte de $A$, au-delà de $M$ dès que $j \ge 1$ et $R \ge 2$, et $A$ ne la reçoit pas.
+`detail::GatheredCellSets` prend pour union les cellules du domaine au niveau $L$ qu'aucune cellule de niveau $L$ ou inférieur ne recouvre, que les deux rangs connaissent d'après le paragraphe précédent.
+`a_face_refined_beyond_the_margin_gives_its_ghosts_on_every_rank` (`tests/mpi/test_outer_ghosts.cpp`) subdivise une face d'un trou du niveau 3 au niveau 7 sur un rang, hors de portée de l'autre : avec la projection des cellules plus fines, les deux rangs attendaient des cellules fantômes différentes et l'exécution s'interrompait.
+
+**Ce qui reste supposé.** L'extrapolation depuis une cellule fantôme intérieure exige que tout son stencil se trouve dans la référence, jusqu'à $e + 2R - 1 = 3R + 2P + 1$ cellules de la boîte de $A$, donc dans la marge dès que $R < 2P + 7$.
+Une cellule de la référence n'est cependant pas une cellule du sous-domaine du rang qui la détient : un rang dont la boîte se trouve à $M$ cellules ou plus et dont les cellules fantômes atteignent le stencil n'est pas un voisin, et l'argument ci-dessus ne le couvre pas.
+Ce cas n'est pas démontré. `detail::check_exchange_plan_cells` détecte tout désaccord qui en résulte dans les compilations de débogage, et les tests MPI des cellules fantômes hors domaine l'exécutent dans toutes les compilations.
+
+**L'accord n'est pas le résultat séquentiel.** Les rangs peuvent s'accorder sur la direction et sur les cellules qu'ils échangent alors qu'aucun rang ne détient une cellule fantôme de la référence séquentielle, ou que le rang qui projette une cellule fantôme ne détient qu'une partie de ses enfants : tous les rangs reçoivent alors la même valeur fausse, et aucune des deux vérifications n'échoue.
+Les tests MPI des cellules fantômes hors domaine comparent donc les valeurs de chaque rang à celles d'une exécution qui place toutes les cellules sur un seul rang, sur une partition en colonnes et sur des partitions qui dispersent les cellules par blocs sur 2, 3 et 4 rangs.
+
 Pour un maillage AMR, `update_ghost` n'effectue aucun échange de sous-domaines.
 
 ### Adaptation
@@ -381,8 +421,13 @@ Consultez la {doc}`référence sur l'équilibrage de charge <load_balancing>` po
 ### Évaluation du schéma
 
 Un schéma appelle `update_ghost_if_needed` avant d'évaluer les cellules locales.
-L'évaluation elle-même ne requiert aucune communication.
+L'évaluation des cellules et des flux est locale.
+Sur un domaine qui n'est pas une boîte, les conditions aux limites directionnelles appliquées avant les flux d'une direction exigent un échange MPI aux coins rentrants, décrit ci-dessous : tous les rangs doivent y prendre part.
 Les deux rangs évaluent une interface entre une cellule possédée et une cellule fantôme, chacun pour sa propre cellule.
+
+Sur un domaine qui n'est pas une boîte, un schéma applique de nouveau les conditions aux limites d'une direction avant ses flux dans cette direction (`FVScheme::apply_directional_bc`) : en un coin rentrant, la mise à jour des cellules fantômes a laissé la valeur de la dernière direction.
+Chaque rang les applique à partir de ses propres cellules de bord, puis `update_directional_bc_ghosts` envoie les cellules fantômes de cet axe situées dans la couche extérieure d'un autre axe, du rang de leur cellule de bord vers les rangs qui les détiennent.
+Le plan enregistre ces cellules fantômes par axe (`received_directional_bc_ghosts`, `sent_directional_bc_ghosts`, `directional_bc_ghosts_sent_to`) ; sur une boîte, ces listes sont vides et rien n'est envoyé.
 
 Avec MPI, un saut de niveau peut border un voisin dont les cellules sont plus fines que toutes les cellules locales.
 `flux_levels` et l'ancien parcours examinent donc les sauts jusqu'à `max_level + 1` des cellules locales, dans la limite du niveau maximal du maillage.
@@ -400,7 +445,7 @@ Les quantités globales, comme des sommes sur les cellules, exigent une réducti
 ## Plan d'échange
 
 `NeighbourExchangePlan` (`mpi/exchange_plan.hpp`) enregistre les échanges de cellules fantômes et de marqueurs une fois par maillage.
-Pour chaque niveau et chaque voisin avec lequel des données sont à envoyer ou à recevoir, un `Exchange` stocke quatre listes d'objets `StorageRun`, plus deux par direction périodique.
+Pour chaque niveau et chaque voisin avec lequel des données sont à envoyer ou à recevoir, un `Exchange` stocke quatre listes d'objets `StorageRun`, plus deux par direction périodique, et deux de plus par axe pour les cellules fantômes de C.L. d'un domaine qui n'est pas une boîte.
 Un run est une suite semi-ouverte d'indices consécutifs du stockage des champs.
 
 | Liste | Cellules sélectionnées |
@@ -411,9 +456,15 @@ Un run est une suite semi-ouverte d'indices consécutifs du stockage des champs.
 | `sent_out_of_domain_ghosts` | Cellules fantômes hors domaine du voisin calculées localement (`out_of_domain_ghosts_sent_to`) |
 | `received_periodic_ghosts[d]` | Cellules fantômes périodiques locales selon `d` dont l'image, leur translatée d'une période, est une cellule de la référence du voisin |
 | `sent_periodic_images[d]` | Cellules de référence locales qui sont l'image d'une cellule fantôme périodique du voisin selon `d` |
+| `received_directional_bc_ghosts[axis]` | Cellules fantômes hors domaine locales que la C.L. des faces de `axis` remplit à partir d'une cellule de bord du voisin, dans la couche extérieure d'un autre axe (`directional_bc_ghosts_received_from`) |
+| `sent_directional_bc_ghosts[axis]` | Cellules fantômes hors domaine du voisin que la C.L. des faces de `axis` remplit à partir d'une cellule de bord locale, dans la couche extérieure d'un autre axe (`directional_bc_ghosts_sent_to`) |
 
+Les runs des quatre premières listes se suivent dans l'ordre du tableau, de sorte que les cellules reçues, avec ou sans les cellules fantômes hors domaine, forment une seule suite, de même que les cellules envoyées.
+Viennent ensuite les listes périodiques, direction par direction, puis, sur un domaine qui n'est pas une boîte, les listes directionnelles, axe par axe, la liste reçue avant la liste envoyée.
+Les listes directionnelles sont vides sur une boîte, selon un axe dont les couches extérieures n'en recouvrent aucune autre, et pour les axes qu'un maillage n'a pas.
 Les deux rangs parcourent des expressions ensemblistes équivalentes : les cellules envoyées sont donc ordonnées exactement comme le destinataire l'attend.
 Les mises à jour des cellules fantômes utilisent `ExchangedCells::interface_and_out_of_domain_ghosts` ; celles des marqueurs utilisent `ExchangedCells::interface`.
+Avant les flux d'un axe sur un domaine qui n'est pas une boîte, `update_directional_bc_ghosts(field, axis)` échange `ExchangedCells::directional_bc_ghosts_<axis>` (`directional_bc_ghosts(axis)`), après que `FVScheme::apply_directional_bc` a appliqué de nouveau la C.L. de cet axe ; elle lève `std::invalid_argument` pour un axe que le champ n'a pas.
 `update_ghost_periodic` et `update_tag_periodic` échangent les listes périodiques d'une direction à la fois avec `detail::exchange_ranges_on_plan`, et échangent les marqueurs dans les deux sens.
 `make_exchange_plan` omet les paires rejetées par `exchanges_with` à un niveau.
 Comme il ne lit que des cellules situées à l'intérieur du halo, les copies de voisins complètes et restreintes produisent le même plan.
@@ -436,9 +487,13 @@ Ces deux rangs sont proches aux niveaux 0 à 5, mais leurs références ne parta
 ### Vérification
 
 À la fin de `finalize_mesh`, `record_exchange_plan` construit le plan à partir des copies de voisins finalisées.
-`detail::check_exchange_plan` échange ensuite les nombres de cellules attendus et compare chaque envoi à la réception correspondante, pour les interfaces, les cellules fantômes hors domaine et les images périodiques de chaque direction.
+`detail::check_exchange_plan` échange ensuite les nombres de cellules attendus et compare chaque envoi à la réception correspondante, pour les interfaces, les cellules fantômes hors domaine, les images périodiques de chaque direction et les cellules fantômes de C.L. de chaque axe.
 En cas d'incohérence, le rang signale les deux rangs, le niveau, la catégorie et les nombres attendus, puis appelle `abort`.
 Sous un périmètre restreint, le diagnostic indique aussi que la marge ne couvre pas le maillage.
+
+Des nombres égaux ne signifient pas des cellules égales : deux sélections différentes de cellules fantômes hors domaine de même taille passeraient la vérification, et les valeurs seraient alors écrites dans les mauvaises cellules fantômes.
+Dans les compilations de débogage, une fois que les nombres concordent sur tous les rangs, `detail::check_exchange_plan_cells` envoie par le plan lui-même les coordonnées des cellules de l'interface, avec les cellules fantômes hors domaine, et des cellules fantômes de C.L. de chaque axe, et chaque destinataire les compare, une à une dans l'ordre du message, aux cellules dans lesquelles il stocke les valeurs.
+Elle coûte une mise à jour des cellules fantômes de $\mathrm{dim} + 1$ entiers par cellule ; les tests MPI des cellules fantômes hors domaine l'appellent dans toutes les compilations.
 
 Le plan est copié et permuté avec le maillage, et survit aux rafraîchissements d'une géométrie de voisins identique.
 Il ne dépend pas des tables d'entrées : fixer `SAMURAI_ENTRY_TABLES=0` le laisse inchangé.
@@ -501,8 +556,9 @@ Deux réserves subsistent :
 | `mpi/subdomain_bbox.hpp` | Boîtes englobantes physiques utilisées pour le filtrage des voisins | `mpi_neighbor::SubdomainBoundingBox`, `mpi_neighbor::compute_subdomain_bbox` |
 | `mpi/level_bounding_boxes.hpp` | Boîtes de cellules par niveau, périodes du domaine, tests de proximité et découpage | `LevelBoundingBox`, `LevelBoundingBoxes`, `LevelPeriods`, `level_bounding_boxes`, `are_near`, `clip` |
 | `mpi/neighbourhood_scope.hpp` | Sélection des échanges par niveau et politique de découpage | `NeighbourhoodScope` |
-| `mpi/outer_ghost_owner.hpp` | Rang de calcul des cellules fantômes hors domaine, utilisé par le plan d'échange et par la complétion de la référence | `for_each_owned_outer_ghosts` |
-| `mpi/exchange_plan.hpp` | Plans des cellules fantômes et des marqueurs, cellules fantômes hors domaine et exécution des messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::exchange_ranges_on_plan`, `detail::check_exchange_plan`, `detail::plan_tag` |
+| `mpi/outer_ghost_owner.hpp` | Rang de calcul des cellules fantômes hors domaine, utilisé par le plan d'échange et par la complétion de la référence | `for_each_owned_outer_ghosts`, `outer_layers_given`, `OuterGhostsByDirection` |
+| `bc/outer_ghost_selection.hpp` | Cellules fantômes hors du domaine qu'écrit chaque direction de la mise à jour des cellules fantômes, partagées par les tables d'écriture et par le rang de calcul (détails d'implémentation) | `detail::outer_layers_given_by_directions`, `detail::outer_layer_written_in_direction`, `detail::GatheredCellSets` |
+| `mpi/exchange_plan.hpp` | Plans des cellules fantômes et des marqueurs, cellules fantômes hors domaine et exécution des messages | `NeighbourExchangePlan`, `StorageRun`, `RunRange`, `ExchangedCells`, `out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`, `make_exchange_plan`, `detail::exchange_on_plan`, `detail::exchange_ranges_on_plan`, `detail::exchange_field_values_on_plan`, `detail::pack_runs`, `detail::unpack_runs`, `detail::check_exchange_plan`, `detail::check_exchange_plan_cells`, `directional_bc_ghosts`, `directional_bc_ghosts_sent_to`, `directional_bc_ghosts_received_from`, `detail::plan_tag` |
 | `mpi/serialization_traits.hpp` | Sérialisation par valeur des conteneurs de cellules | Traits de sérialisation pour `Interval`, `LevelCellArray` et `CellArray` |
 | `mr/mesh.hpp` | Géométrie des cellules fantômes multirésolution | `MRMesh::update_sub_mesh_impl` |
 | `algorithm/update_ghost_mr.hpp` | Mise à jour des cellules fantômes multirésolution | `update_ghost_mr`, `detail::update_ghost_mr_aggregated`, `detail::exchange_subdomains_merged` |
@@ -541,7 +597,10 @@ Tous les rangs d'un exécutable doivent donc être compilés à partir d'en-têt
 | `tests/test_level_bounding_boxes.cpp` | Boîtes de niveau, `are_near` et `clip`, avec et sans images périodiques |
 | `tests/mpi/test_neighbourhood_exchanges.cpp` | Boîtes des voisins ; périmètre et marge ; réutilisation du voisinage ; halos ; graduation restreinte et complète ; invariance et validation du plan ; échanges de cellules fantômes et de marqueurs pour plusieurs types de valeurs, avec et sans tables d'entrées ; adaptation avec équilibrage de charge ; copies complètes pour les stratégies qui les exigent ; périmètre restreint et listes périodiques du plan pour les maillages périodiques |
 | `tests/mpi/test_ghost_update_parallel.cpp` | Valeurs des cellules fantômes en 2D et en 3D pour des rayons de stencil de 1 à 3, cas périodiques et non périodiques, et voisinages traversant des sous-domaines intermédiaires |
-| `tests/mpi/test_outer_ghosts.cpp` | Les cellules fantômes hors domaine échangées de part et d'autre d'une fente ou d'un interstice diagonal du domaine ne contiennent aucune cellule du domaine |
+| `tests/mpi/test_outer_ghosts.cpp` | Les cellules fantômes hors domaine échangées de part et d'autre d'une fente ou d'un interstice diagonal du domaine ne contiennent aucune cellule du domaine ; les cellules fantômes hors domaine d'un trou coupé entre les rangs, d'une face de trou raffinée du niveau 3 au niveau 7 au-delà de la marge d'un autre rang ou dispersée sur les rangs, et d'un trou cubique dispersé sur les rangs sont celles d'une exécution séquentielle, aucune ne reste non remplie, et les rangs échangent les mêmes cellules ; les cellules fantômes de C.L. directionnelles d'un axe que le champ n'a pas et les cellules fantômes données par une direction non cartésienne sont refusées |
+| `tests/mpi/test_initial_partition.cpp` | Partition initiale d'une boîte qui a moins de lignes que de rangs et de domaines `DomainBuilder` troués en 1D et en 2D : chaque cellule sur un seul rang, au plus une cellule d'écart entre les rangs |
+| `tests/mpi/test_petsc_domain_shapes.cpp` | L'assemblage PETSc refuse un domaine troué sur plusieurs rangs, et donne la solution d'un pas de diffusion implicite sur une boîte construite à partir de cellules, quelle que soit la partition |
+| `tests/mpi/test_flux_hole.cpp` | Flux WENO5 autour d'un trou comparés à une exécution avec toutes les cellules sur le rang 0, avec les cellules de bord du trou sur un autre rang que les cellules qui lisent leurs cellules fantômes, et sur un maillage construit à partir d'un `DomainBuilder` avec la partition de son constructeur |
 | `tests/mpi/test_mr_outer_ghosts.cpp` | Les détails de l'adaptation ne lisent aucune cellule fantôme hors domaine non remplie à partir du niveau `min_level() - 1`, y compris sur des maillages périodiques dans une direction, où un voisin peut n'être atteint qu'à travers le repliement périodique |
 | `tests/mpi/test_lb_ghosts.cpp` | Cellules fantômes d'un champ affine après équilibrage de charge sur des sous-domaines qui se touchent par les coins |
 | `tests/mpi/test_entry_tables_neighbours.cpp` | Invalidation des tables d'entrées lors du rafraîchissement des copies de voisins |
@@ -552,9 +611,9 @@ Tous les rangs d'un exécutable doivent donc être compilés à partir d'en-têt
 ## Annexe : limitations connues
 
 - **Mises à jour des cellules fantômes en multirésolution uniquement.** `update_ghost` n'effectue aucun échange de sous-domaines pour les maillages AMR.
-- **Pas de `DomainBuilder` dans les compilations MPI.** Construire un maillage à partir d'un tel objet lève `std::runtime_error`.
+- **Pas de `DomainBuilder` périodique.** Un maillage construit à partir d'un `DomainBuilder` ne peut pas être périodique, avec ou sans MPI.
+- **Pas de PETSc sur plusieurs rangs pour un domaine qui n'est pas une boîte.** L'assemblage PETSc attribue à chaque cellule fantôme hors domaine le rang d'une cellule de bord voisine ; en un coin rentrant, la cellule fantôme est voisine des cellules de bord de deux faces, qui peuvent se trouver sur deux rangs, et les rangs ne s'accordaient pas sur son propriétaire. `petsc::compute_cell_ownership` lève `std::runtime_error` sur plusieurs rangs lorsque le domaine ne remplit pas sa boîte englobante, calculée à partir de ses cellules puisque `is_box()` ne reconnaît qu'un domaine construit à partir d'une `Box`.
 - **PETSc exige le périmètre complet.** L'assemblage PETSc lit des maillages voisins complets.
-- **La partition initiale peut être déséquilibrée.** Le dernier rang reçoit le reste des intervalles.
 - **La découverte des voisins est globale.** Chaque rang rassemble une boîte englobante par rang.
 - **Les compilations doivent être compatibles.** Les traits de sérialisation et les formats de message dépendent des en-têtes.
 - **Les mises à jour des voisins exigent une géométrie inchangée.** Les routines de rafraîchissement ne peuvent pas intégrer d'autres cellules possédées ; construisez plutôt un nouveau maillage.

@@ -44,7 +44,7 @@
 #include "../numeric/projection.hpp"
 #include "../timers.hpp"
 
-#include "../mpi/exchange_plan.hpp" // exchange_on_plan
+#include "../mpi/exchange_plan.hpp" // exchange_field_values_on_plan
 #include "ghost_entries.hpp"        // field_projection_table, field_prediction_table
 #include "update_outer_ghost.hpp"   // update_outer_ghosts
 #include "update_periodic.hpp"      // update_ghost_periodic
@@ -69,49 +69,7 @@ namespace samurai::detail
                                     [[maybe_unused]] Fields&... other_fields)
     {
 #ifdef SAMURAI_WITH_MPI
-        using value_t = typename Field::value_type;
-        static_assert((std::is_same_v<value_t, typename Fields::value_type> && ...),
-                      "aggregated ghost update requires all fields to share the same value_type");
-
-        constexpr std::size_t values = (Field::n_comp + ... + Fields::n_comp);
-        exchange_on_plan<value_t>(
-            field.mesh().exchange_plan(),
-            level,
-            ExchangedCells::interface_and_out_of_domain_ghosts,
-            PlanMessage::field_values,
-            values,
-            buffers,
-            [&](std::span<const StorageRun> runs, value_t* out)
-            {
-                const auto pack = [&](const auto& f)
-                {
-                    constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
-                    const auto* data             = f.data();
-                    for (const auto& run : runs)
-                    {
-                        out = std::copy(data + run.at * n_comp, data + (run.at + run.len) * n_comp, out);
-                    }
-                };
-                pack(field);
-                (pack(other_fields), ...);
-                return out;
-            },
-            [&](std::span<const StorageRun> runs, const value_t* in)
-            {
-                const auto unpack = [&](auto& f)
-                {
-                    constexpr std::size_t n_comp = std::decay_t<decltype(f)>::n_comp;
-                    auto* data                   = f.data();
-                    for (const auto& run : runs)
-                    {
-                        std::copy(in, in + run.len * n_comp, data + run.at * n_comp);
-                        in += run.len * n_comp;
-                    }
-                };
-                unpack(field);
-                (unpack(other_fields), ...);
-                return in;
-            });
+        exchange_field_values_on_plan(buffers, level, ExchangedCells::interface_and_out_of_domain_ghosts, field, other_fields...);
 #endif // SAMURAI_WITH_MPI
     }
 

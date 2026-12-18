@@ -58,6 +58,26 @@ namespace samurai
             std::cout << "PETSc numbering saved to 'petsc_indices.xdmf'." << std::endl;
         }
 
+        namespace detail
+        {
+            // Whether the domain covers its bounding box, from its cells: is_box() only tells a domain
+            // built from a Box.
+            template <class LCA>
+            bool fills_its_bounding_box(const LCA& domain)
+            {
+                if (domain.empty())
+                {
+                    return true;
+                }
+                std::size_t n_cells_of_the_box = 1;
+                for (const auto& [min, max] : domain.minmax_indices())
+                {
+                    n_cells_of_the_box *= static_cast<std::size_t>(max - min);
+                }
+                return domain.nb_cells() == n_cells_of_the_box;
+            }
+        }
+
         template <class Mesh>
         void compute_cell_ownership(Mesh& mesh)
         {
@@ -84,6 +104,14 @@ namespace samurai
 
             mpi::communicator world;
             int rank = world.rank();
+
+            // At a re-entrant corner of the domain, a ghost lies beyond the faces of several boundary
+            // cells, which may be on several ranks: the owners below do not give it one rank. Every rank
+            // holds the whole domain, so all of them throw.
+            if (world.size() > 1 && !detail::fills_its_bounding_box(mesh.domain()))
+            {
+                throw std::runtime_error("The PETSc assembly does not support a domain that is not a box on several MPI ranks.");
+            }
 
             std::size_t min_level = mesh[mesh_id_t::reference].min_level();
             std::size_t max_level = mesh[mesh_id_t::reference].max_level();

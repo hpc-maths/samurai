@@ -122,7 +122,7 @@ These demos need no extra CMake option.
 | `finite-volume-level-set-amr` | 2D level-set transport in a vortex, on an AMR mesh. See {doc}`tutorial/level_set`. |
 | `finite-volume-level-set-mra` | The same problem on a multiresolution mesh. See {doc}`tutorial/level_set`. |
 | `finite-volume-level-set-from-scratch` | The same problem with the schemes written in the program. |
-| `finite-volume-linear-convection-obstacle` | 2D convection in a domain with a hole. See {doc}`howto/geometry`. |
+| `finite-volume-linear-convection-obstacle` | 2D convection in a domain with a hole, with global values printed at the end to check that an MPI run reproduces the sequential one; `--no-hole` removes the hole, `--nmax` stops after a number of steps. See {doc}`howto/geometry`. |
 
 Run commands, from `build/demos/FiniteVolume`:
 

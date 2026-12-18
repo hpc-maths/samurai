@@ -482,10 +482,8 @@ namespace samurai
         // 2. We fill the ghosts that are further than those filled by the projection of the B.C. (where there are ghost cells below
         // boundary cells)
 
-        const std::size_t ghost_layers_filled_by_projection_bc = 1;
-
         detail::for_each_extrapolated_ghost_layer(
-            ghost_layers_filled_by_projection_bc + 1,
+            detail::first_layer_extrapolated_from_inner_ghosts,
             ghost_width,
             [&](auto stencil_size_, std::size_t layer)
             {

@@ -28,6 +28,7 @@
 #include "../subset/node.hpp"
 #include "../tables.hpp"
 #include "../tables/entry_table.hpp"
+#include "outer_ghost_selection.hpp"
 #include "polynomial_extrapolation_formula.hpp"
 
 #if defined(SAMURAI_CHECK_NAN) && !defined(NDEBUG)
@@ -48,7 +49,7 @@ namespace samurai
         using mesh_id_t = typename Mesh::mesh_id_t;
 
         // One copy of the reference cells per stencil cell, translated back by its offset.
-        return intersection(translate(mesh[mesh_id_t::reference][level], DirectionVector<Mesh::dim>(-xt::view(stencil, Is)))...);
+        return detail::stencil_origins_in(mesh[mesh_id_t::reference][level], stencil, std::index_sequence<Is...>{});
     }
 
     /**
@@ -204,83 +205,37 @@ namespace samurai
             };
         }
 
-        /**
-         * The cells of @a level whose cell at @a offset is a ghost outside the domain, in the reference mesh: the
-         * ghosts outside the domain, pulled back by @a offset.
-         *
-         * The ghosts of a boundary cell are its outer ghosts only when the domain is at least as thick as the ghost
-         * width around them. Across a slit, or a gap between two parts of the domain along a diagonal, the cell at
-         * @a offset can be a cell of the domain on the other side, which this leaves out. This is the convention of
-         * domain_boundary_outer_layer: boundary cells pushed out by the offset, minus the whole domain.
-         */
-        template <class Mesh>
-        auto cells_facing_an_outer_ghost(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& offset)
-        {
-            using mesh_id_t = typename Mesh::mesh_id_t;
-            return translate(difference(mesh[mesh_id_t::reference][level], mesh.domain(level)), DirectionVector<Mesh::dim>(-offset));
-        }
-
         //////////////////////////////////////////////////////////////////////
         // Projection and prediction of the B.C. ghosts
         //////////////////////////////////////////////////////////////////////
 
-        // The cells of `ghosts` that are not within `n_layers` cells of the
-        // boundary of `level` in any direction, as a level cell array. On a
-        // domain with a hole, the B.C. of each direction also fills these
-        // ghosts in the other directions (see cross_direction_bc_layers).
-        template <class Mesh, class Set>
-        auto without_cross_direction_bc_ghosts(const Mesh& mesh, std::size_t level, std::size_t n_layers, const Set& ghosts)
-        {
-            using lca_t = typename Mesh::lca_type;
-            if (n_layers == 0)
-            {
-                return lca_t(ghosts);
-            }
-            return lca_t(difference(ghosts, domain_boundary_outer_layer(mesh, level, static_cast<int>(n_layers))));
-        }
-
         // The ghosts of `level` in the layer `layer` outside the domain in
-        // `direction`, facing the union, without those within
-        // `n_excluded_layers` of the boundary in any direction: those
-        // project_bc fills with the mean of their children, found at
-        // level + 1 or, when they have none there, at level + 2.
+        // `direction`, facing the union: those project_bc fills with the mean
+        // of their children, found at level + 1 or, when they have none there,
+        // at level + 2 (see bc_projection_ghosts).
         template <std::size_t dim>
         auto bc_projection_table()
         {
             return children_table(
-                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer, std::size_t n_excluded_layers)
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
                 {
-                    using mesh_id_t = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                    // the boundary cells of the union pushed out by `layer`, minus the domain: across a part of the
-                    // domain thinner than `layer`, they reach cells of the domain
-                    auto boundary_cells = intersection(mesh.get_union()[level], mesh.domain_face(level, direction));
-                    auto outside_layer  = difference(translate(boundary_cells, static_cast<int>(layer) * direction), mesh.domain(level));
-                    return without_cross_direction_bc_ghosts(mesh,
-                                                             level,
-                                                             n_excluded_layers,
-                                                             intersection(outside_layer, mesh[mesh_id_t::reference][level]).on(level));
+                    return bc_projection_ghosts(mesh, MeshCellSets{mesh}, level, direction, static_cast<int>(layer));
                 },
                 2);
         }
 
-        // The ghosts of `level` below the `n_layers` layers of B.C. ghosts at
-        // level - 1 outside the domain in `direction`, without those within
-        // `n_excluded_layers` of the boundary in any direction, each after
-        // its parent: those predict_bc copies from their parent.
+        // The ghosts of `level` below the B.C. ghosts of level - 1 outside the
+        // domain in `direction`, each after its parent: those predict_bc copies
+        // from their parent (see bc_prediction_ghosts).
         template <std::size_t dim>
         auto bc_prediction_table()
         {
             return stencil_table(
-                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t n_layers, std::size_t n_excluded_layers)
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction)
                 {
-                    using mesh_id_t      = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                    const auto bc_ghosts = domain_boundary_outer_layer(mesh, level - 1, direction, static_cast<int>(n_layers));
-                    return without_cross_direction_bc_ghosts(mesh,
-                                                             level,
-                                                             n_excluded_layers,
-                                                             intersection(bc_ghosts, mesh[mesh_id_t::reference][level]).on(level));
+                    return bc_prediction_ghosts(mesh, MeshCellSets{mesh}, level, direction);
                 },
-                [](std::size_t, const DirectionVector<dim>&, std::size_t, std::size_t)
+                [](std::size_t, const DirectionVector<dim>&)
                 {
                     LevelStencil<2, dim> stencil{
                         {-1, 0},
@@ -295,40 +250,6 @@ namespace samurai
         // Polynomial extrapolation of the further layers
         //////////////////////////////////////////////////////////////////////
 
-        /**
-         * For each ghost layer from @a first_layer to @a last_layer, calls f(stencil_size, layer), where stencil_size is a
-         * std::integral_constant: the size of the line stencil that ends on the ghost of that layer.
-         */
-        template <class Func>
-        void for_each_extrapolated_ghost_layer(std::size_t first_layer, std::size_t last_layer, Func&& f)
-        {
-            // PolynomialExtrapolation is only implemented for even stencil_size, so we dispatch directly on the
-            // ghost layer instead of on the stencil size, to avoid instantiating the unused odd-stencil_size
-            // candidates.
-            for (std::size_t ghost_layer = first_layer; ghost_layer <= last_layer; ++ghost_layer)
-            {
-                dispatch_static<1, max_ghost_layers_implemented_PE>(
-                    ghost_layer,
-                    [&](auto ghost_layer_)
-                    {
-                        static constexpr std::size_t layer = decltype(ghost_layer_)::value;
-                        // The stencil ends on the ghost of that layer. It grows with the layer until it
-                        // reaches the largest implemented size, then slides outward at constant size.
-                        static constexpr std::size_t stencil_size = std::min(2 * layer, max_stencil_size_implemented_PE);
-
-                        f(std::integral_constant<std::size_t, stencil_size>{}, layer);
-                    });
-            }
-        }
-
-        // The line stencil of `stencil_size` cells along `direction` that ends on the ghost of the layer `layer`.
-        template <std::size_t stencil_size, std::size_t dim>
-        auto extrapolation_stencil(std::size_t layer, const DirectionVector<dim>& direction)
-        {
-            const int stencil_start = static_cast<int>(layer) - static_cast<int>(stencil_size) + 1;
-            return convert_for_direction(line_stencil_from<dim, 0, stencil_size>(stencil_start), direction);
-        }
-
         // The table of the extrapolation stencil of `stencil_size` cells that ends on the ghost of the layer
         // `ghost_layer` in `dir`, laid on the cells set_fn(mesh, level, dir, ghost_layer) gives.
         template <std::size_t dim, std::size_t stencil_size, class SetFn>
@@ -341,20 +262,6 @@ namespace samurai
                                  });
         }
 
-        // The cells of `region` at `level` whose ghost of the layer `ghost_layer` in `dir` is a ghost outside the
-        // domain in the reference mesh: past the first layer, that ghost does not always exist, and across a part of
-        // the domain thinner than the ghost width it is a cell of the domain.
-        template <class Mesh, std::size_t dim, class Region>
-        auto
-        cells_with_outer_ghost(const Mesh& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer, const Region& region)
-        {
-            using mesh_id_t = typename Mesh::mesh_id_t;
-            return intersection(cells_facing_an_outer_ghost(mesh, level, static_cast<int>(ghost_layer) * dir),
-                                mesh[mesh_id_t::cells][level],
-                                region)
-                .on(level);
-        }
-
         // The boundary cells of `level` in `direction` on which the extrapolation stencil of the ghost layer
         // `ghost_layer` is laid.
         template <std::size_t dim, std::size_t stencil_size>
@@ -363,7 +270,7 @@ namespace samurai
             return extrapolation_table<dim, stencil_size>(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    return cells_with_outer_ghost(mesh, level, dir, ghost_layer, domain_boundary(mesh, level, dir));
+                    return boundary_cells_with_outer_ghost(mesh, MeshCellSets{mesh}, level, dir, ghost_layer);
                 });
         }
 
@@ -376,17 +283,7 @@ namespace samurai
             return extrapolation_table<dim, stencil_size>(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    using mesh_id_t        = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                    const auto stencil     = extrapolation_stencil<stencil_size>(ghost_layer, dir);
-                    const auto& domain     = mesh.domain(level);
-                    auto last_domain_layer = difference(domain, translate(domain, -dir));
-                    // the translations keep their offsets by value: nothing refers to the local stencil
-                    auto origins = intersection(stencil_origins_in_reference(mesh, level, stencil),
-                                                cells_facing_an_outer_ghost(mesh, level, static_cast<int>(ghost_layer) * dir),
-                                                last_domain_layer,
-                                                mesh.get_union()[level])
-                                       .on(level);
-                    return difference(origins, mesh[mesh_id_t::cells][level]).on(level);
+                    return inner_ghost_extrapolation_origins<stencil_size>(mesh, MeshCellSets{mesh}, level, dir, ghost_layer);
                 });
         }
 
@@ -402,7 +299,7 @@ namespace samurai
             return extrapolation_table<dim, stencil_size>(
                 [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir, std::size_t ghost_layer)
                 {
-                    return cells_with_outer_ghost(mesh, level, dir, ghost_layer, self(mesh.corner(dir)).on(level));
+                    return cells_with_outer_ghost(mesh, MeshCellSets{mesh}, level, dir, ghost_layer, self(mesh.corner(dir)).on(level));
                 });
         }
 

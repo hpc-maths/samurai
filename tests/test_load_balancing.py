@@ -36,11 +36,12 @@ OPTIONAL = ["metis", "scotch"]
 # Physical horizon and rebalance period, per dimension. They must be identical
 # between the reference and every strategy run. The 3D mesh is coarser
 # (max_level 6 vs 10), so it advances in far fewer time steps for a given final
-# time; the horizon is stretched and the period shortened so that the
-# incremental Diffusion strategy gets enough passes to converge (it balances
+# time; the horizon is stretched and the mesh rebalanced at every step so that
+# the incremental Diffusion strategy gets enough passes to converge (it balances
 # asymptotically, see include/samurai/load_balancing/strategies/diffusion.hpp).
+# On 4 ranks it needs five passes to go below the threshold of the test.
 TF = {2: "0.02", 3: "0.06"}
-PERIOD = {2: "5", 3: "2"}
+PERIOD = {2: "5", 3: "1"}
 
 
 def _mpiexec():

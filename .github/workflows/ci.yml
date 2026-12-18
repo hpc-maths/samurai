@@ -376,6 +376,7 @@ jobs:
                       finite-volume-burgers \
                       finite-volume-heat \
                       finite-volume-lid-driven-cavity \
+                      finite-volume-linear-convection-obstacle \
                       finite-volume-burgers-os-2d-mpi \
                       generate_paraview_reference \
                       generate_yt_reference
@@ -438,6 +439,22 @@ jobs:
                   python ../python/compare.py burgers_2D_size_1_ite_ burgers_2D_size_3_ite_ --start 1 --end 19
                   python ../python/compare.py burgers_2D_size_1_ite_ burgers_2D_size_4_ite_ --start 1 --end 19
                   python ../python/compare.py burgers_2D_size_1_ite_ burgers_2D_size_6_ite_ --start 1 --end 19
+
+            - name: MPI test finite-volume-linear-convection-obstacle
+              shell: micromamba-shell {0}
+              run: |
+                  cd build
+                  set -e  # Stop on first failure
+                  # A domain with a hole: the ranks share its re-entrant corners and the ghosts outside it.
+                  # The whole run adapts the mesh at each of its 506 steps; the meshes must be the same
+                  # and the values equal up to round-off (3e-12 for values up to 1600).
+                  for n in 1 2 3 4; do
+                      mpiexec -n $n ./demos/FiniteVolume/finite-volume-linear-convection-obstacle --nfiles 12 --filename obstacle_size_$n
+                  done
+                  python ../python/compare.py obstacle_size_1_ite_ obstacle_size_2_ite_ --start 1 --end 12 --tol 1e-10
+                  python ../python/compare.py obstacle_size_1_ite_ obstacle_size_3_ite_ --start 1 --end 12 --tol 1e-10
+                  python ../python/compare.py obstacle_size_1_ite_ obstacle_size_4_ite_ --start 1 --end 12 --tol 1e-10
+                  rm obstacle_size_*
 
             - name: MPI test finite-volume-heat
               env:

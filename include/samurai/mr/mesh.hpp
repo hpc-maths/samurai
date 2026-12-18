@@ -420,9 +420,14 @@ namespace samurai
                             },
                             [&](std::size_t coarse_level)
                             {
+                                // Outside the domain, the ghosts within the prediction radius of the
+                                // subdomain, as for the own part: such a ghost lies in no subdomain, and a
+                                // rank whose cells are farther away does not keep it (see the own part).
                                 return intersection(
                                     nestedExpand(self(neighbour.mesh[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
-                                    self(this->subdomain()).on(coarse_level));
+                                    union_(self(this->subdomain()).on(coarse_level),
+                                           difference(nestedExpand(self(this->subdomain()).on(coarse_level), pred_radius),
+                                                      this->domain(coarse_level))));
                             });
 
                         const int delta_l = int(this->domain().level() - level);

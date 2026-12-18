@@ -61,6 +61,8 @@ add_mpi_gtest(test_entry_tables_neighbours)
 add_mpi_gtest(test_neighbourhood_exchanges)
 add_mpi_gtest(test_flux_tables_periodic)
 add_mpi_gtest(test_lb_flux)
+add_mpi_gtest(test_flux_hole)
+add_mpi_gtest(test_initial_partition)
 add_mpi_gtest(test_local_save SINGLE_PROCESS)
 add_mpi_gtest(test_save_options SINGLE_PROCESS)
 
@@ -104,6 +106,8 @@ add_mpi_gtest(test_lb_graph)
 if(WITH_PETSC)
     add_mpi_gtest(test_petsc_block_fieldsplit)
     samurai_test_petsc(test_petsc_block_fieldsplit)
+    add_mpi_gtest(test_petsc_domain_shapes)
+    samurai_test_petsc(test_petsc_domain_shapes)
 
     # The explicit/implicit consistency tests of test_fv_operators_petsc (built in
     # tests/) compare op(u) with A*u, so they also check the parallel assembly of
