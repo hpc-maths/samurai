@@ -203,8 +203,10 @@ the end: for them, the check is partial.
 binaries, and compares the total runtime, the ghost update and the mesh
 adaptation run by run.
 It reports a change when it exceeds the threshold (3 % by default) and every
-pair of runs agrees on its sign, and it shows how much the control case moved,
-as a measure of the drift of the machine.
+pair of runs agrees on its sign, which needs at least 3 pairs (`--repeat 3`,
+5 by default): with fewer, every change is "unsure".
+It also shows how much the control case moved, as a measure of the drift of
+the machine.
 It always exits with 0: read its report.
 Run it on mains power: on battery, the timings of a laptop mean nothing.
 
@@ -214,7 +216,9 @@ set of conda packages, and `verify` refuses one built in another environment.
 `--mpi` runs the MPI demos and tests, in `samurai-mpi-env`.
 `--petsc` runs the PETSc demo and tests, in `samurai-env` once `petsc` and
 `pkg-config` are installed (see [Test with PETSc](#test-with-petsc)).
-`python tools/devcheck/devcheck.py --help` describes every option, and
+The script needs Python 3.11 or later.
+Run `python tools/devcheck/devcheck.py <command> --help` to see the options of
+a command.
 `python -m unittest discover -s tools/devcheck` tests the script itself.
 
 ## Build the documentation

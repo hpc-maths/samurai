@@ -47,7 +47,8 @@ perf
     total runtime, the ghost update and the mesh adaptation). Each
     repetition pairs a reference run with a current run; the change of a
     timer is the median of the paired ratios, and it is called significant
-    when it exceeds the threshold and every pair agrees on its sign. The
+    when it exceeds the threshold and every pair agrees on its sign, with at
+    least 3 pairs (--repeat 3); with fewer, a change is always "unsure". The
     control case (a domain with a hole) shows the drift of the machine. perf
     reports and always exits with 0.
 
@@ -93,7 +94,11 @@ import statistics
 import subprocess
 import sys
 import time
-import tomllib
+
+if sys.version_info < (3, 11):
+    sys.exit("devcheck needs Python 3.11 or later (tomllib)")
+
+import tomllib  # noqa: E402  (after the version check)
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -231,20 +236,84 @@ class Config:
     aggregate_targets: list[str] = field(default_factory=list)
 
 
+def _non_empty_string(v) -> bool:
+    return isinstance(v, str) and v != ""
+
+
+def _strings(v) -> bool:
+    return isinstance(v, list) and all(_non_empty_string(x) for x in v)
+
+
+def _distinct_strings(v) -> bool:
+    return _strings(v) and len(v) > 0 and len(set(v)) == len(v)
+
+
+def _number(v) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+
+
+# The type each field of cases.toml must have, and how an error names it.
+FIELD_CHECKS = {
+    "string": (_non_empty_string, "a non-empty string"),
+    "text": (lambda v: isinstance(v, str), "a string"),
+    "strings": (_strings, "a list of non-empty strings"),
+    "distinct strings": (_distinct_strings, "a non-empty list of distinct non-empty strings"),
+    "bool": (lambda v: isinstance(v, bool), "true or false"),
+    "positive int": (
+        lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
+        "a positive integer",
+    ),
+    "non-negative number": (lambda v: _number(v) and v >= 0, "a non-negative number"),
+    "string map": (
+        lambda v: isinstance(v, dict) and all(isinstance(x, str) for x in [*v, *v.values()]),
+        "a table of strings",
+    ),
+}
+SCHEMAS = {
+    "case": {
+        "name": "string",
+        "target": "string",
+        "args": "strings",
+        "flavour": "string",
+        "ranks": "positive int",
+        "tolerance": "non-negative number",
+        "control": "bool",
+        "env": "string map",
+        "metrics": "distinct strings",
+        "covers": "text",
+    },
+    "test": {
+        "name": "string",
+        "flavour": "string",
+        "targets": "distinct strings",
+        "label": "string",
+    },
+    "area": {"paths": "distinct strings", "tests": "distinct strings"},
+}
+
+
 def _entries(data: dict, key: str, cls: type) -> list:
-    """Build the objects of the [[key]] tables, rejecting unknown fields."""
-    known = {f.name for f in dataclasses.fields(cls)}
+    """Build the objects of the [[key]] tables, checking the type of every field."""
+    schema = SCHEMAS[key]
+    entries = data.get(key, [])
+    if not isinstance(entries, list):
+        raise DevcheckError(f"cases.toml: {key} must be written [[{key}]]")
     objects = []
-    for i, entry in enumerate(data.get(key, [])):
-        unknown = set(entry) - known
+    for i, entry in enumerate(entries):
+        where = f"cases.toml: [[{key}]] #{i + 1}"
+        if _non_empty_string(entry.get("name")):
+            where += f" ({entry['name']})"
+        unknown = set(entry) - set(schema)
         if unknown:
-            raise DevcheckError(
-                f"cases.toml: [[{key}]] #{i + 1}: unknown field(s) {', '.join(sorted(unknown))}"
-            )
+            raise DevcheckError(f"{where}: unknown field(s) {', '.join(sorted(unknown))}")
+        for name, value in entry.items():
+            check, expected = FIELD_CHECKS[schema[name]]
+            if not check(value):
+                raise DevcheckError(f"{where}: {name} must be {expected}, not {value!r}")
         try:
             objects.append(cls(**entry))
         except TypeError as e:
-            raise DevcheckError(f"cases.toml: [[{key}]] #{i + 1}: {e}") from None
+            raise DevcheckError(f"{where}: {e}") from None
     return objects
 
 
@@ -254,28 +323,19 @@ def _validate_case(case: Case, names: set[str]) -> None:
         raise DevcheckError(f"{where}: duplicate name")
     if case.flavour not in FLAVOURS:
         raise DevcheckError(f"{where}: unknown flavour {case.flavour!r}")
-    if case.ranks is not None:
-        if case.flavour != "mpi":
-            raise DevcheckError(f"{where}: ranks needs the mpi flavour")
-        if isinstance(case.ranks, bool) or not isinstance(case.ranks, int) or case.ranks < 1:
-            raise DevcheckError(f"{where}: ranks must be a positive integer")
-    if (
-        isinstance(case.tolerance, bool)
-        or not isinstance(case.tolerance, int | float)
-        or not math.isfinite(case.tolerance)
-        or case.tolerance < 0
-    ):
-        raise DevcheckError(f"{where}: tolerance must be a non-negative number")
-    if not case.metrics or not all(isinstance(m, str) and m for m in case.metrics):
-        raise DevcheckError(f"{where}: metrics must be a non-empty list of timer names")
+    if case.ranks is not None and case.flavour != "mpi":
+        raise DevcheckError(f"{where}: ranks needs the mpi flavour")
     if "total runtime" not in case.metrics:
         raise DevcheckError(f"{where}: metrics must include the total runtime")
 
 
 def load_config(path: Path = CASES_FILE) -> Config:
     """Read and check cases.toml."""
-    with path.open("rb") as f:
-        data = tomllib.load(f)
+    try:
+        with path.open("rb") as f:
+            data = tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        raise DevcheckError(f"{path}: {e}") from None
     cases = _entries(data, "case", Case)
     names: set[str] = set()
     for case in cases:
@@ -297,7 +357,13 @@ def load_config(path: Path = CASES_FILE) -> Config:
             raise DevcheckError(
                 f"cases.toml: area {', '.join(area.paths)}: undeclared test(s) {', '.join(unknown)}"
             )
-    return Config(cases, tests, areas, list(data.get("aggregate_targets", [])))
+    aggregates = data.get("aggregate_targets", [])
+    if not _strings(aggregates):
+        raise DevcheckError("cases.toml: aggregate_targets must be a list of non-empty strings")
+    unknown = set(data) - {"case", "test", "area", "aggregate_targets"}
+    if unknown:
+        raise DevcheckError(f"cases.toml: unknown key(s) {', '.join(sorted(unknown))}")
+    return Config(cases, tests, areas, list(aggregates))
 
 
 def stale_area_paths(areas: list[Area], tracked: list[str]) -> list[str]:
@@ -337,6 +403,15 @@ def main_checkout(root: Path) -> Path:
 def resolve_sha(ref: str, root: Path) -> str:
     """Return the full SHA of the commit ref names."""
     return git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=root)
+
+
+def absolute(path: str) -> Path:
+    """Return a path of the command line as an absolute path.
+
+    The demos and the tests run in other directories than the current one, and
+    CTest names the executables by absolute paths.
+    """
+    return Path(path).expanduser().resolve()
 
 
 def default_cache_dir() -> Path:
@@ -634,6 +709,8 @@ def read_build_model(root: Path, build_dir: Path) -> BuildModel:
 
 def run_case(case: Case, binary: Path, out_dir: Path, extra: list[str] | None = None) -> str:
     """Run a case in its own empty directory and return its output."""
+    # The run happens in out_dir: a relative path would no longer name the files.
+    binary, out_dir = binary.resolve(), out_dir.resolve()
     fresh_dir(out_dir)
     cmd = case.command(binary, out_dir, extra)
     result = subprocess.run(
@@ -757,7 +834,7 @@ def flavour_targets(config: Config, flavour: str) -> list[str]:
 
 def find_reference(args: argparse.Namespace, root: Path, config: Config, flavour: str) -> Reference:
     """Return the reference of --ref, or the last one built, for this environment."""
-    cache_dir = Path(args.cache_dir)
+    cache_dir = absolute(args.cache_dir)
     if args.ref:
         sha = resolve_sha(args.ref, root)
     else:
@@ -791,7 +868,7 @@ def cmd_build_ref(args: argparse.Namespace) -> int:
     flavour = flavour_of(args)
     config = load_config()
     cases = select_cases(config.cases, flavour, None)
-    cache_dir = Path(args.cache_dir)
+    cache_dir = absolute(args.cache_dir)
     sha = resolve_sha(args.ref, root)
     ref = Reference(cache_dir, sha, environment_manifest(flavour, flavour_targets(config, flavour)))
     targets = ref.manifest["targets"]
@@ -941,7 +1018,13 @@ def tests_from_names(
     selection = Selection()
     for name in names:
         if name in config.tests:
-            selection.add(config.tests[name], flavour)
+            test = config.tests[name]
+            if test.flavour != flavour:
+                raise DevcheckError(
+                    f"test {name} needs the {test.flavour} build: "
+                    f"run `{flavour_command(test.flavour)} --tests {name}`"
+                )
+            selection.add(test, flavour)
         elif name in model.artifacts:
             selection.add(TestSpec(name, flavour), flavour)
         else:
@@ -1029,7 +1112,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     config = load_config()
     cases = select_cases(config.cases, flavour, args.cases)
     ref = find_reference(args, root, config, flavour)
-    build_dir = Path(args.build_dir) if args.build_dir else root / BUILD_DIR_NAME[flavour]
+    build_dir = absolute(args.build_dir) if args.build_dir else root / BUILD_DIR_NAME[flavour]
 
     log(f"build of the current tree in {build_dir}")
     phase = time.monotonic()
@@ -1226,10 +1309,12 @@ def power_check(args: argparse.Namespace) -> None:
 def report_perf(cases: list[Case], comparisons: list[Comparison], args: argparse.Namespace) -> None:
     """Print the comparison table and its reading."""
     log(f"\nmedians of {args.repeat} runs per side; change: median of the paired ratios cur / ref")
-    log(
-        f"range: smallest and largest paired change; flagged above {args.threshold:g} % when all "
-        f"{args.repeat} pairs agree (chance {100 * 2 ** (1 - args.repeat):.0f} % without a real change)\n"
-    )
+    if args.repeat < MIN_PAIRS_FOR_VERDICT:
+        rule = f"never conclusive with fewer than {MIN_PAIRS_FOR_VERDICT} pairs: every change is unsure"
+    else:
+        chance = 100 * 2 ** (1 - args.repeat)
+        rule = f"when all {args.repeat} pairs agree (chance {chance:.0f} % without a real change)"
+    log(f"range: smallest and largest paired change; flagged above {args.threshold:g} % {rule}\n")
     log(
         f"{'case':<24} {'timer':<16} {'ref (s)':>9} {'cur (s)':>9} {'change':>8} {'range':>17}  verdict"
     )
@@ -1270,7 +1355,7 @@ def cmd_perf(args: argparse.Namespace) -> int:
     config = load_config()
     cases = select_cases(config.cases, flavour, args.cases)
     ref = find_reference(args, root, config, flavour)
-    build_dir = Path(args.build_dir) if args.build_dir else root / BUILD_DIR_NAME[flavour]
+    build_dir = absolute(args.build_dir) if args.build_dir else root / BUILD_DIR_NAME[flavour]
     power_check(args)
 
     configure(root, build_dir, flavour, True, ref.manifest)

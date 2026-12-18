@@ -11,6 +11,8 @@ import argparse
 import contextlib
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -158,11 +160,39 @@ class ConfigTest(TempDir):
             ("tolerance = nan", "non-negative"),
             ('metrics = ["ghost update"]', "total runtime"),
             ("metrics = []", "non-empty"),
+            ('metrics = ["total runtime", "total runtime"]', "distinct"),
+            ('metrics = "total runtime"', "metrics must be a non-empty list"),
+            ('args = "--nfiles 4"', "args must be a list"),
+            ("covers = 1", "covers must be a string"),
+            ('control = "false"', "control must be true or false"),
+            ("env = { OMP_NUM_THREADS = 1 }", "env must be a table of strings"),
+            ('flavour = ""', "flavour must be a non-empty string"),
+            ("ranks = true", "positive integer"),
             ("unknown = 1", "unknown field"),
         ]:
             with self.subTest(extra=extra):
                 with self.assertRaisesRegex(DevcheckError, message):
-                    devcheck.load_config(self.write(case + extra + "\n"))
+                    base = case if not extra.startswith("args") else case.replace("args = []\n", "")
+                    devcheck.load_config(self.write(base + extra + "\n"))
+
+    def test_invalid_test_and_area_types(self) -> None:
+        for text, message in [
+            ('[[test]]\nname = "t"\ntargets = "mpi_tests"\n', "targets must be a non-empty list"),
+            ('[[test]]\nname = "t"\ntargets = ["a", "a"]\n', "distinct"),
+            ('[[test]]\nname = "t"\nlabel = 1\n', "label must be a non-empty string"),
+            ('[[area]]\npaths = "include/"\ntests = []\n', "paths must be a non-empty list"),
+            ('aggregate_targets = "test_samurai_lib"\n', "aggregate_targets must be a list"),
+            ("case = 1\n", "must be written"),
+            ("other = 1\n", "unknown key"),
+        ]:
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(DevcheckError, message):
+                    devcheck.load_config(self.write(text))
+
+    def test_syntax_error_names_the_file(self) -> None:
+        path = self.write("[[case]\n")
+        with self.assertRaisesRegex(DevcheckError, str(path)):
+            devcheck.load_config(path)
 
     def test_duplicate_case(self) -> None:
         case = '[[case]]\nname = "c"\ntarget = "t"\nargs = []\n'
@@ -685,16 +715,20 @@ class CompareOutputsTest(TempDir):
 
 
 class VerifyExitCodeTest(TempDir):
-    def run_verify(self, differences: list[str], failed_tests: list[str]) -> tuple[int, str]:
+    def run_verify(
+        self, differences: list[str], failed_tests: list[str], build_dir: str | None = None
+    ) -> tuple[int, str]:
         cfg = config(cases=[Case("c", "demo", [])])
         ref = mock.Mock(sha="a" * 40, manifest=manifest())
-        args = devcheck.parse_args(["verify", "--build-dir", str(self.tmp), "--tests", "test_bc"])
+        args = devcheck.parse_args(
+            ["verify", "--build-dir", build_dir or str(self.tmp), "--tests", "test_bc"]
+        )
         out = io.StringIO()
         with (
             mock.patch.object(devcheck, "source_root", return_value=self.tmp),
             mock.patch.object(devcheck, "load_config", return_value=cfg),
             mock.patch.object(devcheck, "find_reference", return_value=ref),
-            mock.patch.object(devcheck, "configure"),
+            mock.patch.object(devcheck, "configure") as self.configure,
             mock.patch.object(devcheck, "build_targets"),
             mock.patch.object(
                 devcheck, "read_build_model", return_value=model(test_bc={"tests/test_bc.cpp"})
@@ -717,6 +751,68 @@ class VerifyExitCodeTest(TempDir):
     def test_summary(self) -> None:
         _, out = self.run_verify([], ["test_bc"])
         self.assertIn("0 case(s) differ or failed, 1 test(s) run, 1 failed", out)
+
+    def test_relative_build_dir_becomes_absolute(self) -> None:
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        self.run_verify([], [], build_dir="build-custom")
+        self.assertEqual(self.configure.call_args.args[1], self.tmp.resolve() / "build-custom")
+
+
+class ExplicitTestsTest(unittest.TestCase):
+    def test_other_flavour_is_an_error(self) -> None:
+        m = model(test_fv_operators={"tests/test_fv_operators.cpp"})
+        cfg = config(tests={**config().tests, "test_fv_operators": TestSpec("test_fv_operators")})
+        for name, flavour, expected in [
+            ("mpi", "seq", "test mpi needs the mpi build: run `verify --mpi --tests mpi`"),
+            (
+                "test_fv_operators",
+                "mpi",
+                "test test_fv_operators needs the seq build: run `verify --tests test_fv_operators`",
+            ),
+        ]:
+            with self.subTest(name=name, flavour=flavour):
+                with self.assertRaisesRegex(DevcheckError, re.escape(expected)):
+                    devcheck.tests_from_names(cfg, [name], m, flavour)
+
+    def test_exit_code(self) -> None:
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(devcheck, "cmd_verify", side_effect=DevcheckError("test mpi needs")),
+            contextlib.redirect_stderr(stderr),
+        ):
+            self.assertEqual(devcheck.main(["verify", "--tests", "mpi"]), 2)
+        self.assertIn("test mpi needs", stderr.getvalue())
+
+
+class RelativePathsTest(TempDir):
+    """A real executable, run with paths relative to the current directory."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        demo = self.tmp / "build" / "demo"
+        demo.parent.mkdir()
+        demo.write_text('#!/bin/sh\n[ "$1" = --path ] && echo out > "$2/out.h5" && echo ran\n')
+        demo.chmod(0o755)
+
+    def test_run_case(self) -> None:
+        output = devcheck.run_case(Case("c", "demo", []), Path("build/demo"), Path("build/runs/c"))
+        self.assertEqual(output.strip(), "ran")
+        self.assertTrue((self.tmp / "build/runs/c/out.h5").exists())
+
+    def test_reference_with_relative_cache(self) -> None:
+        with mock.patch.object(devcheck, "environment_manifest", return_value=manifest()):
+            cache = devcheck.absolute("cache")
+        self.assertTrue(cache.is_absolute())
+        ref = Reference(cache, "a" * 40, manifest(targets=["demo"]))
+        ref.bin_dir.mkdir(parents=True)
+        (ref.bin_dir / "demo").write_bytes((self.tmp / "build" / "demo").read_bytes())
+        (ref.bin_dir / "demo").chmod(0o755)
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = ref.outputs(Case("c", "demo", []))
+        self.assertTrue((out / "out.h5").exists())
 
 
 # --------------------------------------------------------------------------- #
