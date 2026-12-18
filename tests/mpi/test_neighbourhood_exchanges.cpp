@@ -47,6 +47,7 @@ namespace samurai
         using mesh_t              = MRMesh<mesh_config<dim>>;
         using mesh_id_t           = mesh_t::mesh_id_t;
         using ca_t                = mesh_t::ca_type;
+        using cl_t                = mesh_t::cl_type;
 
         class neighbourhood_exchanges : public samurai_test::MpiTest
         {
@@ -93,6 +94,31 @@ namespace samurai
         bool same_cells(const A& a, const B& b)
         {
             return difference(a, b).empty() && difference(b, a).empty();
+        }
+
+        // Whether two meshes have the same subdomain at every level, with the same boxes
+        bool same_subdomain(const mesh_t& a, const mesh_t& b)
+        {
+            for (std::size_t level = 0; level <= a.max_level(); ++level)
+            {
+                if (!(a.subdomain(level) == b.subdomain(level)))
+                {
+                    return false;
+                }
+            }
+            if (a.subdomain_boxes().size() != b.subdomain_boxes().size())
+            {
+                return false;
+            }
+            for (std::size_t level = 0; level < a.subdomain_boxes().size(); ++level)
+            {
+                if (a.subdomain_boxes()[level].lo != b.subdomain_boxes()[level].lo
+                    || a.subdomain_boxes()[level].hi != b.subdomain_boxes()[level].hi)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // The ranks of the neighbourhood and the boxes of the neighbours of a mesh
@@ -477,6 +503,103 @@ namespace samurai
         EXPECT_EQ(neighbourhood_summary(rediscovered), neighbourhood_summary(fresh));
         EXPECT_TRUE(rediscovered == fresh);
         EXPECT_TRUE(rediscovered.exchange_plan() == fresh.exchange_plan());
+    }
+
+    namespace
+    {
+        // The cells of a mesh with those of its first rows of each level refined
+        ca_t first_rows_refined(const mesh_t& mesh)
+        {
+            cl_t cl;
+            for_each_interval(mesh[mesh_id_t::cells],
+                              [&](std::size_t level, const auto& i, const auto& index)
+                              {
+                                  if (level < mesh.max_level() && index[0] < mesh[mesh_id_t::cells][level].min_indices()[1] + 2)
+                                  {
+                                      cl[level + 1][2 * index[0]].add_interval(i << 1);
+                                      cl[level + 1][(2 * index[0]) + 1].add_interval(i << 1);
+                                  }
+                                  else
+                                  {
+                                      cl[level][index[0]].add_interval(i);
+                                  }
+                              });
+            return {cl, false};
+        }
+    }
+
+    // Cells refined inside the subdomain of each rank cover the region they covered: the mesh built
+    // from them keeps the subdomain of the reference, which is that of a mesh built from scratch
+    TEST_F(neighbourhood_exchanges, subdomain_kept_when_the_cells_cover_the_same_region)
+    {
+        auto config = mesh_config<dim>().min_level(3).max_level(6).disable_args_parse();
+        auto ref    = mra::make_mesh(make_mesh(3, 5)[mesh_id_t::cells], config);
+
+        const auto refined = first_rows_refined(ref);
+        ASSERT_FALSE(refined == ref[mesh_id_t::cells]);
+
+        const mesh_t adapted(refined, ref);
+        const auto fresh = mra::make_mesh(refined, config);
+
+        EXPECT_TRUE_ALL_RANKS(same_subdomain(adapted, ref));
+        EXPECT_TRUE_ALL_RANKS(same_subdomain(adapted, fresh));
+        EXPECT_EQ(neighbourhood_summary(adapted), neighbourhood_summary(fresh));
+    }
+
+    // Rank 0 gives its last cell to rank 1 while the other ranks refine theirs: the subdomains of the
+    // two ranks are built again from their cells, and those of the others are kept
+    TEST_F(neighbourhood_exchanges, subdomain_built_again_when_a_cell_moves_to_another_rank)
+    {
+        mpi::communicator world;
+        if (world.size() < 2)
+        {
+            GTEST_SKIP() << "needs two ranks";
+        }
+        auto config = mesh_config<dim>().min_level(3).max_level(6).disable_args_parse();
+        auto ref    = mra::make_mesh(make_mesh(3, 5)[mesh_id_t::cells], config);
+
+        ca_t cells = world.rank() > 1 ? first_rows_refined(ref) : ref[mesh_id_t::cells];
+
+        // the last cell of rank 0, at level 5: x and y
+        std::vector<int> given(2);
+        if (world.rank() == 0)
+        {
+            for_each_interval(cells[5],
+                              [&](std::size_t, const auto& i, const auto& index)
+                              {
+                                  given = {i.end - 1, static_cast<int>(index[0])};
+                              });
+            cl_t moved_cl;
+            moved_cl[5][given[1]].add_interval({given[0], given[0] + 1});
+            const ca_t moved{moved_cl, false};
+            cl_t kept;
+            difference(cells[5], moved[5])(
+                [&](const auto& i, const auto& index)
+                {
+                    kept[5][index[0]].add_interval(i);
+                });
+            cells = {kept, false};
+            world.send(1, 0, given);
+        }
+        else if (world.rank() == 1)
+        {
+            world.recv(0, 0, given);
+            cl_t extended;
+            for_each_interval(cells,
+                              [&](std::size_t level, const auto& i, const auto& index)
+                              {
+                                  extended[level][index[0]].add_interval(i);
+                              });
+            extended[5][given[1]].add_interval({given[0], given[0] + 1});
+            cells = {extended, false};
+        }
+
+        const mesh_t adapted(cells, ref);
+        const auto fresh = mra::make_mesh(cells, config);
+
+        EXPECT_TRUE_ALL_RANKS(same_subdomain(adapted, fresh));
+        EXPECT_TRUE_ALL_RANKS(world.rank() <= 1 ? !same_subdomain(adapted, ref) : same_subdomain(adapted, ref));
+        EXPECT_EQ(neighbourhood_summary(adapted), neighbourhood_summary(fresh));
     }
 
     // A rank holds, of the mesh of a neighbour, the cells within the margin of its own subdomain, at
@@ -977,7 +1100,7 @@ namespace samurai
                 run.states.push_back(global_state(u));
                 const auto fresh           = mra::make_mesh(mesh[mesh_id_t::cells], config);
                 run.neighbourhood_as_built = run.neighbourhood_as_built && neighbourhood_summary(mesh) == neighbourhood_summary(fresh)
-                                          && mesh == fresh && mesh.exchange_plan() == fresh.exchange_plan();
+                                          && mesh == fresh && same_subdomain(mesh, fresh) && mesh.exchange_plan() == fresh.exchange_plan();
                 run.restricted_after_load_balancing = run.restricted_after_load_balancing && mesh.neighbourhood_scope().is_restricted()
                                                    && (mesh.mpi_neighbourhood().empty()
                                                        || mesh.neighbour_meshes_extent() == NeighbourMeshExtent::halo);
@@ -998,6 +1121,7 @@ namespace samurai
         const auto reference    = advect(0, steps);
         const auto balanced     = advect(2, steps);
 
+        EXPECT_TRUE_ALL_RANKS(reference.neighbourhood_as_built);
         EXPECT_TRUE_ALL_RANKS(balanced.neighbourhood_as_built);
         EXPECT_TRUE_ALL_RANKS(balanced.restricted_after_load_balancing);
 
