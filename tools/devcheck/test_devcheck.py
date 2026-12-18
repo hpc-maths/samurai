@@ -183,6 +183,9 @@ class ConfigTest(TempDir):
             ('[[area]]\npaths = "include/"\ntests = []\n', "paths must be a non-empty list"),
             ('aggregate_targets = "test_samurai_lib"\n', "aggregate_targets must be a list"),
             ("case = 1\n", "must be written"),
+            ("case = [1]\n", "expected a table"),
+            ('test = ["not-a-table"]\n', "expected a table"),
+            ("area = [[]]\n", "expected a table"),
             ("other = 1\n", "unknown key"),
         ]:
             with self.subTest(text=text):
@@ -761,7 +764,6 @@ class VerifyExitCodeTest(TempDir):
 
 class ExplicitTestsTest(unittest.TestCase):
     def test_other_flavour_is_an_error(self) -> None:
-        m = model(test_fv_operators={"tests/test_fv_operators.cpp"})
         cfg = config(tests={**config().tests, "test_fv_operators": TestSpec("test_fv_operators")})
         for name, flavour, expected in [
             ("mpi", "seq", "test mpi needs the mpi build: run `verify --mpi --tests mpi`"),
@@ -773,16 +775,32 @@ class ExplicitTestsTest(unittest.TestCase):
         ]:
             with self.subTest(name=name, flavour=flavour):
                 with self.assertRaisesRegex(DevcheckError, re.escape(expected)):
-                    devcheck.tests_from_names(cfg, [name], m, flavour)
+                    devcheck.requested_tests(cfg, name, flavour)
 
-    def test_exit_code(self) -> None:
+    def test_undeclared_names_wait_for_the_build(self) -> None:
+        self.assertEqual(
+            devcheck.requested_tests(config(), " test_lb_graph, ,mpi", "mpi"),
+            ["test_lb_graph", "mpi"],
+        )
+
+    def test_verify_fails_before_building(self) -> None:
         stderr = io.StringIO()
+        ref = mock.Mock(sha="a" * 40, manifest=manifest())
         with (
-            mock.patch.object(devcheck, "cmd_verify", side_effect=DevcheckError("test mpi needs")),
+            mock.patch.object(devcheck, "source_root", return_value=Path("/repo")),
+            mock.patch.object(
+                devcheck, "load_config", return_value=config(cases=[Case("c", "d", [])])
+            ),
+            mock.patch.object(devcheck, "find_reference", return_value=ref),
+            mock.patch.object(devcheck, "configure") as configure,
+            mock.patch.object(devcheck, "build_targets") as build_targets,
+            contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(stderr),
         ):
             self.assertEqual(devcheck.main(["verify", "--tests", "mpi"]), 2)
-        self.assertIn("test mpi needs", stderr.getvalue())
+        configure.assert_not_called()
+        build_targets.assert_not_called()
+        self.assertIn("test mpi needs the mpi build", stderr.getvalue())
 
 
 class RelativePathsTest(TempDir):

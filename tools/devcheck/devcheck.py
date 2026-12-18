@@ -83,7 +83,6 @@ for --mpi, mpiexec.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import hashlib
 import json
 import math
@@ -149,6 +148,7 @@ DEFAULT_METRICS = ("total runtime", "ghost update", "mesh adaptation")
 TIMER_RESOLUTION = 0.001
 # Fewer paired runs than this cannot tell a change from noise.
 MIN_PAIRS_FOR_VERDICT = 3
+DECIMAL = re.compile(r"\d+\.\d+")
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 TIMER_LINE = re.compile(r"^[\s|+`-]*(?P<name>[A-Za-z][^\d\[]*?)\s+(?P<numbers>\d[\d.\s\[\]%]*)")
 
@@ -301,6 +301,8 @@ def _entries(data: dict, key: str, cls: type) -> list:
     objects = []
     for i, entry in enumerate(entries):
         where = f"cases.toml: [[{key}]] #{i + 1}"
+        if not isinstance(entry, dict):
+            raise DevcheckError(f"{where}: expected a table, not {entry!r}")
         if _non_empty_string(entry.get("name")):
             where += f" ({entry['name']})"
         unknown = set(entry) - set(schema)
@@ -597,7 +599,7 @@ def build_targets(root: Path, build_dir: Path, targets: list[str], jobs: int) ->
     """Build the targets with ninja; its output goes to devcheck-build.log."""
     if not targets:
         return
-    cmd = ["ninja", "-C", str(build_dir), f"-j{jobs}", *targets]
+    cmd = ["ninja", "-C", str(build_dir), f"-j{int(jobs)}", *targets]
     log_file = build_dir / "devcheck-build.log"
     log(f"  {' '.join(cmd)}  (output in {log_file})")
     with log_file.open("w") as f:
@@ -745,8 +747,13 @@ def compare_outputs(case: Case, ref_dir: Path, cur_dir: Path) -> tuple[int, int,
         if result.returncode == 0:
             identical += 1
         elif result.returncode == 1:
-            count = re.findall(r"(\d+) differences found", result.stdout)
-            detail = f"{sum(map(int, count))} values" if count else "structure"
+            # h5diff prints "<n> differences found" once per differing dataset.
+            count = [
+                int(line.split()[0])
+                for line in result.stdout.splitlines()
+                if line.strip().endswith(" differences found") and line.split()[0].isdigit()
+            ]
+            detail = f"{sum(count)} values" if count else "structure"
             differences.append(f"{name} ({detail})")
         else:
             differences.append(
@@ -1011,20 +1018,30 @@ def select_tests(
     return selection
 
 
+def requested_tests(config: Config, tests: str, flavour: str) -> list[str]:
+    """Return the names of --tests, refusing a declared test of another flavour.
+
+    It needs no build, so verify calls it before building anything.
+    """
+    names = [t.strip() for t in tests.split(",") if t.strip()]
+    for name in names:
+        test = config.tests.get(name)
+        if test is not None and test.flavour != flavour:
+            raise DevcheckError(
+                f"test {name} needs the {test.flavour} build: "
+                f"run `{flavour_command(test.flavour)} --tests {name}`"
+            )
+    return names
+
+
 def tests_from_names(
     config: Config, names: list[str], model: BuildModel, flavour: str
 ) -> Selection:
-    """Resolve --tests: declared tests, or executable targets of the build."""
+    """Resolve the names of requested_tests(): declared tests, or executable targets of the build."""
     selection = Selection()
     for name in names:
         if name in config.tests:
-            test = config.tests[name]
-            if test.flavour != flavour:
-                raise DevcheckError(
-                    f"test {name} needs the {test.flavour} build: "
-                    f"run `{flavour_command(test.flavour)} --tests {name}`"
-                )
-            selection.add(test, flavour)
+            selection.add(config.tests[name], flavour)
         elif name in model.artifacts:
             selection.add(TestSpec(name, flavour), flavour)
         else:
@@ -1052,7 +1069,14 @@ def check_declared_targets(tests: list[TestSpec], model: BuildModel, flavour: st
 
 def ctest_command(build_dir: Path, jobs: int, *selector: str) -> list[str]:
     """Return a CTest command line."""
-    return ["ctest", "--test-dir", str(build_dir), *selector, "--output-on-failure", f"-j{jobs}"]
+    return [
+        "ctest",
+        "--test-dir",
+        str(build_dir),
+        *selector,
+        "--output-on-failure",
+        f"-j{int(jobs)}",
+    ]
 
 
 def test_commands(test: TestSpec, model: BuildModel, build_dir: Path, jobs: int) -> list[list[str]]:
@@ -1113,6 +1137,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     cases = select_cases(config.cases, flavour, args.cases)
     ref = find_reference(args, root, config, flavour)
     build_dir = absolute(args.build_dir) if args.build_dir else root / BUILD_DIR_NAME[flavour]
+    names = requested_tests(config, args.tests, flavour) if args.tests else []
 
     log(f"build of the current tree in {build_dir}")
     phase = time.monotonic()
@@ -1125,8 +1150,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     model: BuildModel | None = None
     if not args.no_tests:
         model = read_build_model(root, build_dir)
-        if args.tests:
-            names = [t.strip() for t in args.tests.split(",") if t.strip()]
+        if names:
             selection = tests_from_names(config, names, model, flavour)
         else:
             stale = stale_area_paths(config.areas, git("ls-files", cwd=root).splitlines())
@@ -1217,9 +1241,9 @@ def parse_timers(
             name = "total runtime"
         if name not in metrics:
             continue
-        numbers = [
-            float(x) for x in re.findall(r"(?<![\[\d.])\d+\.\d+(?![%\d])", match.group("numbers"))
-        ]
+        # The seconds are the decimal numbers; the ranks "[r]" and the
+        # percentages "12.3%" are not.
+        numbers = [float(t) for t in match.group("numbers").split() if DECIMAL.fullmatch(t)]
         if not numbers:
             continue
         mpi_layout = "[" in match.group("numbers")
