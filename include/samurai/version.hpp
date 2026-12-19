@@ -13,7 +13,7 @@
 #include <fmt/color.h>
 #include <fmt/format.h>
 
-#include "samurai_config.hpp" // samurai::disable_color, samurai::default_config::max_level
+#include "samurai_config.hpp"
 
 // --------------------------------------------------------------------------
 // samurai's own version, injected by CMake through target_compile_definitions
