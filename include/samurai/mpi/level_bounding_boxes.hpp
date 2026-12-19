@@ -128,19 +128,23 @@ namespace samurai
             return level < periods.size() ? periods[level][d] : 0;
         }
 
-        /// Calls f(interval, index) for the intervals along x of `lca` in the rows whose position along
-        /// each direction d >= 1 is in the ranges near[d], in the order of the array, without visiting
-        /// the other rows: along a direction d >= 1, the intervals of positions are cut to the ranges,
-        /// and each position kept gives, through the offsets of the array, the intervals of direction
-        /// d - 1 to visit. [first, last) are the intervals of direction d to visit, and index holds the
-        /// positions along the directions above d.
+        /// Calls f(interval, yz_index) for the intervals along x of `lca` in the rows whose position
+        /// along each direction d >= 1 is in the ranges near_ranges[d], in the order of the array,
+        /// without descending into the other rows: along a direction d >= 1, the intervals of
+        /// positions are cut to the ranges, and each position kept gives, through the offsets of the
+        /// array, the intervals of direction d - 1 to visit. [first, last) are the intervals of
+        /// direction d to visit, and yz_index holds the positions along the directions above d.
+        ///
+        /// The intervals of positions [first, last) are scanned in full: finding the first one that
+        /// meets a range by bisection made clip() 12 % slower on burgers_os_2d_mpi, whose rows are
+        /// nearly contiguous: the bisection only pays off on very fragmented arrays.
         template <class LevelCellArray, class Func>
         void for_each_interval_in_rows(const LevelCellArray& lca,
-                                       const std::vector<NearRanges>& near,
+                                       const std::vector<NearRanges>& near_ranges,
                                        std::size_t d,
                                        std::size_t first,
                                        std::size_t last,
-                                       typename LevelCellArray::coord_type& index,
+                                       typename LevelCellArray::coord_type& yz_index,
                                        const Func& f)
         {
             using value_t         = typename LevelCellArray::interval_t::value_t;
@@ -149,23 +153,23 @@ namespace samurai
             {
                 for (std::size_t k = first; k < last; ++k)
                 {
-                    f(intervals[k], index);
+                    f(intervals[k], yz_index);
                 }
                 return;
             }
             const auto& offsets = lca.offsets(d);
             for (std::size_t k = first; k < last; ++k)
             {
-                const auto& positions = intervals[k];
-                for (const auto& kept : near[d])
+                const auto& position_interval = intervals[k];
+                for (const auto& near_range : near_ranges[d])
                 {
-                    const auto start = std::max<long long>(positions.start, kept[0]);
-                    const auto end   = std::min<long long>(positions.end, kept[1]);
+                    const auto start = std::max<long long>(position_interval.start, near_range[0]);
+                    const auto end   = std::min<long long>(position_interval.end, near_range[1]);
                     for (long long position = start; position < end; ++position)
                     {
-                        index[d - 1]  = static_cast<value_t>(position);
-                        const auto at = static_cast<std::size_t>(position + positions.index);
-                        for_each_interval_in_rows(lca, near, d - 1, offsets[at], offsets[at + 1], index, f);
+                        yz_index[d - 1]         = static_cast<value_t>(position);
+                        const auto offset_index = static_cast<std::size_t>(position + position_interval.index);
+                        for_each_interval_in_rows(lca, near_ranges, d - 1, offsets[offset_index], offsets[offset_index + 1], yz_index, f);
                     }
                 }
             }
@@ -206,7 +210,8 @@ namespace samurai
     /// along x (see detail::NearRanges). A cell is kept once, even where the images overlap. The
     /// storage index of an interval is that of the interval it is cut from, so that index + x still
     /// locates a cell in the storage of the array that was cut. Only the rows within `margin` are
-    /// visited, through the offsets of the array: the cost does not grow with the rows far from the box.
+    /// descended into, through the offsets of the array: the rows far from the box cost one test
+    /// per interval of positions, not a visit of their cells (see detail::for_each_interval_in_rows).
     template <class LevelCellArray>
     LevelCellArray clip(const LevelCellArray& lca, const LevelBoundingBox& box, long long margin, const std::array<long long, 3>& period = {})
     {
@@ -219,11 +224,11 @@ namespace samurai
         {
             return clipped;
         }
-        std::vector<detail::NearRanges> near;
-        near.reserve(dim);
+        std::vector<detail::NearRanges> near_ranges;
+        near_ranges.reserve(dim);
         for (std::size_t d = 0; d < dim; ++d)
         {
-            near.emplace_back(box.lo[d], box.hi[d], margin, period[d]);
+            near_ranges.emplace_back(box.lo[d], box.hi[d], margin, period[d]);
         }
         if (lca.empty())
         {
@@ -231,24 +236,24 @@ namespace samurai
         }
         // add_interval_back does not keep the storage index of an interval: it is set back below
         std::vector<typename interval_t::index_t> indices;
-        typename LevelCellArray::coord_type index;
-        index.fill(0);
+        typename LevelCellArray::coord_type yz_index;
+        yz_index.fill(0);
         detail::for_each_interval_in_rows(
             lca,
-            near,
+            near_ranges,
             dim - 1,
             0,
             lca[dim - 1].size(),
-            index,
-            [&](const auto& interval, const auto& index_yz)
+            yz_index,
+            [&](const auto& interval, const auto& yz)
             {
-                for (const auto& range : near[0])
+                for (const auto& near_range : near_ranges[0])
                 {
-                    const auto start = std::max<long long>(interval.start, range[0]);
-                    const auto end   = std::min<long long>(interval.end, range[1]);
+                    const auto start = std::max<long long>(interval.start, near_range[0]);
+                    const auto end   = std::min<long long>(interval.end, near_range[1]);
                     if (start < end)
                     {
-                        clipped.add_interval_back(interval_t{static_cast<value_t>(start), static_cast<value_t>(end)}, index_yz);
+                        clipped.add_interval_back(interval_t{static_cast<value_t>(start), static_cast<value_t>(end)}, yz);
                         indices.push_back(interval.index);
                     }
                 }

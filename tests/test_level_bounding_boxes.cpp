@@ -388,18 +388,12 @@ namespace samurai
                 const array_t clipped  = clip(lca, box, margin, period);
 
                 ASSERT_EQ(clipped, expected) << "case " << c;
+                // operator== compares the bounds and the offsets, not the storage indices
                 for (std::size_t d = 0; d < dim; ++d)
                 {
-                    ASSERT_EQ(clipped[d].size(), expected[d].size()) << "case " << c << ", direction " << d;
                     for (std::size_t k = 0; k < expected[d].size(); ++k)
                     {
-                        EXPECT_EQ(clipped[d][k].start, expected[d][k].start) << "case " << c << ", direction " << d;
-                        EXPECT_EQ(clipped[d][k].end, expected[d][k].end) << "case " << c << ", direction " << d;
-                        EXPECT_EQ(clipped[d][k].index, expected[d][k].index) << "case " << c << ", direction " << d;
-                    }
-                    if (d > 0)
-                    {
-                        EXPECT_EQ(clipped.offsets(d), expected.offsets(d)) << "case " << c << ", direction " << d;
+                        EXPECT_EQ(clipped[d][k].index, expected[d][k].index) << "case " << c << ", direction " << d << ", interval " << k;
                     }
                 }
                 non_empty += expected.empty() ? 0U : 1U;
