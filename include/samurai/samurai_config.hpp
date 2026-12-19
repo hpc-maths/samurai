@@ -7,6 +7,17 @@
 #include <limits>
 #include <type_traits>
 
+/// Default maximum level of the meshes that use the default configuration.
+///
+/// Set SAMURAI_MAX_LEVEL with the CMake option of the same name, or as a
+/// compile definition of the whole program: every translation unit that uses
+/// samurai must see the same value. It sets the number of per-level entries of
+/// the default CellArray and CellList types. To give a single mesh type more
+/// levels, use mesh_config<dim, prediction_stencil_radius, max_level> instead.
+#ifndef SAMURAI_MAX_LEVEL
+#define SAMURAI_MAX_LEVEL 20
+#endif
+
 /**
  * @brief Inlining macros.
  *
@@ -21,17 +32,6 @@
  * - MSVC: `__forceinline`
  * - others: falls back to `inline`
  */
-/**
- * @brief Default maximum level of the meshes.
- *
- * Set it with the CMake option SAMURAI_MAX_LEVEL, or define the macro before
- * including samurai. It sizes the per-level arrays of the meshes, the cell
- * lists and the cell arrays that do not give their own maximum level.
- */
-#ifndef SAMURAI_MAX_LEVEL
-#define SAMURAI_MAX_LEVEL 20
-#endif
-
 #if defined(_MSC_VER)
 #define SAMURAI_ALWAYS_INLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
@@ -70,8 +70,10 @@ namespace samurai
         static constexpr int prediction_stencil_radius = 1;
 
         // A cell at level l of the unit domain has an integer coordinate up to 2^l.
+        // A domain larger than the scaling factor overflows at a lower level: this
+        // check is only an upper bound.
         static_assert(max_level < std::numeric_limits<value_t>::digits,
-                      "SAMURAI_MAX_LEVEL is too large: the cell coordinates at this level overflow value_t");
+                      "SAMURAI_MAX_LEVEL is too large: the cell coordinates of the unit domain overflow value_t at this level");
 
         static constexpr bool use_native_expand = true;
 

@@ -48,10 +48,8 @@ if(SAMURAI_CHECK_NAN)
 endif()
 
 
-set(SAMURAI_MAX_LEVEL "20" CACHE STRING "Default maximum level of the meshes (default_config::max_level)")
-if(NOT SAMURAI_MAX_LEVEL MATCHES "^[0-9]+$")
-  message(FATAL_ERROR "SAMURAI_MAX_LEVEL must be a non-negative integer, got '${SAMURAI_MAX_LEVEL}'")
-endif()
+# SAMURAI_MAX_LEVEL is defined and checked by cmake/samuraiMaxLevel.cmake,
+# appended before this file.
 if(NOT SAMURAI_MAX_LEVEL EQUAL 20)
   message(STATUS "SAMURAI_MAX_LEVEL = ${SAMURAI_MAX_LEVEL}")
 endif()

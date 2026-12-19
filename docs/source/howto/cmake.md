@@ -91,7 +91,14 @@ The package also defines `SAMURAI_FLUX_CONTAINER`, the container that stores the
 `SAMURAI_MAX_LEVEL` sets the default maximum level of the meshes, `default_config::max_level`: `20` by default.
 A mesh that does not give its own maximum level in its configuration cannot hold cells finer than this level.
 Raise it when your simulation needs a finer mesh, for example `-DSAMURAI_MAX_LEVEL=24`.
-It must stay below `31`: the integer cell coordinates overflow beyond, and the compilation stops with `SAMURAI_MAX_LEVEL is too large`.
+Every mesh type that uses the default then has one entry per level up to this value, even when the finer levels stay empty.
+To give a single mesh type more levels, use `samurai::mesh_config<dim, prediction_stencil_radius, max_level>` instead.
+
+Set the value through this option, or as a compile definition of the whole program: every file that includes samurai must see the same value, so do not `#define SAMURAI_MAX_LEVEL` before a single `#include`.
+
+The value is a decimal integer from `0` to `30`; CMake stops on any other value.
+`30` is the bound for a domain of length 1: the integer coordinate of a cell is its position divided by its length, so on a larger domain the coordinates no longer fit in an `int` from a lower level.
+The keys of the SFC load balancing strategy also hold 21 bits per direction in 3D, which limits the level to 21 on a domain one cell wide at level 0.
 
 ## Run the program
 

@@ -91,7 +91,14 @@ Le paquet définit aussi `SAMURAI_FLUX_CONTAINER`, le conteneur qui stocke les f
 `SAMURAI_MAX_LEVEL` fixe le niveau maximal par défaut des maillages, `default_config::max_level` : `20` par défaut.
 Un maillage qui ne donne pas son propre niveau maximal dans sa configuration ne peut pas contenir de cellules plus fines que ce niveau.
 Augmentez-le quand votre simulation demande un maillage plus fin, par exemple `-DSAMURAI_MAX_LEVEL=24`.
-Il doit rester inférieur à `31` : au-delà, les coordonnées entières des cellules débordent, et la compilation s'arrête avec `SAMURAI_MAX_LEVEL is too large`.
+Tout type de maillage qui utilise la valeur par défaut a alors une entrée par niveau jusqu'à cette valeur, même quand les niveaux les plus fins restent vides.
+Pour donner plus de niveaux à un seul type de maillage, utilisez plutôt `samurai::mesh_config<dim, prediction_stencil_radius, max_level>`.
+
+Fixez la valeur avec cette option, ou comme définition de compilation de tout le programme : tous les fichiers qui incluent samurai doivent voir la même valeur, donc n'écrivez pas `#define SAMURAI_MAX_LEVEL` avant un seul `#include`.
+
+La valeur est un entier décimal de `0` à `30` ; CMake s'arrête sur toute autre valeur.
+`30` est la borne pour un domaine de longueur 1 : la coordonnée entière d'une cellule est sa position divisée par sa longueur, donc sur un domaine plus grand les coordonnées ne tiennent plus dans un `int` dès un niveau plus bas.
+Les clés de la stratégie d'équilibrage de charge SFC ne gardent par ailleurs que 21 bits par direction en 3D, ce qui limite le niveau à 21 sur un domaine large d'une cellule au niveau 0.
 
 ## Exécuter le programme
 
