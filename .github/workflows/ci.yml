@@ -544,6 +544,14 @@ jobs:
                   cd tests
                   SAMURAI_MPI_BUILD_DIR="${GITHUB_WORKSPACE}/build" python -m pytest test_load_balancing.py -v
 
+            # Installs samurai with MPI and OpenMP, and checks what a project using
+            # find_package(samurai) compiles with.
+            - name: Installed package with MPI, OpenMP, ParMETIS and statistics (pytest)
+              shell: micromamba-shell {0}
+              run: |
+                  cd tests
+                  SAMURAI_MPI_BUILD_DIR="${GITHUB_WORKSPACE}/build" python -m pytest test_cmake_package.py -v
+
             - name: Ghost-update case catalog and visualisation (pytest)
               shell: micromamba-shell {0}
               env:
