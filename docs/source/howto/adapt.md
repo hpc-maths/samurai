@@ -48,8 +48,7 @@ Near a non-periodic boundary, the adaptation reads the ghosts outside the domain
 ## Adapt to the initial condition from a coarse mesh
 
 The mesh uniform at the maximum level is the largest mesh of the simulation: with a high maximum level, it may not fit in memory.
-On a domain periodic in every direction and without hole, the adaptation can skip it: build the mesh at a coarse level and give it the initial condition as a function of a point.
-On any other domain, the same call gives the same result but builds the uniform mesh, with its memory.
+The adaptation can skip it: build the mesh at a coarse level and give it the initial condition as a function of a point.
 
 ```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
   :language: c++
@@ -64,14 +63,14 @@ On any other domain, the same call gives the same result but builds the uniform 
 
 The result is the one of the uniform mesh at the maximum level, cells and values bit for bit:
 
-- each cell of the maximum level holds the average of the initial condition over the cell, computed by a Gauss-Legendre quadrature;
-- each coarser cell holds the field projection of its children, the mean of their values: never a quadrature over the coarse cell;
+- each cell of the maximum level holds the value of the initial condition at its centre;
+- each coarser cell holds the field projection of its children, the mean of their values: the initial condition is never evaluated on a coarse cell;
 - from there, the levels are coarsened one at a time, from the maximum level down, with the criterion and the graduation of `MRadaptation(mra_config)`, until each level stops changing.
 
 The criterion only reads values that depend on the initial condition and on the cell, so the result depends neither on the start level nor on the order of the computation.
 The current mesh only gives the domain.
-On a domain periodic in every direction and without hole, the call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
-On a domain with a boundary or a hole, it builds the uniform mesh at the maximum level: near a boundary, the adaptation reads ghosts that the boundary conditions fill from the coarser levels down to the min level, which depend on cells far from any block.
+The call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
+Near a boundary, the details also read the ghosts that the boundary conditions fill, so the blocks there take a wider halo.
 
 Run the example, which builds a periodic mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
 
@@ -87,15 +86,17 @@ With `--start-level 10`, the same program builds the uniform mesh of $1024 \time
 
 Keep these points in mind:
 
-- The initial condition is called at every quadrature point of every cell of the maximum level, and again in the halos of the blocks: about 1.4 times the calls of a uniform mesh in 2D. Keep it cheap, and pure: a point must give the same value at every call. Do not count on one call per cell.
+- The initial condition is called at the centre of every cell of the maximum level, and again in the halos of the blocks: about 1.4 times the calls of a uniform mesh in 2D. Keep it cheap, and pure: a point must give the same value at every call. Do not count on one call per cell.
 - The field passed to `make_MRAdapt` must be the only one that drives the adaptation. The other fields on the mesh are not transferred: resize them and set their values after the call.
 - The details must be absolute: with `relative_detail(true)` or `--mr-rel-detail`, which normalise them over the current mesh, the call throws `std::invalid_argument`.
-- The default quadrature is exact for polynomials of degree $2(2s+1)+1$, with $s$ the prediction stencil radius: 4 points per direction for $s = 1$. To choose another one, pass a `samurai::GaussLegendre<degree>` object after the callable: `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<5>{})`.
+- To store cell averages instead of the values at the centres, pass a `samurai::GaussLegendre<degree>` object after the callable: `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<7>{})`. The initial condition is then called at every quadrature point, and the call takes longer.
 - The block layout, a `samurai::initial_condition_blocks` passed last, sets the memory and the time of the call, never its result. The default suits most cases; `{.level = 0}` builds the uniform mesh instead.
-  A layout with a level or a depth set on a domain with a boundary, or a halo smaller than the prediction stencil radius, throws `std::invalid_argument` before any computation; so does, once the blocks are computed, a halo that gives a mesh that is not graded.
+  A halo smaller than the prediction stencil radius or than half the ghost width throws `std::invalid_argument` before any computation; so does, once the blocks are computed, a halo that gives a mesh that is not graded.
+  The blocks near a boundary take a halo of $2g + 1$ cells, with $g$ the ghost width, when it is wider: this bound comes from measurements on boxes, holes and re-entrant corners with Neumann and Dirichlet conditions, not from a proof.
 - `max_iterations` is not read: each level is coarsened until it stops changing. The mesh can therefore differ slightly from the one of `MRadaptation(mra_config)` from the same uniform mesh, which stops after `max_level - min_level` passes.
 - The domain is the one of the mesh, built at its start level: a box whose corners do not fall on the cells of that level is rounded to them.
-- The call is not implemented with several MPI processes: it throws `std::runtime_error`.
+- With several MPI processes, the blocks are not implemented yet: the call builds the uniform mesh at the maximum level, each process holding the cells of its subdomain, and gives the same result whatever the number of processes. A layout with a level or a depth set throws `std::invalid_argument`.
+- On a domain periodic in some direction and with a hole, samurai applies no boundary condition on the sides of the hole in the periodic directions, which the blocks would apply: the call builds the uniform mesh there, and a layout with a level or a depth set throws `std::invalid_argument`.
 
 ## Create the adaptation
 
