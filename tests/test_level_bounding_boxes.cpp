@@ -309,9 +309,8 @@ namespace samurai
             return clipped;
         }
 
-        // Random level cell arrays, boxes, margins and periods: clip() visits only the rows within the
-        // margin, and gives the cells, in the same order, the storage indices and the offsets of the
-        // clip that visits every interval.
+        // Random level cell arrays, boxes, margins and periods: clip() gives the cells, in the same
+        // order, the storage indices and the offsets of the clip that visits every interval.
         template <std::size_t dim>
         void check_clip_against_every_interval(std::size_t cases, std::uint64_t seed)
         {

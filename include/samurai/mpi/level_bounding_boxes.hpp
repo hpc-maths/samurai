@@ -210,8 +210,9 @@ namespace samurai
     /// along x (see detail::NearRanges). A cell is kept once, even where the images overlap. The
     /// storage index of an interval is that of the interval it is cut from, so that index + x still
     /// locates a cell in the storage of the array that was cut. Only the rows within `margin` are
-    /// descended into, through the offsets of the array: the rows far from the box cost one test
-    /// per interval of positions, not a visit of their cells (see detail::for_each_interval_in_rows).
+    /// descended into, through the offsets of the array: the rows far from the box cost one
+    /// intersection test per interval of positions and per near range, not a visit of their cells
+    /// (see detail::for_each_interval_in_rows).
     template <class LevelCellArray>
     LevelCellArray clip(const LevelCellArray& lca, const LevelBoundingBox& box, long long margin, const std::array<long long, 3>& period = {})
     {
