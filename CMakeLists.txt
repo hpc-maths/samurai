@@ -216,11 +216,15 @@ if(SAMURAI_FIELD_CONTAINER MATCHES eigen3 OR SAMURAI_FLUX_CONTAINER MATCHES eige
   target_compile_definitions(samurai INTERFACE EIGEN_ARRAYBASE_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/include/samurai/storage/eigen/array_eigen_addons.hpp")
 endif()
 
+# WITH_OPENMP, WITH_MPI and SAMURAI_CHECK_NAN only apply to the targets of this
+# build (BUILD_INTERFACE): an installed samurai does not export them. A project
+# that uses it turns them on with SAMURAI_WITH_OPENMP, SAMURAI_WITH_MPI and
+# SAMURAI_CHECK_NAN, handled by samuraiConfig.cmake.
 if(${WITH_OPENMP})
   find_package(OpenMP)
   if(OpenMP_CXX_FOUND)
-      target_link_libraries(samurai INTERFACE OpenMP::OpenMP_CXX)
-      target_compile_definitions(samurai INTERFACE SAMURAI_WITH_OPENMP)
+      target_link_libraries(samurai INTERFACE "$<BUILD_INTERFACE:OpenMP::OpenMP_CXX>")
+      target_compile_definitions(samurai INTERFACE "$<BUILD_INTERFACE:SAMURAI_WITH_OPENMP>")
   else()
       message(FATAL_ERROR "OpenMP not found")
   endif()
@@ -231,13 +235,9 @@ if(${WITH_MPI})
     message(FATAL_ERROR "HDF5 is not parallel. Please install a parallel version.")
   endif()
   find_package(Boost REQUIRED COMPONENTS serialization mpi)
-  target_link_system_libraries(
-    samurai
-    INTERFACE
-    Boost::serialization
-    Boost::mpi
-  )
-  target_compile_definitions(samurai INTERFACE SAMURAI_WITH_MPI)
+  # Boost targets are imported, so CMake already treats their headers as system headers.
+  target_link_libraries(samurai INTERFACE "$<BUILD_INTERFACE:Boost::serialization;Boost::mpi>")
+  target_compile_definitions(samurai INTERFACE "$<BUILD_INTERFACE:SAMURAI_WITH_MPI>")
 endif()
 
 # Optional: ParMETIS graph partitioner
@@ -276,7 +276,7 @@ if(WITH_STATS)
 endif()
 
 if(SAMURAI_CHECK_NAN)
-  target_compile_definitions(samurai INTERFACE SAMURAI_CHECK_NAN)
+  target_compile_definitions(samurai INTERFACE "$<BUILD_INTERFACE:SAMURAI_CHECK_NAN>")
 endif()
 
 if(SAMURAI_ENABLE_INLINE)
