@@ -58,6 +58,14 @@ namespace samurai
 #else
         EXPECT_EQ(value_of("MPI"), "OFF");
 #endif
+#ifdef SAMURAI_CHECK_NAN
+        EXPECT_EQ(value_of("NaN checks"), "ON");
+#else
+        EXPECT_EQ(value_of("NaN checks"), "OFF");
+#endif
+#ifdef SAMURAI_FLUX_CONTAINER_ARRAY
+        EXPECT_EQ(value_of("flux container"), "array");
+#endif
     }
 
     TEST(version, git_sha)

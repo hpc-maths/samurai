@@ -200,6 +200,13 @@ namespace samurai
 #else
         info.push_back({"field container", "xtensor"});
 #endif
+#if defined(SAMURAI_FLUX_CONTAINER_ARRAY)
+        info.push_back({"flux container", "array"});
+#elif defined(SAMURAI_FLUX_CONTAINER_EIGEN3)
+        info.push_back({"flux container", "eigen3"});
+#else
+        info.push_back({"flux container", "xtensor"});
+#endif
 #ifdef SAMURAI_CELL_LIST_CONTAINER_LIST_OF_INTERVALS
         info.push_back({"cell list container", "list_of_intervals"});
 #else
@@ -229,6 +236,16 @@ namespace samurai
         info.push_back({"PT-Scotch", "ON"});
 #else
         info.push_back({"PT-Scotch", "OFF"});
+#endif
+#ifdef SAMURAI_CHECK_NAN
+        info.push_back({"NaN checks", "ON"});
+#else
+        info.push_back({"NaN checks", "OFF"});
+#endif
+#ifdef WITH_STATS
+        info.push_back({"statistics", "ON"});
+#else
+        info.push_back({"statistics", "OFF"});
 #endif
 
         return info;

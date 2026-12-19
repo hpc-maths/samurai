@@ -546,7 +546,7 @@ jobs:
 
             # Installs samurai with MPI and OpenMP, and checks what a project using
             # find_package(samurai) compiles with.
-            - name: Installed package with MPI and OpenMP (pytest)
+            - name: Installed package with MPI, OpenMP, ParMETIS and statistics (pytest)
               shell: micromamba-shell {0}
               run: |
                   cd tests
