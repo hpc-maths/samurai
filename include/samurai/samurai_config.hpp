@@ -4,7 +4,19 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <type_traits>
+
+/// Default maximum level of the meshes that use the default configuration.
+///
+/// Set SAMURAI_MAX_LEVEL with the CMake option of the same name, or as a
+/// compile definition of the whole program: every translation unit that uses
+/// samurai must see the same value. It sets the number of per-level entries of
+/// the default CellArray and CellList types. To give a single mesh type more
+/// levels, use mesh_config<dim, prediction_stencil_radius, max_level> instead.
+#ifndef SAMURAI_MAX_LEVEL
+#define SAMURAI_MAX_LEVEL 20
+#endif
 
 /**
  * @brief Inlining macros.
@@ -48,16 +60,22 @@ namespace samurai
 
     namespace default_config
     {
-        static constexpr std::size_t max_level         = 20;
+        using index_t    = signed long long int;
+        using value_t    = int;
+        using interval_t = Interval<value_t, index_t>;
+
+        static constexpr std::size_t max_level         = SAMURAI_MAX_LEVEL;
         static constexpr int ghost_width               = 1;
         static constexpr int graduation_width          = 1;
         static constexpr int prediction_stencil_radius = 1;
 
-        static constexpr bool use_native_expand = true;
+        // With N cells of level 0 between the origin and the far end of the domain,
+        // the last cell index at level l is N * 2^l - 1 and the exclusive interval
+        // end is N * 2^l. Both must fit in value_t. This check covers N = 1 only.
+        static_assert(max_level < std::numeric_limits<value_t>::digits,
+                      "SAMURAI_MAX_LEVEL is too large: the interval ends of the unit domain overflow value_t at this level");
 
-        using index_t    = signed long long int;
-        using value_t    = int;
-        using interval_t = Interval<value_t, index_t>;
+        static constexpr bool use_native_expand = true;
 
         inline auto default_prediction_fn = [](auto& new_field, const auto& old_field) // cppcheck-suppress constParameterReference
         {

@@ -88,6 +88,22 @@ find_package(samurai REQUIRED)
 
 Le paquet définit aussi `SAMURAI_FLUX_CONTAINER`, le conteneur qui stocke les flux des schémas volumes finis : `xtensor` (par défaut) ou `array`.
 
+`SAMURAI_MAX_LEVEL` fixe le niveau maximal par défaut des maillages, `default_config::max_level` : `20` par défaut.
+Un maillage qui ne donne pas son propre niveau maximal dans sa configuration ne peut pas contenir de cellules plus fines que ce niveau.
+Augmentez-le quand votre simulation demande un maillage plus fin, par exemple `-DSAMURAI_MAX_LEVEL=24`.
+Tout type de maillage qui utilise la valeur par défaut a alors une entrée par niveau jusqu'à cette valeur, même quand les niveaux les plus fins restent vides.
+Pour donner plus de niveaux à un seul type de maillage, utilisez plutôt `samurai::mesh_config<dim, prediction_stencil_radius, max_level>`.
+
+Fixez la valeur avec cette option, ou comme définition de compilation de tout le programme : tous les fichiers qui incluent samurai doivent voir la même valeur, donc n'écrivez pas `#define SAMURAI_MAX_LEVEL` avant un seul `#include`.
+
+La valeur est un entier décimal de `0` à `30` ; CMake s'arrête sur toute autre valeur.
+`30` est la borne pour un domaine large d'une cellule de niveau 0 et qui commence à l'origine.
+La coordonnée entière d'une cellule est sa distance à l'origine divisée par sa longueur : avec `N` cellules de niveau 0 entre l'origine et l'extrémité du domaine, le dernier indice de cellule à un niveau donné est `N * 2^level - 1`, et la borne exclue de l'intervalle qui le contient est `N * 2^level`.
+Les indices de cellules et les bornes d'intervalles sont tous deux stockés dans un `int`, et doivent donc tous deux y tenir : au niveau 31 sur le domaine unité, le dernier indice `2^31 - 1` tient mais la borne `2^31` ne tient pas.
+La borne réelle dépend donc de l'étendue du domaine rapportée au facteur d'échelle, et de l'origine, pas de `SAMURAI_MAX_LEVEL` seul.
+samurai la vérifie à la construction du maillage, et lève `std::overflow_error` en donnant le niveau, le facteur d'échelle et l'indice qui ne tient pas.
+Les clés de la stratégie d'équilibrage de charge SFC ne gardent par ailleurs que 21 bits par direction en 3D : au-delà, la stratégie lève `std::runtime_error`.
+
 ## Exécuter le programme
 
 Lancez le programme avec `--info` :
@@ -107,6 +123,7 @@ Build configuration
   PETSc               : ON
   OpenMP              : OFF
   ...
+  max level           : 20
 ```
 
 Si vous avez compilé avec MPI, lancez le programme avec votre lanceur MPI :

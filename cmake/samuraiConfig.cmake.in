@@ -48,6 +48,14 @@ if(SAMURAI_CHECK_NAN)
 endif()
 
 
+# SAMURAI_MAX_LEVEL is defined and checked by cmake/samuraiMaxLevel.cmake,
+# appended before this file.
+if(NOT SAMURAI_MAX_LEVEL EQUAL 20)
+  message(STATUS "SAMURAI_MAX_LEVEL = ${SAMURAI_MAX_LEVEL}")
+endif()
+target_compile_definitions(samurai::samurai INTERFACE SAMURAI_MAX_LEVEL=${SAMURAI_MAX_LEVEL})
+
+
 set(FLUX_CONTAINER_LIST "array" "xtensor")
 set(SAMURAI_FLUX_CONTAINER "xtensor" CACHE STRING "Container to store fluxes: ${FLUX_CONTAINER_LIST}")
 set_property(CACHE SAMURAI_FLUX_CONTAINER PROPERTY STRINGS ${FLUX_CONTAINER_LIST})

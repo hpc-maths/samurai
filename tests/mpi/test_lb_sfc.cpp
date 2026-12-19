@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -453,6 +454,20 @@ namespace
 
     // Uniform weight, keys interleaved across ranks (rank r owns r, r+P, r+2P, ...
     // -- a curve-discontiguous decomposition like the row-major default).
+    // In 3D, the keys hold 21 bits per direction: the strategy refuses a mesh
+    // spanning more than 2^21 cells of the max level, in Debug and Release. A
+    // real mesh that deep does not fit in memory (its domain pyramid holds
+    // 2^42 rows at level 21), so the check is tested on the extent alone.
+    TEST(SFCRange, extent_fits_in_the_key_bits)
+    {
+        using extent_t            = xt::xtensor_fixed<std::int64_t, xt::xshape<3>>;
+        const std::int64_t length = std::int64_t(1) << lb::Morton::max_bits(3);
+        EXPECT_NO_THROW(lb::sfc_check_range<lb::Morton>(extent_t{length, length, length}, 21));
+        EXPECT_NO_THROW(lb::sfc_check_range<lb::Hilbert>(extent_t{length, length, length}, 21));
+        EXPECT_THROW(lb::sfc_check_range<lb::Morton>(extent_t{length, 2 * length, length}, 22), std::runtime_error);
+        EXPECT_THROW(lb::sfc_check_range<lb::Hilbert>(extent_t{length, 2 * length, length}, 22), std::runtime_error);
+    }
+
     TEST(SFCCuts, search_equals_gather_uniform)
     {
         mpi::communicator world;

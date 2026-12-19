@@ -88,6 +88,22 @@ find_package(samurai REQUIRED)
 
 The package also defines `SAMURAI_FLUX_CONTAINER`, the container that stores the fluxes of finite volume schemes: `xtensor` (default) or `array`.
 
+`SAMURAI_MAX_LEVEL` sets the default maximum level of the meshes, `default_config::max_level`: `20` by default.
+A mesh that does not give its own maximum level in its configuration cannot hold cells finer than this level.
+Raise it when your simulation needs a finer mesh, for example `-DSAMURAI_MAX_LEVEL=24`.
+Every mesh type that uses the default then has one entry per level up to this value, even when the finer levels stay empty.
+To give a single mesh type more levels, use `samurai::mesh_config<dim, prediction_stencil_radius, max_level>` instead.
+
+Set the value through this option, or as a compile definition of the whole program: every file that includes samurai must see the same value, so do not `#define SAMURAI_MAX_LEVEL` before a single `#include`.
+
+The value is a decimal integer from `0` to `30`; CMake stops on any other value.
+`30` is the bound for a domain one cell of level 0 wide, starting at the origin.
+The integer coordinate of a cell is its distance to the origin divided by its length: with `N` cells of level 0 between the origin and the far end of the domain, the last cell index at a given level is `N * 2^level - 1`, and the exclusive end of the interval that holds it is `N * 2^level`.
+Cell indices and interval ends are both stored in `int`, so both must fit: at level 31 on the unit domain, the last index `2^31 - 1` fits but the end `2^31` does not.
+The real bound therefore depends on the extent of the domain relative to the scaling factor, and on the origin, not on `SAMURAI_MAX_LEVEL` alone.
+samurai checks it when it builds the mesh, and throws `std::overflow_error` with the level, the scaling factor and the index that does not fit.
+The keys of the SFC load balancing strategy also hold 21 bits per direction in 3D: beyond, the strategy throws `std::runtime_error`.
+
 ## Run the program
 
 Run the program with `--info`:
@@ -107,6 +123,7 @@ Build configuration
   PETSc               : ON
   OpenMP              : OFF
   ...
+  max level           : 20
 ```
 
 If you built with MPI, start the program with your MPI launcher:
