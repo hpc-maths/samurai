@@ -77,8 +77,7 @@ def installed_with_24(tmp_path_factory):
         "-DSAMURAI_MAX_LEVEL=24",
         "-DSAMURAI_EMBED_GIT_SHA=OFF",
     )
-    if result.returncode != 0:
-        pytest.skip(f"samurai cannot be configured here:\n{result.stderr}")
+    assert result.returncode == 0, result.stderr
     result = run("cmake", "--install", str(build), "--prefix", str(prefix))
     assert result.returncode == 0, result.stderr
     return prefix
