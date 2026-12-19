@@ -88,6 +88,11 @@ find_package(samurai REQUIRED)
 
 Le paquet définit aussi `SAMURAI_FLUX_CONTAINER`, le conteneur qui stocke les flux des schémas volumes finis : `xtensor` (par défaut) ou `array`.
 
+`SAMURAI_MAX_LEVEL` fixe le niveau maximal par défaut des maillages, `default_config::max_level` : `20` par défaut.
+Un maillage qui ne donne pas son propre niveau maximal dans sa configuration ne peut pas contenir de cellules plus fines que ce niveau.
+Augmentez-le quand votre simulation demande un maillage plus fin, par exemple `-DSAMURAI_MAX_LEVEL=24`.
+Il doit rester inférieur à `31` : au-delà, les coordonnées entières des cellules débordent, et la compilation s'arrête avec `SAMURAI_MAX_LEVEL is too large`.
+
 ## Exécuter le programme
 
 Lancez le programme avec `--info` :
@@ -107,6 +112,7 @@ Build configuration
   PETSc               : ON
   OpenMP              : OFF
   ...
+  max level           : 20
 ```
 
 Si vous avez compilé avec MPI, lancez le programme avec votre lanceur MPI :

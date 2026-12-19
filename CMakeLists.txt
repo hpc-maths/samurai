@@ -287,6 +287,12 @@ if(SAMURAI_FORCE_INLINE)
   target_compile_definitions(samurai INTERFACE SAMURAI_FORCE_INLINE)
 endif()
 
+set(SAMURAI_MAX_LEVEL "20" CACHE STRING "Default maximum level of the meshes (default_config::max_level)")
+if(NOT SAMURAI_MAX_LEVEL MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "SAMURAI_MAX_LEVEL must be a non-negative integer, got '${SAMURAI_MAX_LEVEL}'")
+endif()
+target_compile_definitions(samurai INTERFACE SAMURAI_MAX_LEVEL=${SAMURAI_MAX_LEVEL})
+
 if(BUILD_BENCHMARKS)
   add_subdirectory(benchmark)
 endif()

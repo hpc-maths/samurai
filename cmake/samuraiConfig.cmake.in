@@ -48,6 +48,16 @@ if(SAMURAI_CHECK_NAN)
 endif()
 
 
+set(SAMURAI_MAX_LEVEL "20" CACHE STRING "Default maximum level of the meshes (default_config::max_level)")
+if(NOT SAMURAI_MAX_LEVEL MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "SAMURAI_MAX_LEVEL must be a non-negative integer, got '${SAMURAI_MAX_LEVEL}'")
+endif()
+if(NOT SAMURAI_MAX_LEVEL EQUAL 20)
+  message(STATUS "SAMURAI_MAX_LEVEL = ${SAMURAI_MAX_LEVEL}")
+endif()
+target_compile_definitions(samurai::samurai INTERFACE SAMURAI_MAX_LEVEL=${SAMURAI_MAX_LEVEL})
+
+
 set(FLUX_CONTAINER_LIST "array" "xtensor")
 set(SAMURAI_FLUX_CONTAINER "xtensor" CACHE STRING "Container to store fluxes: ${FLUX_CONTAINER_LIST}")
 set_property(CACHE SAMURAI_FLUX_CONTAINER PROPERTY STRINGS ${FLUX_CONTAINER_LIST})

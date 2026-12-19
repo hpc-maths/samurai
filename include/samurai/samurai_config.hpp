@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 
 /**
@@ -20,6 +21,17 @@
  * - MSVC: `__forceinline`
  * - others: falls back to `inline`
  */
+/**
+ * @brief Default maximum level of the meshes.
+ *
+ * Set it with the CMake option SAMURAI_MAX_LEVEL, or define the macro before
+ * including samurai. It sizes the per-level arrays of the meshes, the cell
+ * lists and the cell arrays that do not give their own maximum level.
+ */
+#ifndef SAMURAI_MAX_LEVEL
+#define SAMURAI_MAX_LEVEL 20
+#endif
+
 #if defined(_MSC_VER)
 #define SAMURAI_ALWAYS_INLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
@@ -48,16 +60,20 @@ namespace samurai
 
     namespace default_config
     {
-        static constexpr std::size_t max_level         = 20;
+        using index_t    = signed long long int;
+        using value_t    = int;
+        using interval_t = Interval<value_t, index_t>;
+
+        static constexpr std::size_t max_level         = SAMURAI_MAX_LEVEL;
         static constexpr int ghost_width               = 1;
         static constexpr int graduation_width          = 1;
         static constexpr int prediction_stencil_radius = 1;
 
-        static constexpr bool use_native_expand = true;
+        // A cell at level l of the unit domain has an integer coordinate up to 2^l.
+        static_assert(max_level < std::numeric_limits<value_t>::digits,
+                      "SAMURAI_MAX_LEVEL is too large: the cell coordinates at this level overflow value_t");
 
-        using index_t    = signed long long int;
-        using value_t    = int;
-        using interval_t = Interval<value_t, index_t>;
+        static constexpr bool use_native_expand = true;
 
         inline auto default_prediction_fn = [](auto& new_field, const auto& old_field) // cppcheck-suppress constParameterReference
         {

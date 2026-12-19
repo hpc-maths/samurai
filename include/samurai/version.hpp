@@ -13,7 +13,7 @@
 #include <fmt/color.h>
 #include <fmt/format.h>
 
-#include "samurai_config.hpp" // samurai::disable_color
+#include "samurai_config.hpp" // samurai::disable_color, samurai::default_config::max_level
 
 // --------------------------------------------------------------------------
 // samurai's own version, injected by CMake through target_compile_definitions
@@ -230,6 +230,8 @@ namespace samurai
 #else
         info.push_back({"PT-Scotch", "OFF"});
 #endif
+
+        info.push_back({"max level", std::to_string(default_config::max_level)});
 
         return info;
     }

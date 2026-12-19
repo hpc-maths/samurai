@@ -88,6 +88,11 @@ find_package(samurai REQUIRED)
 
 The package also defines `SAMURAI_FLUX_CONTAINER`, the container that stores the fluxes of finite volume schemes: `xtensor` (default) or `array`.
 
+`SAMURAI_MAX_LEVEL` sets the default maximum level of the meshes, `default_config::max_level`: `20` by default.
+A mesh that does not give its own maximum level in its configuration cannot hold cells finer than this level.
+Raise it when your simulation needs a finer mesh, for example `-DSAMURAI_MAX_LEVEL=24`.
+It must stay below `31`: the integer cell coordinates overflow beyond, and the compilation stops with `SAMURAI_MAX_LEVEL is too large`.
+
 ## Run the program
 
 Run the program with `--info`:
@@ -107,6 +112,7 @@ Build configuration
   PETSc               : ON
   OpenMP              : OFF
   ...
+  max level           : 20
 ```
 
 If you built with MPI, start the program with your MPI launcher:
