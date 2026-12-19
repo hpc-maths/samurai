@@ -320,7 +320,10 @@ if(NOT SAMURAI_FLUX_CONTAINER IN_LIST FLUX_CONTAINER_LIST)
     message(FATAL_ERROR "SAMURAI_FLUX_CONTAINER must be one of: ${FLUX_CONTAINER_LIST}")
 else()
     string(TOUPPER ${SAMURAI_FLUX_CONTAINER} SAMURAI_FLUX_CONTAINER)
-    target_compile_definitions(samurai INTERFACE SAMURAI_FLUX_CONTAINER_${SAMURAI_FLUX_CONTAINER})
+    # Only for the targets of this build: an installed samurai does not export the
+    # flux container, the samuraiConfig.cmake of the consuming project defines it
+    # from its own SAMURAI_FLUX_CONTAINER.
+    target_compile_definitions(samurai INTERFACE "$<BUILD_INTERFACE:SAMURAI_FLUX_CONTAINER_${SAMURAI_FLUX_CONTAINER}>")
 endif()
 
 if(NOT SAMURAI_STATIC_MAT_CONTAINER IN_LIST STATIC_MATRIX_CONTAINER_LIST)
