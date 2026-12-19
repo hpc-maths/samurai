@@ -97,7 +97,9 @@ To give a single mesh type more levels, use `samurai::mesh_config<dim, predictio
 Set the value through this option, or as a compile definition of the whole program: every file that includes samurai must see the same value, so do not `#define SAMURAI_MAX_LEVEL` before a single `#include`.
 
 The value is a decimal integer from `0` to `30`; CMake stops on any other value.
-`30` is the bound for a domain of length 1: the integer coordinate of a cell is its position divided by its length, so on a larger domain the coordinates no longer fit in an `int` from a lower level.
+`30` is the bound for a domain one cell of level 0 wide, starting at the origin.
+The integer coordinate of a cell is its distance to the origin divided by its length: with `N` cells of level 0 between the origin and the far end of the domain, it reaches `N * 2^level`.
+The real bound therefore depends on the extent of the domain relative to the scaling factor, and on the origin, not on `SAMURAI_MAX_LEVEL` alone.
 The keys of the SFC load balancing strategy also hold 21 bits per direction in 3D, which limits the level to 21 on a domain one cell wide at level 0.
 
 ## Run the program

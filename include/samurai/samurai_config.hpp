@@ -70,8 +70,8 @@ namespace samurai
         static constexpr int prediction_stencil_radius = 1;
 
         // A cell at level l of the unit domain has an integer coordinate up to 2^l.
-        // A domain larger than the scaling factor overflows at a lower level: this
-        // check is only an upper bound.
+        // With N cells of level 0 between the origin and the far end of the domain,
+        // coordinates reach N * 2^l: this check is only an upper bound.
         static_assert(max_level < std::numeric_limits<value_t>::digits,
                       "SAMURAI_MAX_LEVEL is too large: the cell coordinates of the unit domain overflow value_t at this level");
 
