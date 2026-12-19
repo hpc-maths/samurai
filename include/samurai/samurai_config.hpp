@@ -69,11 +69,11 @@ namespace samurai
         static constexpr int graduation_width          = 1;
         static constexpr int prediction_stencil_radius = 1;
 
-        // A cell at level l of the unit domain has an integer coordinate up to 2^l.
         // With N cells of level 0 between the origin and the far end of the domain,
-        // coordinates reach N * 2^l: this check is only an upper bound.
+        // the last cell index at level l is N * 2^l - 1 and the exclusive interval
+        // end is N * 2^l. Both must fit in value_t. This check covers N = 1 only.
         static_assert(max_level < std::numeric_limits<value_t>::digits,
-                      "SAMURAI_MAX_LEVEL is too large: the cell coordinates of the unit domain overflow value_t at this level");
+                      "SAMURAI_MAX_LEVEL is too large: the interval ends of the unit domain overflow value_t at this level");
 
         static constexpr bool use_native_expand = true;
 

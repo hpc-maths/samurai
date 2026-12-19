@@ -98,7 +98,8 @@ Set the value through this option, or as a compile definition of the whole progr
 
 The value is a decimal integer from `0` to `30`; CMake stops on any other value.
 `30` is the bound for a domain one cell of level 0 wide, starting at the origin.
-The integer coordinate of a cell is its distance to the origin divided by its length: with `N` cells of level 0 between the origin and the far end of the domain, it reaches `N * 2^level`.
+The integer coordinate of a cell is its distance to the origin divided by its length: with `N` cells of level 0 between the origin and the far end of the domain, the last cell index at a given level is `N * 2^level - 1`, and the exclusive end of the interval that holds it is `N * 2^level`.
+Cell indices and interval ends are both stored in `int`, so both must fit: at level 31 on the unit domain, the last index `2^31 - 1` fits but the end `2^31` does not.
 The real bound therefore depends on the extent of the domain relative to the scaling factor, and on the origin, not on `SAMURAI_MAX_LEVEL` alone.
 The keys of the SFC load balancing strategy also hold 21 bits per direction in 3D, which limits the level to 21 on a domain one cell wide at level 0.
 
