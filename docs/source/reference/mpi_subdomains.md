@@ -222,8 +222,11 @@ Every pair of ranks is therefore a neighbour, although restricted exchanges late
 2. **Bounding-box screening.** Two ranks are candidates if their boxes overlap after expansion by the larger ghost reach, with a minimum of one maximum-level cell.
    `SubdomainBoundingBox::could_be_neighbor` evaluates integer cell gaps so that both ranks obtain exactly the same result.
    Periodic shifts by the domain extent are also tested.
-3. **Cell-based confirmation.** Each rank sends its maximum-level subdomain to its candidates.
+3. **Cell-based confirmation.** Each rank sends its subdomain to its candidates.
    A candidate remains a neighbour only if this subdomain intersects the locally expanded subdomain, or one of its periodic images.
+   The two subdomains are taken at the coarsest level whose cells are at most 1/32 of the larger ghost reach, or at the maximum level when no level is that fine.
+   The reach is a number of cells of the coarsest owned level, which is thousands of maximum-level cells when the levels are far apart: at the maximum level, the subdomain sent and its expansion would grow with it.
+   Outward projection makes a subdomain at a coarser level cover the subdomain, so no neighbour is missed, and a pair is kept in excess only when it lies beyond the reach by less than 1/16 of it.
 
 Finally, `update_neighbour_subdomain()` exchanges complete subdomain pyramids, from which each rank computes its neighbours' level boxes.
 
