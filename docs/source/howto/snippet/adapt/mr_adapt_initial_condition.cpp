@@ -1,0 +1,58 @@
+#include <cmath>
+#include <iostream>
+
+#include <samurai/field.hpp>
+#include <samurai/mr/adapt.hpp>
+#include <samurai/mr/mesh.hpp>
+#include <samurai/samurai.hpp>
+
+// Print the number of cells of each level of the mesh
+template <class Mesh>
+void print_cells_per_level(const Mesh& mesh)
+{
+    using mesh_id_t = typename Mesh::mesh_id_t;
+    for (auto l = mesh.min_level(); l <= mesh.max_level(); ++l)
+    {
+        const auto n = mesh.nb_cells(l, mesh_id_t::cells);
+        std::cout << "  level " << l << ": " << n << " cells\n";
+    }
+    const auto n = mesh.nb_cells(mesh_id_t::cells);
+    std::cout << "  total: " << n << " cells" << std::endl;
+}
+
+int main(int argc, char** argv)
+{
+    samurai::initialize("Multiresolution adaptation to an initial condition",
+                        argc,
+                        argv);
+    SAMURAI_PARSE(argc, argv);
+
+    static constexpr std::size_t dim = 2;
+
+    // Create a mesh uniform at the min level, periodic
+    samurai::Box<double, dim> box({0.0, 0.0}, {1.0, 1.0});
+    auto config = samurai::mesh_config<dim>();
+    config.min_level(3).max_level(10).start_level(3).periodic(true);
+    auto mesh = samurai::mra::make_mesh(box, config);
+
+    auto u = samurai::make_scalar_field<double>("u", mesh);
+
+    // The initial condition, as a function of a point
+    auto initial_condition = [](const auto& x)
+    {
+        const double dx = x[0] - 0.5;
+        const double dy = x[1] - 0.5;
+        return std::exp(-200. * (dx * dx + dy * dy));
+    };
+
+    // Adapt the mesh to the initial condition
+    auto MRadaptation = samurai::make_MRAdapt(u);
+    auto mra_config   = samurai::mra_config().epsilon(1e-5);
+    MRadaptation.adapt_to_initial_condition(mra_config, initial_condition);
+
+    std::cout << "After adaptation:\n";
+    print_cells_per_level(mesh);
+
+    samurai::finalize();
+    return 0;
+}

@@ -47,6 +47,21 @@ namespace samurai
             }
         }
 
+        /// The cell average of `f` over `cell`: its quadrature divided by the volume of the cell. Every
+        /// field initialised from a function computes its values here, so that they agree bit for bit.
+        template <std::size_t func_result_size, std::size_t dim, class TInterval, class Func>
+        auto average(const Cell<dim, TInterval>& cell, Func&& f) const
+        {
+            if constexpr (func_result_size == 1)
+            {
+                return quadrature<1>(cell, f) / pow(cell.length, dim);
+            }
+            else
+            {
+                return eval(quadrature<func_result_size>(cell, f) / pow(cell.length, dim));
+            }
+        }
+
       private:
 
         template <std::size_t dim, class TInterval, class FuncResultType, class Func>

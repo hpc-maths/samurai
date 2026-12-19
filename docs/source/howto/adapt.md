@@ -40,9 +40,63 @@ The example below builds a 2D mesh with levels 3 to 7, sets the field `u` to a G
 
 Give the field its values before the first adaptation.
 `samurai::mra::make_mesh` puts every cell at the maximum level, and the adaptation needs the solution there to decide which cells it can coarsen.
+If the mesh uniform at the maximum level is too large, adapt to the initial condition from a coarse mesh instead, as the next section explains.
 
 Attach the boundary conditions of the field with `samurai::make_bc` before adapting too, as the [boundary conditions how-to guide](bc.md) explains.
 Near a non-periodic boundary, the adaptation reads the ghosts outside the domain, and the boundary conditions fill them.
+
+## Adapt to the initial condition from a coarse mesh
+
+The mesh uniform at the maximum level is the largest mesh of the simulation: with a high maximum level, it may not fit in memory.
+The adaptation can skip it: build the mesh at a coarse level and give it the initial condition as a function of a point.
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
+  :language: c++
+  :start-after: // Create a mesh uniform at the min level
+  :end-before: std::cout << "After
+  :dedent:
+```
+
+1. Set `start_level` on the mesh configuration: `samurai::mra::make_mesh` puts every cell at that level instead of the maximum level.
+2. Write the initial condition as a callable that takes a point (`x[0]`, `x[1]`, ...) and returns the value there: a number for a scalar field, or one value per component for a vector field.
+3. Call `adapt_to_initial_condition` on the adaptation, with the configuration and the callable.
+
+The result is the one of the uniform mesh at the maximum level, cells and values bit for bit:
+
+- each cell of the maximum level holds the value of the initial condition at its centre;
+- each coarser cell holds the field projection of its children, the mean of their values: the initial condition is never evaluated on a coarse cell;
+- from there, the levels are coarsened one at a time, from the maximum level down, with the criterion and the graduation of `MRadaptation(mra_config)`, until each level stops changing.
+
+The criterion only reads values that depend on the initial condition and on the cell, so the result depends neither on the start level nor on the order of the computation.
+The current mesh only gives the domain.
+The call does not build the uniform mesh: it computes the finest levels one block of the domain at a time, then coarsens the mesh assembled from the blocks.
+Near a boundary, the details also read the ghosts that the boundary conditions fill, so the blocks there take a wider halo.
+
+Run the example, which builds a periodic mesh at level 3 and adapts it up to level 10 with $\epsilon = 10^{-5}$:
+
+```bash
+./mr_adapt_initial_condition
+```
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition_output.txt
+  :language: text
+```
+
+With `--start-level 10`, the same program builds the uniform mesh of $1024 \times 1024$ cells first and prints the same adapted mesh.
+
+Keep these points in mind:
+
+- The initial condition is called at the centre of every cell of the maximum level, and again in the halos of the blocks: about 1.4 times the calls of a uniform mesh in 2D. Keep it cheap, and pure: a point must give the same value at every call. Do not count on one call per cell.
+- The field passed to `make_MRAdapt` must be the only one that drives the adaptation. The other fields on the mesh are not transferred: resize them and set their values after the call.
+- The details must be absolute: with `relative_detail(true)` or `--mr-rel-detail`, which normalise them over the current mesh, the call throws `std::invalid_argument`.
+- To store cell averages instead of the values at the centres, pass a `samurai::GaussLegendre<degree>` object after the callable: `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<7>{})`. The initial condition is then called at every quadrature point, and the call takes longer.
+- The block layout, a `samurai::initial_condition_blocks` passed last, sets the memory and the time of the call, never its result. The default suits most cases; `{.level = 0}` builds the uniform mesh instead.
+  A halo smaller than the prediction stencil radius or than half the ghost width throws `std::invalid_argument` before any computation; so does, once the blocks are computed, a halo that gives a mesh that is not graded.
+  The blocks near a boundary take a halo of $2g + 1$ cells, with $g$ the ghost width, when it is wider: this bound comes from measurements on boxes, holes and re-entrant corners with Neumann and Dirichlet conditions, not from a proof.
+- `max_iterations` is not read: each level is coarsened until it stops changing. The mesh can therefore differ slightly from the one of `MRadaptation(mra_config)` from the same uniform mesh, which stops after `max_level - min_level` passes.
+- The domain is the one of the mesh, built at its start level: a box whose corners do not fall on the cells of that level is rounded to them.
+- With several MPI processes, the blocks are not implemented yet: the call builds the uniform mesh at the maximum level, each process holding the cells of its subdomain, and gives the same result whatever the number of processes. A layout with a level or a depth set throws `std::invalid_argument`.
+- On a domain periodic in some direction and with a hole, samurai applies no boundary condition on the sides of the hole in the periodic directions, which the blocks would apply: the call builds the uniform mesh there, and a layout with a level or a depth set throws `std::invalid_argument`.
 
 ## Create the adaptation
 

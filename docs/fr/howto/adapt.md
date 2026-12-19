@@ -40,9 +40,63 @@ L'exemple ci-dessous construit un maillage 2D avec les niveaux 3 à 7, donne au 
 
 Donnez ses valeurs au champ avant la première adaptation.
 `samurai::mra::make_mesh` place toutes les cellules au niveau maximal, et l'adaptation a besoin de la solution à ce niveau pour décider quelles cellules elle peut déraffiner.
+Si le maillage uniforme au niveau maximal est trop gros, adaptez plutôt le maillage à la condition initiale à partir d'un maillage grossier, comme l'explique la section suivante.
 
 Attachez aussi les conditions aux limites du champ avec `samurai::make_bc` avant d'adapter, comme l'explique le [guide pratique sur les conditions aux limites](bc.md).
 Près d'un bord non périodique, l'adaptation lit les cellules fantômes situées hors du domaine, et ce sont les conditions aux limites qui les remplissent.
+
+## Adapter à la condition initiale à partir d'un maillage grossier
+
+Le maillage uniforme au niveau maximal est le plus gros maillage de la simulation : si le niveau maximal est élevé, il peut ne pas tenir en mémoire.
+L'adaptation peut s'en passer : construisez le maillage à un niveau grossier et fournissez-lui la condition initiale sous la forme d'une fonction d'un point.
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition.cpp
+  :language: c++
+  :start-after: // Create a mesh uniform at the min level
+  :end-before: std::cout << "After
+  :dedent:
+```
+
+1. Fixez `start_level` dans la configuration du maillage : `samurai::mra::make_mesh` place alors toutes les cellules à ce niveau au lieu du niveau maximal.
+2. Écrivez la condition initiale sous la forme d'un objet appelable qui prend un point (`x[0]`, `x[1]`, ...) et renvoie la valeur en ce point : un nombre pour un champ scalaire, ou une valeur par composante pour un champ vectoriel.
+3. Appelez `adapt_to_initial_condition` sur l'adaptation, avec la configuration et l'objet appelable.
+
+Le résultat est celui qu'on obtient à partir du maillage uniforme au niveau maximal, à l'identique bit à bit pour les cellules comme pour les valeurs :
+
+- chaque cellule du niveau maximal contient la valeur de la condition initiale en son centre ;
+- chaque cellule plus grossière contient la projection de champ de ses enfants, c'est-à-dire la moyenne de leurs valeurs : la condition initiale n'est jamais évaluée sur une cellule grossière ;
+- à partir de là, les niveaux sont déraffinés un par un, du niveau maximal vers les niveaux grossiers, avec le critère et la graduation de `MRadaptation(mra_config)`, jusqu'à ce que chaque niveau ne change plus.
+
+Le critère ne lit que des valeurs qui dépendent de la condition initiale et de la cellule : le résultat ne dépend donc ni du niveau de départ ni de l'ordre du calcul.
+Le maillage courant ne sert qu'à fournir le domaine.
+L'appel ne construit pas le maillage uniforme : il calcule les niveaux les plus fins un bloc du domaine à la fois, puis déraffine le maillage assemblé à partir des blocs.
+Près d'un bord, les détails lisent aussi les cellules fantômes que remplissent les conditions aux limites : les blocs y prennent donc un halo plus large.
+
+Lancez l'exemple, qui construit un maillage périodique au niveau 3 et l'adapte jusqu'au niveau 10 avec $\epsilon = 10^{-5}$ :
+
+```bash
+./mr_adapt_initial_condition
+```
+
+```{literalinclude} snippet/adapt/mr_adapt_initial_condition_output.txt
+  :language: text
+```
+
+Avec `--start-level 10`, le même programme construit d'abord le maillage uniforme de $1024 \times 1024$ cellules et affiche le même maillage adapté.
+
+Gardez en tête les points suivants :
+
+- La condition initiale est appelée au centre de chaque cellule du niveau maximal, puis de nouveau dans les halos des blocs : cela représente environ 1,4 fois les appels d'un maillage uniforme en 2D. Elle doit rester peu coûteuse et pure : un point doit donner la même valeur à chaque appel. Ne comptez pas sur un appel par cellule.
+- Le champ passé à `make_MRAdapt` doit être le seul à piloter l'adaptation. Les autres champs du maillage ne sont pas transférés : redimensionnez-les et donnez-leur leurs valeurs après l'appel.
+- Les détails doivent être absolus : avec `relative_detail(true)` ou `--mr-rel-detail`, qui les normalisent sur le maillage courant, l'appel lève `std::invalid_argument`.
+- Pour stocker des moyennes sur les cellules plutôt que les valeurs aux centres, passez un objet `samurai::GaussLegendre<degree>` après l'objet appelable : `MRadaptation.adapt_to_initial_condition(mra_config, f, samurai::GaussLegendre<7>{})`. La condition initiale est alors appelée en chaque point de quadrature, et l'appel prend plus de temps.
+- Le découpage en blocs, un objet `samurai::initial_condition_blocks` passé en dernier, détermine la mémoire et le temps de l'appel, jamais son résultat. La valeur par défaut convient dans la plupart des cas ; `{.level = 0}` construit à la place le maillage uniforme.
+  Un halo plus petit que le rayon du stencil de prédiction ou que la moitié de la largeur de fantômes lève `std::invalid_argument` avant tout calcul ; il en va de même, une fois les blocs calculés, pour un halo qui donne un maillage non gradué.
+  Les blocs proches d'un bord prennent un halo de $2g + 1$ cellules, où $g$ est la largeur de fantômes, lorsque celui-ci est plus large : cette borne provient de mesures sur des boîtes, des trous et des coins rentrants avec des conditions de Neumann et de Dirichlet, et non d'une démonstration.
+- `max_iterations` n'est pas lu : chaque niveau est déraffiné jusqu'à ce qu'il ne change plus. Le maillage peut donc différer légèrement de celui que donne `MRadaptation(mra_config)` à partir du même maillage uniforme, qui s'arrête après `max_level - min_level` passes.
+- Le domaine est celui du maillage, construit à son niveau de départ : une boîte dont les coins ne tombent pas sur les cellules de ce niveau est arrondie à ces cellules.
+- Avec plusieurs processus MPI, les blocs ne sont pas encore implémentés : l'appel construit le maillage uniforme au niveau maximal, chaque processus détenant les cellules de son sous-domaine, et donne le même résultat quel que soit le nombre de processus. Un découpage qui fixe un niveau ou une profondeur lève `std::invalid_argument`.
+- Sur un domaine périodique dans au moins une direction et percé d'un trou, samurai n'applique aucune condition aux limites sur les côtés du trou dans les directions périodiques, alors que les blocs en appliqueraient : l'appel construit alors le maillage uniforme, et un découpage qui fixe un niveau ou une profondeur lève `std::invalid_argument`.
 
 ## Créer l'adaptation
 

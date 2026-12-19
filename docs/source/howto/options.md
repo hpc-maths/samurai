@@ -64,7 +64,7 @@ The command-line value replaces the maximum level set in the code:
 | --- | --- | --- |
 | `--min-level` | integer | Minimum level of the mesh. Overrides `mesh_config::min_level`. |
 | `--max-level` | integer | Maximum level of the mesh. Overrides `mesh_config::max_level`. |
-| `--start-level` | integer | Start level of an AMR mesh. Overrides `mesh_config::start_level`, which defaults to the maximum level. A multiresolution mesh always starts at its maximum level and ignores this option. |
+| `--start-level` | integer | Level of the cells of the initial mesh. Overrides `mesh_config::start_level`, which defaults to the maximum level. A multiresolution mesh started below its maximum level is adapted with `adapt_to_initial_condition` (see the [adaptation how-to guide](adapt.md)). |
 | `--graduation-width` | integer | Graduation width of the mesh. Overrides `mesh_config::graduation_width`. |
 | `--max-stencil-radius` | integer | Largest stencil radius of the numerical scheme. Overrides `mesh_config::max_stencil_radius`. |
 | `--load-balancing-at` | integer, default 0 | With MPI, rebalances the mesh every N multiresolution adaptations. 0 turns load balancing off. |
