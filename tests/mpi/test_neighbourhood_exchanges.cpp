@@ -4,6 +4,7 @@
 // The exchanges restricted to the neighbourhood: the boxes the ranks decide from, the meshes they
 // send each other, the plan of the ghost exchanges, and load balancing on top of them.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -35,6 +36,7 @@
 #include <samurai/stencil_field.hpp>
 #include <samurai/tables.hpp>
 
+#include "lambda_strategy.hpp"
 #include "mpi_test_utils.hpp"
 
 namespace mpi = boost::mpi;
@@ -438,6 +440,106 @@ namespace samurai
         auto wide_config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(radius).disable_args_parse();
         auto wide_mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), wide_config);
         EXPECT_TRUE_ALL_RANKS(neighbourhood_summary(mesh) == neighbourhood_summary(wide_mesh));
+    }
+
+    // The neighbours are the ranks whose subdomain is closer than the largest of the two ghost reaches.
+    // With levels far apart the reach, counted in cells of the coarsest level of a rank, is many cells
+    // of the max level, and the neighbourhood is found on the subdomains seen at a coarser level: it
+    // misses no rank within the reach, and keeps none beyond the reach by more than 1/16 of it.
+    //
+    // The mesh is refined to level 9 along a vertical band and is at level 5 away from it, so that the
+    // reach of every rank is 12 cells of level 5, 192 rows of level 9. The first rank holds the rows
+    // below 97 and the last one the right half of the rows from 303 on: they are 206 rows apart, more
+    // than 17/16 of the reach. Their boundaries follow the rows of level 9 in the band, which are not
+    // aligned with the cells of level 5: seen at level 5 the two ranks would be 176 rows apart, and
+    // taken for neighbours. The first rank also holds a strip along the left side, far from the last
+    // rank, which brings the boxes of the two ranks within the reach: the decision is left to the
+    // subdomains.
+    TEST_F(neighbourhood_exchanges, neighbours_are_the_ranks_within_the_ghost_reach_when_the_levels_are_far_apart)
+    {
+        mpi::communicator world;
+        constexpr std::size_t min_level = 5;
+        constexpr std::size_t max_level = 9;
+        constexpr double rows           = 1 << max_level;
+
+        auto mesh  = make_mesh(min_level, max_level);
+        auto u     = make_scalar_field<double>("u", mesh);
+        auto adapt = make_MRAdapt(u);
+        for (int k = 0; k < 4; ++k)
+        {
+            u.resize();
+            for_each_cell(mesh,
+                          [&](const auto& cell)
+                          {
+                              u[cell] = std::abs(cell.center(0) - 0.5) < 0.05 ? 1. : 0.;
+                          });
+            adapt(mra_config().epsilon(1e-2));
+        }
+        auto balancer = load_balancing::make_load_balancer(
+            load_balancing::LoadBalanceConfig{},
+            samurai_test::LambdaStrategy{[&](const auto& cell, int, int size)
+                                         {
+                                             const double row = cell.center(1) * rows;
+                                             const double x   = cell.center(0);
+                                             if (row < 97 || (x < 1. / 32 && row < 200) || size == 1)
+                                             {
+                                                 return 0;
+                                             }
+                                             if ((row > 303 && x > 0.5) || size == 2)
+                                             {
+                                                 return size - 1;
+                                             }
+                                             // the ranks in between share the middle, in columns
+                                             const auto column = static_cast<int>(x * (size - 2));
+                                             return 1 + std::min(column, size - 3);
+                                         }});
+        balancer.load_balance(load_balancing::weight::uniform(), u);
+        const auto& balanced = u.mesh();
+
+        std::vector<mesh_t::lca_type> subdomains;
+        std::vector<double> reaches;
+        mpi::all_gather(world, balanced.subdomain(), subdomains);
+        mpi::all_gather(world, balanced.ghost_physical_reach(), reaches);
+        const double dx = balanced.cell_length(max_level);
+        EXPECT_TRUE_ALL_RANKS(balanced.ghost_physical_reach() == 192 * dx);
+
+        // the ranks whose subdomain is less than `factor` times the reach away, at the max level
+        const auto ranks_within = [&](double factor)
+        {
+            std::vector<int> ranks;
+            const auto me = static_cast<std::size_t>(world.rank());
+            for (std::size_t other = 0; other < subdomains.size(); ++other)
+            {
+                if (other == me)
+                {
+                    continue;
+                }
+                const int width = static_cast<int>(std::ceil(factor * std::max(reaches[me], reaches[other]) / dx));
+                if (!intersection(nestedExpand(subdomains[me], width), subdomains[other]).empty())
+                {
+                    ranks.push_back(static_cast<int>(other));
+                }
+            }
+            return ranks;
+        };
+        std::vector<int> found;
+        for (const auto& neighbour : balanced.mpi_neighbourhood())
+        {
+            found.push_back(neighbour.rank);
+        }
+        std::sort(found.begin(), found.end());
+        const auto within_reach = ranks_within(1.);
+        const auto a_bit_beyond = ranks_within(1. + 1. / 16);
+
+        EXPECT_TRUE_ALL_RANKS(std::includes(found.begin(), found.end(), within_reach.begin(), within_reach.end()));
+        EXPECT_TRUE_ALL_RANKS(std::includes(a_bit_beyond.begin(), a_bit_beyond.end(), found.begin(), found.end()));
+        // the test is not empty: the first and the last ranks are not neighbours
+        if (world.size() >= 3)
+        {
+            const bool first_or_last = world.rank() == 0 || world.rank() == world.size() - 1;
+            const int other_end      = world.rank() == 0 ? world.size() - 1 : 0;
+            EXPECT_TRUE_ALL_RANKS(!first_or_last || !std::binary_search(a_bit_beyond.begin(), a_bit_beyond.end(), other_end));
+        }
     }
 
     // The boxes, the plan and what the rank holds of its neighbours follow the mesh through a swap
