@@ -44,9 +44,9 @@ L'adaptation l'appelle lorsque le programme est lancé avec `--refine-boundary`.
 Un appel à l'objet `samurai::Adapt` répète le marquage et la mise à jour du maillage au plus `min(max_iterations, max_level - min_level)` fois, et s'arrête dès que le maillage ne change plus.
 Les champs passés après la configuration suivent le nouveau maillage sans piloter l'adaptation.
 La surcharge qui prend `eps` et `regularity` sous forme de nombres est dépréciée.
-`adapt_to_initial_condition` construit le maillage adapté d'une condition initiale, donnée comme une fonction d'un point : le résultat est celui du maillage uniforme qui contient les moyennes de la condition initiale sur les cellules, déraffiné d'un niveau à la fois depuis le plus fin, identique bit à bit pour les cellules comme pour les valeurs.
-Sur un domaine périodique dans toutes les directions et sans trou, elle calcule les niveaux les plus fins un bloc à la fois au lieu de stocker le maillage uniforme ; `samurai::initial_condition_blocks` fixe les blocs, qui modifient la mémoire et le temps de l'appel, jamais son résultat.
-Sur tout autre domaine, elle construit le maillage uniforme au niveau maximal.
+`adapt_to_initial_condition` construit le maillage adapté d'une condition initiale, donnée comme une fonction d'un point : le résultat est celui du maillage uniforme qui contient les valeurs de la condition initiale aux centres des cellules, ou ses moyennes sur les cellules calculées avec une quadrature `samurai::GaussLegendre`, déraffiné d'un niveau à la fois depuis le plus fin, identique bit à bit pour les cellules comme pour les valeurs.
+Elle calcule les niveaux les plus fins un bloc à la fois au lieu de stocker le maillage uniforme ; `samurai::initial_condition_blocks` fixe les blocs, qui modifient la mémoire et le temps de l'appel, jamais son résultat.
+Avec plusieurs processus MPI, ainsi que sur un domaine périodique dans au moins une direction et percé d'un trou, elle construit à la place le maillage uniforme au niveau maximal.
 
 ```{doxygenstruct} samurai::initial_condition_blocks
 :members:
