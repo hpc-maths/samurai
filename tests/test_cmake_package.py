@@ -30,13 +30,35 @@ def install_samurai(tmp_path_factory, *options):
     return prefix
 
 
+# Included by the consuming project after project(): writes the path of its
+# program, which depends on the generator and the platform.
+PROGRAM_PATH = """file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/program-$<CONFIG>.txt" CONTENT "$<TARGET_FILE:my_executable>")\n"""
+
+
+def configure_consumer(prefix, build, *options):
+    build.mkdir(parents=True, exist_ok=True)
+    include = build / "program-path.cmake"
+    include.write_text(PROGRAM_PATH)
+    return run(
+        "cmake",
+        "-S",
+        str(CONSUMER),
+        "-B",
+        str(build),
+        f"-DCMAKE_PREFIX_PATH={prefix}",
+        f"-DCMAKE_PROJECT_INCLUDE={include}",
+        "-DCMAKE_BUILD_TYPE=Release",
+        *options,
+    )
+
+
 def build_consumer(prefix, build, *options):
     """Configure and build the consuming project; return its program."""
-    result = run("cmake", "-S", str(CONSUMER), "-B", str(build), f"-DCMAKE_PREFIX_PATH={prefix}", *options)
+    result = configure_consumer(prefix, build, *options)
     assert result.returncode == 0, result.stdout + result.stderr
-    result = run("cmake", "--build", str(build), "--target", "my_executable")
+    result = run("cmake", "--build", str(build), "--config", "Release", "--target", "my_executable")
     assert result.returncode == 0, result.stdout + result.stderr
-    return build / "my_executable"
+    return Path((build / "program-Release.txt").read_text())
 
 
 def build_configuration(program, *names):
@@ -68,6 +90,25 @@ def test_consumer_chooses_its_features(installed_with_array_and_nan_checks, tmp_
         "-DSAMURAI_CHECK_NAN=ON",
     )
     assert build_configuration(program, "flux container", "NaN checks") == {"flux container": "array", "NaN checks": "ON"}
+
+
+# The graph partitioners need MPI: both the samurai build and its package say so
+# before looking for the partitioner.
+PARTITIONERS = ("SAMURAI_WITH_PARMETIS", "SAMURAI_WITH_PTSCOTCH")
+
+
+@pytest.mark.parametrize("option", PARTITIONERS)
+def test_samurai_build_refuses_a_partitioner_without_mpi(option, tmp_path):
+    result = run("cmake", "-S", str(ROOT), "-B", str(tmp_path), "-DSAMURAI_EMBED_GIT_SHA=OFF", f"-D{option}=ON")
+    assert result.returncode != 0
+    assert f"{option}=ON needs WITH_MPI=ON" in result.stderr
+
+
+@pytest.mark.parametrize("option", PARTITIONERS)
+def test_consumer_refuses_a_partitioner_without_mpi(installed_with_array_and_nan_checks, option, tmp_path):
+    result = configure_consumer(installed_with_array_and_nan_checks, tmp_path, f"-D{option}=ON")
+    assert result.returncode != 0
+    assert f"{option}=ON needs SAMURAI_WITH_MPI=ON" in result.stderr
 
 
 # Installing samurai with MPI needs Boost.MPI, a parallel HDF5, ParMETIS and

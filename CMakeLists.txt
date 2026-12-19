@@ -242,6 +242,9 @@ endif()
 
 # Optional: ParMETIS graph partitioner
 option(SAMURAI_WITH_PARMETIS "Enable ParMETIS-based load balancing strategy" OFF)
+if(SAMURAI_WITH_PARMETIS AND NOT WITH_MPI)
+  message(FATAL_ERROR "SAMURAI_WITH_PARMETIS=ON needs WITH_MPI=ON")
+endif()
 if(SAMURAI_WITH_PARMETIS)
   find_package(ParMETIS REQUIRED)
   target_link_libraries(samurai INTERFACE "$<BUILD_INTERFACE:ParMETIS::ParMETIS;ParMETIS::Metis>")
@@ -250,6 +253,9 @@ endif()
 
 # Optional: PT-Scotch graph partitioner
 option(SAMURAI_WITH_PTSCOTCH "Enable PT-Scotch-based load balancing strategy" OFF)
+if(SAMURAI_WITH_PTSCOTCH AND NOT WITH_MPI)
+  message(FATAL_ERROR "SAMURAI_WITH_PTSCOTCH=ON needs WITH_MPI=ON")
+endif()
 if(SAMURAI_WITH_PTSCOTCH)
   find_package(PTScotch REQUIRED)
   target_link_libraries(samurai INTERFACE "$<BUILD_INTERFACE:PTScotch::PTScotch;PTScotch::Scotch>")
