@@ -101,7 +101,8 @@ La valeur est un entier décimal de `0` à `30` ; CMake s'arrête sur toute autr
 La coordonnée entière d'une cellule est sa distance à l'origine divisée par sa longueur : avec `N` cellules de niveau 0 entre l'origine et l'extrémité du domaine, le dernier indice de cellule à un niveau donné est `N * 2^level - 1`, et la borne exclue de l'intervalle qui le contient est `N * 2^level`.
 Les indices de cellules et les bornes d'intervalles sont tous deux stockés dans un `int`, et doivent donc tous deux y tenir : au niveau 31 sur le domaine unité, le dernier indice `2^31 - 1` tient mais la borne `2^31` ne tient pas.
 La borne réelle dépend donc de l'étendue du domaine rapportée au facteur d'échelle, et de l'origine, pas de `SAMURAI_MAX_LEVEL` seul.
-Les clés de la stratégie d'équilibrage de charge SFC ne gardent par ailleurs que 21 bits par direction en 3D, ce qui limite le niveau à 21 sur un domaine large d'une cellule au niveau 0.
+samurai la vérifie à la construction du maillage, et lève `std::overflow_error` en donnant le niveau, le facteur d'échelle et l'indice qui ne tient pas.
+Les clés de la stratégie d'équilibrage de charge SFC ne gardent par ailleurs que 21 bits par direction en 3D : au-delà, la stratégie lève `std::runtime_error`.
 
 ## Exécuter le programme
 

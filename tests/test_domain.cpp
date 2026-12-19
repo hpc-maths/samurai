@@ -6,6 +6,7 @@
 #include <tuple>
 
 #include <samurai/algorithm.hpp>
+#include <samurai/amr/mesh.hpp>
 #include <samurai/mr/mesh.hpp>
 
 namespace samurai
@@ -250,5 +251,26 @@ namespace samurai
 
         const auto mesh_1d = make_test_mesh<1>();
         EXPECT_THROW(std::ignore = mesh_1d.corner(DirectionVector<1>{1}), std::invalid_argument);
+    }
+
+    // The indices of the domain must fit in int at the max level. A domain of
+    // two cells of level 0 has the interval end 2^31 at level 30.
+    TEST(domain, too_large_for_the_max_level)
+    {
+        using config_t = mesh_config<1, default_config::prediction_stencil_radius, 30>;
+        const Box<double, 1> two_cells({0.}, {2.});
+        const auto config = config_t().min_level(0).max_level(30).scaling_factor(1.).disable_args_parse();
+
+        // built at the max level, from a box or a DomainBuilder: the box does not fit
+        EXPECT_THROW(std::ignore = mra::make_mesh(two_cells, config), std::overflow_error);
+        EXPECT_THROW(std::ignore = mra::make_mesh(DomainBuilder<1>({0.}, {2.}), config), std::overflow_error);
+
+        // built at level 1, then refined to the max level: the domain does not fit
+        auto from_level_1 = config;
+        from_level_1.start_level(1);
+        EXPECT_THROW(std::ignore = amr::make_mesh(two_cells, from_level_1), std::overflow_error);
+
+        // a single cell of level 0 has the interval end 2^30 at level 30
+        EXPECT_NO_THROW(std::ignore = amr::make_mesh(Box<double, 1>({0.}, {1.}), from_level_1));
     }
 }
