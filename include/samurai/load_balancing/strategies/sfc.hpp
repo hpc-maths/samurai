@@ -29,9 +29,11 @@ namespace samurai::load_balancing
      * Global bounding box of the mesh, normalized to its max level.
      *
      * Single source of truth shared by the SFC strategy and its tests so the
-     * key normalization cannot drift apart. `minmax_indices()` is half-open
-     * (`.first` inclusive, `.second` exclusive), hence the per-dimension box
-     * size is `second - first`. The per-dimension extent lets Hilbert lay a
+     * key normalization cannot drift apart. The bounds of the domain are
+     * half-open (min inclusive, max exclusive), hence the per-dimension box
+     * size is `max - min`. With a domain, they come from the mesh, which
+     * computes them once: the domain is global and grows with the number of
+     * ranks. The per-dimension extent lets Hilbert lay a
      * generalized curve over the exact box, preserving locality on non-square
      * domains (a square mapping fractures a thin domain into islands).
      *
@@ -45,13 +47,14 @@ namespace samurai::load_balancing
         std::array<std::int64_t, dim> global_min;
         xt::xtensor_fixed<std::int64_t, xt::xshape<dim>> extent; // box size per dim, normalized to max_level
 
-        if constexpr (requires { mesh.domain(); })
+        if constexpr (requires { mesh.domain_min_indices(); })
         {
-            const auto coord_minmax = mesh.domain().minmax_indices();
+            const auto domain_min = mesh.domain_min_indices();
+            const auto domain_max = mesh.domain_max_indices();
             for (std::size_t d = 0; d < dim; ++d)
             {
-                global_min[d] = coord_minmax[d].first;
-                extent[d]     = coord_minmax[d].second - global_min[d]; // >= 1
+                global_min[d] = domain_min[d];
+                extent[d]     = domain_max[d] - global_min[d]; // >= 1
             }
         }
         else

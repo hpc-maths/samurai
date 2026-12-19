@@ -487,7 +487,10 @@ namespace samurai
         }
     }
 
+    // The translation, in cells of `level`, across the domain along the direction d. It scans
+    // `domain`, the domain at its finest level, at every call.
     template <class LCA>
+    [[deprecated("Use mesh.periodic_shift(level, d), which does not scan the domain.")]]
     auto get_periodic_shift(const LCA& domain, std::size_t level, std::size_t d)
     {
         static constexpr std::size_t dim = LCA::dim;

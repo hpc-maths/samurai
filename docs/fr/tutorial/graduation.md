@@ -53,6 +53,7 @@ Ces tutoriels montrent le fonctionnement d'une graduation.
 Dans votre propre code, utilisez les fonctions de `samurai/algorithm/graduation.hpp` :
 
 - `samurai::make_graduation(ca)` gradue sur place un {cpp:class}`samurai::CellArray`. Son second argument est la largeur de graduation, 1 par défaut.
+- `samurai::make_graduation(ca, mesh)` gradue `ca` sur le domaine d'un maillage, avec la largeur de graduation, la périodicité, le rayon du stencil et les voisins MPI de ce maillage. Utilisez-la de préférence lorsque vous disposez d'un maillage : elle lit l'étendue du domaine dans le maillage, alors que la surcharge qui prend la pyramide du domaine parcourt le niveau le plus fin du domaine lorsqu'une direction est périodique.
 - {cpp:func}`samurai::graduation` prend un champ de marqueurs d'un maillage AMR, rempli de valeurs `samurai::CellFlag`, et un stencil de directions. Elle modifie les marqueurs pour que le maillage construit à partir d'eux soit gradué, comme dans le cas 3. Les démos AMR, comme `demos/FiniteVolume/AMR_Burgers_Hat.cpp`, l'appellent avant chaque mise à jour du maillage.
 - {cpp:func}`samurai::is_graduated` renvoie `true` lorsqu'un maillage ou un tableau de cellules (cell array) est gradué selon les directions du stencil passé en argument. Le stencil par défaut ne contient que les directions des axes.
   Avec ce stencil, `is_graduated` ne détecte pas un contact par un coin entre des cellules distantes de deux niveaux.

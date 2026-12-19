@@ -197,6 +197,20 @@ namespace samurai
         const lca_type& domain() const;
         const lca_type& domain(std::size_t level) const;
         const ca_type& domain_pyramid() const;
+        /// The smallest index of a cell of domain() along each direction, at max_level(): the
+        /// domain spans [domain_min_indices()[d], domain_max_indices()[d]) along d. The domain
+        /// computes it once, so that reading it does not scan the domain, which is global under
+        /// MPI. 0 for an empty domain. Returned by value: the mesh replaces its domain when it
+        /// changes (box_like(), set_origin_point(), set_scaling_factor()).
+        std::array<value_t, dim> domain_min_indices() const;
+        /// One past the largest index of a cell of domain() along each direction, at
+        /// max_level() (see domain_min_indices()). 0 for an empty domain.
+        std::array<value_t, dim> domain_max_indices() const;
+        /// The translation, in cells of `level`, that brings a cell across the domain along the
+        /// direction d, from its lower face to its upper face: the extent of the domain along d
+        /// at `level`, and 0 along the other directions. It is the period of d when d is
+        /// periodic, and does not check that it is. Requires level <= max_level() and d < dim.
+        xt::xtensor_fixed<value_t, xt::xshape<dim>> periodic_shift(std::size_t level, std::size_t d) const;
         const lca_type& subdomain() const;
         const lca_type& subdomain(std::size_t level) const;
 
@@ -1055,6 +1069,30 @@ namespace samurai
     }
 
     template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::domain_min_indices() const -> std::array<value_t, dim>
+    {
+        return m_domain->min_indices();
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::domain_max_indices() const -> std::array<value_t, dim>
+    {
+        return m_domain->max_indices();
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto
+    Mesh_base<D, Config>::periodic_shift(std::size_t level, std::size_t d) const -> xt::xtensor_fixed<value_t, xt::xshape<dim>>
+    {
+        const auto min_indices = domain_min_indices();
+        const auto max_indices = domain_max_indices();
+        xt::xtensor_fixed<value_t, xt::xshape<dim>> shift;
+        shift.fill(0);
+        shift[d] = (max_indices[d] - min_indices[d]) >> (max_level() - level);
+        return shift;
+    }
+
+    template <class D, class Config>
     SAMURAI_INLINE auto Mesh_base<D, Config>::subdomain() const -> const lca_type&
     {
         return m_subdomain[max_level()];
@@ -1100,17 +1138,14 @@ namespace samurai
         {
             return periods;
         }
-        const auto& finest      = domain();
-        const auto& min_indices = finest.min_indices();
-        const auto& max_indices = finest.max_indices();
         periods.resize(ca_type::max_size + 1, {0, 0, 0});
-        for (std::size_t level = 0; level <= std::min<std::size_t>(finest.level(), ca_type::max_size); ++level)
+        for (std::size_t level = 0; level <= std::min<std::size_t>(max_level(), ca_type::max_size); ++level)
         {
             for (std::size_t d = 0; d < dim; ++d)
             {
                 if (is_periodic(d))
                 {
-                    periods[level][d] = static_cast<long long>((max_indices[d] - min_indices[d]) >> (finest.level() - level));
+                    periods[level][d] = static_cast<long long>(periodic_shift(level, d)[d]);
                 }
             }
         }
@@ -2070,12 +2105,13 @@ namespace samurai
 
         mpi::wait_all(requests.begin(), requests.end());
 
-        auto directions     = detail::get_periodic_directions(m_config.periodic());
-        auto minmax_indices = domain().minmax_indices();
+        auto directions       = detail::get_periodic_directions(m_config.periodic());
+        const auto domain_min = domain_min_indices();
+        const auto domain_max = domain_max_indices();
         xt::xtensor_fixed<value_t, xt::xshape<dim>> domain_size;
         for (std::size_t d = 0; d < dim; ++d)
         {
-            domain_size[d] = minmax_indices[d].second - minmax_indices[d].first;
+            domain_size[d] = domain_max[d] - domain_min[d];
         }
 
         // Verify candidates with precise interval algebra

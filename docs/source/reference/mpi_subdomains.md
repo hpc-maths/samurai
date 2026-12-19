@@ -398,7 +398,7 @@ One multiresolution adaptation iteration, `Adapt::harten`, performs these steps:
 1. Update ghosts of the adapted fields with `update_ghost_mr`.
 2. Compute details and tags locally.
    During detail tagging and final tag propagation, `update_tag_subdomains` exchanges interface tags from the plan: first with overwrite semantics (`erase = true`), then with a bitwise OR to merge contributions.
-3. Build the new local cells and grade them with `make_graduation(..., mesh.neighbourhood_scope())`.
+3. Build the new local cells and grade them with `make_graduation(new_cells, mesh)`, which uses `mesh.neighbourhood_scope()`.
    Graduation performs one `all_reduce` for the level range.
    From the maximum level downward, `exchange_level_mpi` sends each required region `F[l]` to active neighbours at level `l`, clipped by `cut_for`.
    For stencil radii of at least 2, boundary-contiguity exchanges and an `all_reduce` repeat until no rank changes `F[l]`.

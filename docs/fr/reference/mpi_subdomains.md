@@ -398,7 +398,7 @@ Une itération d'adaptation multirésolution, `Adapt::harten`, effectue les éta
 1. Mettre à jour les cellules fantômes des champs adaptés avec `update_ghost_mr`.
 2. Calculer localement les détails et les marqueurs.
    Pendant le marquage par les détails et la propagation finale des marqueurs, `update_tag_subdomains` échange les marqueurs d'interface à partir du plan : d'abord avec une sémantique d'écrasement (`erase = true`), puis avec un OU bit à bit pour fusionner les contributions.
-3. Construire les nouvelles cellules locales et les graduer avec `make_graduation(..., mesh.neighbourhood_scope())`.
+3. Construire les nouvelles cellules locales et les graduer avec `make_graduation(new_cells, mesh)`, qui utilise `mesh.neighbourhood_scope()`.
    La graduation effectue un unique `all_reduce` pour l'étendue des niveaux.
    Du niveau maximal vers les niveaux inférieurs, `exchange_level_mpi` envoie chaque région requise `F[l]` aux voisins actifs au niveau `l`, découpée par `cut_for`.
    Pour des rayons de stencil d'au moins 2, des échanges de contiguïté au bord et un `all_reduce` se répètent jusqu'à ce qu'aucun rang ne modifie plus `F[l]`.

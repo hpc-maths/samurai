@@ -42,8 +42,7 @@ namespace samurai
             {
                 const auto& ref = mesh[Mesh::mesh_id_t::reference];
                 const PeriodicBands<Mesh> bands(mesh, level, d);
-                bands.for_each_pair(
-                    ref,
+                bands.for_each_ghost_with_image_in(
                     ref,
                     [&](const auto& i, const auto& index, const auto& i_image, const auto& index_image)
                     {
@@ -165,7 +164,7 @@ namespace samurai
                 continue;
             }
             const detail::PeriodicBands<mesh_t> bands(mesh, level, d);
-            bands.for_each_pair(ref, ref, copy_values);
+            bands.for_each_ghost_with_image_in(ref, copy_values);
 #ifdef SAMURAI_WITH_MPI
             // These MUST be scoped to the current dimension: reusing the same
             // request vector across dimensions would call wait_all() again on
@@ -180,13 +179,12 @@ namespace samurai
             for (std::size_t k = 0; k < neighbours.size(); ++k)
             {
                 // the cells whose image is a ghost of the neighbour
-                bands.for_each_pair(neighbours[k].mesh[mesh_id_t::reference],
-                                    ref,
-                                    [&](const auto&, const auto&, const auto& i_cells, const auto& index_cells)
-                                    {
-                                        const auto& field_data = field(level, i_cells, index_cells);
-                                        std::copy(field_data.begin(), field_data.end(), std::back_inserter(field_data_out[k]));
-                                    });
+                bands.for_each_ghost_of(neighbours[k].mesh[mesh_id_t::reference],
+                                        [&](const auto&, const auto&, const auto& i_cells, const auto& index_cells)
+                                        {
+                                            const auto& field_data = field(level, i_cells, index_cells);
+                                            std::copy(field_data.begin(), field_data.end(), std::back_inserter(field_data_out[k]));
+                                        });
                 req.push_back(world.isend(neighbours[k].rank, neighbours[k].rank, field_data_out[k]));
             }
             for (const auto& neighbour : neighbours)
@@ -194,15 +192,14 @@ namespace samurai
                 world.recv(neighbour.rank, world.rank(), field_data_in);
                 auto it = field_data_in.cbegin();
                 // the ghosts whose image belongs to the neighbour
-                bands.for_each_pair(ref,
-                                    neighbour.mesh[mesh_id_t::reference],
-                                    [&](const auto& i, const auto& index, const auto&, const auto&)
-                                    {
-                                        auto ghosts  = field(level, i, index);
-                                        const auto n = std::ssize(ghosts);
-                                        std::copy(it, it + n, ghosts.begin());
-                                        it += n;
-                                    });
+                bands.for_each_ghost_with_image_in(neighbour.mesh[mesh_id_t::reference],
+                                                   [&](const auto& i, const auto& index, const auto&, const auto&)
+                                                   {
+                                                       auto ghosts  = field(level, i, index);
+                                                       const auto n = std::ssize(ghosts);
+                                                       std::copy(it, it + n, ghosts.begin());
+                                                       it += n;
+                                                   });
             }
             mpi::wait_all(req.begin(), req.end());
 #endif

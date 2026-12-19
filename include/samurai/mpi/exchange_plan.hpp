@@ -474,23 +474,21 @@ namespace samurai
                     exchange.received_periodic_ghosts[d] = record(
                         [&](auto&& emit)
                         {
-                            bands.for_each_pair(mesh[mesh_id_t::reference],
-                                                neighbour.mesh[mesh_id_t::reference],
-                                                [&](const auto& i, const auto& index, const auto&, const auto&)
-                                                {
-                                                    emit(i, index);
-                                                });
+                            bands.for_each_ghost_with_image_in(neighbour.mesh[mesh_id_t::reference],
+                                                               [&](const auto& i, const auto& index, const auto&, const auto&)
+                                                               {
+                                                                   emit(i, index);
+                                                               });
                         },
                         level);
                     exchange.sent_periodic_images[d] = record(
                         [&](auto&& emit)
                         {
-                            bands.for_each_pair(neighbour.mesh[mesh_id_t::reference],
-                                                mesh[mesh_id_t::reference],
-                                                [&](const auto&, const auto&, const auto& i_image, const auto& index_image)
-                                                {
-                                                    emit(i_image, index_image);
-                                                });
+                            bands.for_each_ghost_of(neighbour.mesh[mesh_id_t::reference],
+                                                    [&](const auto&, const auto&, const auto& i_image, const auto& index_image)
+                                                    {
+                                                        emit(i_image, index_image);
+                                                    });
                         },
                         level);
                 }
