@@ -1138,8 +1138,28 @@ namespace samurai
 
         auto shift_origin = (approx_box.min_corner() - m_origin_point);
 
-        point_t start_pt = xt::round(shift_origin / cell_length());
-        point_t end_pt   = xt::round((shift_origin + approx_box.length()) / cell_length());
+        const coords_t start = xt::round(shift_origin / cell_length());
+        const coords_t end   = xt::round((shift_origin + approx_box.length()) / cell_length());
+        // The box ends are the interval ends of this level: they must fit in value_t.
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            for (const double bound : {start[d], end[d]})
+            {
+                if (bound < static_cast<double>(std::numeric_limits<value_t>::min())
+                    || bound > static_cast<double>(std::numeric_limits<value_t>::max()))
+                {
+                    throw std::overflow_error(
+                        fmt::format("At level {} with the scaling factor {}, the box reaches the index {} in direction {}, "
+                                    "which does not fit in the cell indices. Use a lower level or a larger scaling factor.",
+                                    m_level,
+                                    m_scaling_factor,
+                                    bound,
+                                    d));
+                }
+            }
+        }
+        point_t start_pt = start;
+        point_t end_pt   = end;
         init_from_box(index_box_t{start_pt, end_pt});
     }
 

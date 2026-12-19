@@ -9,10 +9,12 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <fmt/format.h>
 #include <xtensor/containers/xfixed.hpp>
 
 #include "../../field.hpp"
@@ -69,6 +71,33 @@ namespace samurai::load_balancing
             }
         }
         return std::make_pair(global_min, extent);
+    }
+
+    /**
+     * Throw std::runtime_error if the box of sfc_normalized_box does not fit in
+     * the `Curve::max_bits(dim)` bits per direction of the keys. The extent is
+     * the same on every rank, so every rank throws.
+     */
+    template <class Curve, class Extent>
+    void sfc_check_range(const Extent& extent, std::size_t max_level)
+    {
+        const std::size_t dim     = extent.size();
+        const unsigned bits       = Curve::max_bits(dim);
+        const std::int64_t length = std::int64_t(1) << bits;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            if (extent[d] > length)
+            {
+                throw std::runtime_error(
+                    fmt::format("The SFC load balancing strategy holds {} bits per direction in {}D, but the mesh spans {} cells "
+                                "of the max level {} in direction {}. Use a lower max level or another strategy.",
+                                bits,
+                                dim,
+                                extent[d],
+                                max_level,
+                                d));
+            }
+        }
     }
 
     /**
@@ -360,6 +389,7 @@ namespace samurai::load_balancing
             // -- 1a. global bounding box (shift + per-dimension extent), shared
             // with the partition validators via sfc_normalized_box. --
             const auto [global_min, extent] = sfc_normalized_box(mesh);
+            sfc_check_range<Curve>(extent, max_level);
 
             // -- 1b/2. keys + local sort --------------------------------------------
             struct Item

@@ -1984,10 +1984,45 @@ namespace samurai
     // point: domain(level) and subdomain(level) become plain array look-ups. The range must cover 0,
     // not just [min_level(), max_level()]: update_ghost_mr_aggregated walks
     // levels down to 0 regardless of mesh.min_level().
+    namespace detail
+    {
+        /// Throw std::overflow_error if the interval ends of `reference`, refined to
+        /// `level`, do not fit in the type of the cell indices.
+        template <class LevelCellArray>
+        void check_fits_at_level(const LevelCellArray& reference, std::size_t level)
+        {
+            using value_t = typename LevelCellArray::value_t;
+            if (reference.empty() || level <= reference.level())
+            {
+                return;
+            }
+            const double factor = std::exp2(static_cast<double>(level - reference.level()));
+            const auto minmax   = reference.minmax_indices();
+            for (std::size_t d = 0; d < LevelCellArray::dim; ++d)
+            {
+                for (const double bound : {static_cast<double>(minmax[d].first) * factor, static_cast<double>(minmax[d].second) * factor})
+                {
+                    if (bound < static_cast<double>(std::numeric_limits<value_t>::min())
+                        || bound > static_cast<double>(std::numeric_limits<value_t>::max()))
+                    {
+                        throw std::overflow_error(
+                            fmt::format("At level {} with the scaling factor {}, the domain reaches the index {} in direction {}, "
+                                        "which does not fit in the cell indices. Use a lower max level or a larger scaling factor.",
+                                        level,
+                                        reference.scaling_factor(),
+                                        bound,
+                                        d));
+                    }
+                }
+            }
+        }
+    }
+
     template <class D, class Config>
     SAMURAI_INLINE void Mesh_base<D, Config>::build_pyramid(ca_type& pyramid, const lca_type& reference)
     {
         const std::size_t hi = std::max(max_level(), reference.level());
+        detail::check_fits_at_level(reference, hi);
         pyramid.clear();
         pyramid.set_origin_point(reference.origin_point());
         pyramid.set_scaling_factor(reference.scaling_factor());
