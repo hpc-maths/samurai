@@ -180,7 +180,8 @@ namespace samurai
         EXPECT_EQ(remaining, 0u) << "the fine level must be pulled into the domain corner (corner coupling)";
     }
 
-    static size_t count_intervals(size_t l, const LevelCellArray<1>& a)
+    template <std::size_t dim>
+    static size_t count_intervals(size_t l, const LevelCellArray<dim>& a)
     {
         size_t n = 0;
         self(a).on(l)(
@@ -191,10 +192,76 @@ namespace samurai
         return n;
     }
 
-    static bool same_lca(size_t l, const LevelCellArray<1>& a, const LevelCellArray<1>& b)
+    template <std::size_t dim>
+    static bool same_lca(size_t l, const LevelCellArray<dim>& a, const LevelCellArray<dim>& b)
     {
-        return count_intervals(l, LevelCellArray<1>(difference(a, b).on(l))) == 0
-            && count_intervals(l, LevelCellArray<1>(difference(b, a).on(l))) == 0;
+        return count_intervals(l, LevelCellArray<dim>(difference(a, b).on(l))) == 0
+            && count_intervals(l, LevelCellArray<dim>(difference(b, a).on(l))) == 0;
+    }
+
+    // With every direction periodic, the domain has no face: a stencil of radius 2 asks for no
+    // boundary contiguity, and the graduation is the one of radius 1, which wraps the grading
+    // of a fine corner around to the three other corners.
+    TEST(graduation, fully_periodic_radius2_has_no_boundary_contiguity)
+    {
+        constexpr size_t dim = 2;
+
+        // domain pyramid: [0, 32)^2 at level 5, down to level 0
+        CellList<dim> domain_cl;
+        for (int l = 5; l >= 0; --l)
+        {
+            const int n = 32 >> (5 - l);
+            for (int j = 0; j < n; ++j)
+            {
+                domain_cl[static_cast<std::size_t>(l)][{j}].add_interval({0, n});
+            }
+        }
+        const CellArray<dim> domain{domain_cl};
+
+        // level 3 everywhere but in the level-3 cell at the bottom-left corner, refined to level 5
+        CellList<dim> cl;
+        for (int j = 0; j < 8; ++j)
+        {
+            cl[3][{j}].add_interval({j == 0 ? 1 : 0, 8});
+        }
+        for (int j = 0; j < 4; ++j)
+        {
+            cl[5][{j}].add_interval({0, 4});
+        }
+        const CellArray<dim> cells{cl};
+
+        const std::array<bool, dim> is_periodic{true, true};
+
+        struct DummyMesh
+        {
+        };
+
+        const std::vector<MPI_Subdomain<DummyMesh>> no_neighbours;
+        CellArray<dim> radius1 = cells;
+        CellArray<dim> radius2 = cells;
+        make_graduation(radius1, domain, no_neighbours, is_periodic, size_t{1}, 1);
+        make_graduation(radius2, domain, no_neighbours, is_periodic, size_t{1}, 2);
+
+        for (std::size_t level = 0; level <= CellArray<dim>::max_size; ++level)
+        {
+            EXPECT_TRUE(same_lca(level, radius1[level], radius2[level])) << "level " << level;
+        }
+        const auto holds = [&](std::size_t level, int i, int j)
+        {
+            CellList<dim> one;
+            one[level][{j}].add_interval({i, i + 1});
+            return !intersection(radius2[level], CellArray<dim>{one}[level]).empty();
+        };
+        // the level-3 cells at the three other corners are refined to level 4
+        for (const auto& [i, j] : {
+                 std::pair{7, 0},
+                 std::pair{0, 7},
+                 std::pair{7, 7}
+        })
+        {
+            EXPECT_FALSE(holds(3, i, j)) << "level-3 cell (" << i << ", " << j << ")";
+            EXPECT_TRUE(holds(4, 2 * i, 2 * j)) << "level-4 cell (" << 2 * i << ", " << 2 * j << ")";
+        }
     }
 
     // The fused single-pass boundary helpers (boundary_case1_cells / boundary_case2_cells)

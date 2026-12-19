@@ -164,8 +164,23 @@ namespace samurai_test
         return global;
     }
 
+    /// True when the two cell arrays hold the same cells (level-by-level double
+    /// inclusion, whatever the way their intervals are stored).
+    template <class CellArray_t>
+    bool same_cell_set(const CellArray_t& a, const CellArray_t& b)
+    {
+        for (std::size_t level = 0; level <= CellArray_t::max_size; ++level)
+        {
+            if (!samurai::difference(a[level], b[level]).empty() || !samurai::difference(b[level], a[level]).empty())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// True on every rank when the two global cell sets are identical
-    /// (level-by-level double inclusion, evaluated on rank 0 then broadcast).
+    /// (evaluated on rank 0 then broadcast).
     template <class CellArray_t>
     bool same_global_cells(const CellArray_t& before_local, const CellArray_t& after_local)
     {
@@ -175,28 +190,7 @@ namespace samurai_test
         auto before = gather_global_cells(before_local);
         auto after  = gather_global_cells(after_local);
 
-        bool ok = true;
-        if (world.rank() == 0)
-        {
-            if (before.nb_cells() != after.nb_cells())
-            {
-                ok = false;
-            }
-            else
-            {
-                const std::size_t min_level = std::min(before.min_level(), after.min_level());
-                const std::size_t max_level = std::max(before.max_level(), after.max_level());
-                for (std::size_t level = min_level; level <= max_level; ++level)
-                {
-                    if (!samurai::difference(before[level], after[level]).empty()
-                        || !samurai::difference(after[level], before[level]).empty())
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-        }
+        bool ok = world.rank() != 0 || same_cell_set(before, after);
         mpi::broadcast(world, ok, 0);
         return ok;
     }

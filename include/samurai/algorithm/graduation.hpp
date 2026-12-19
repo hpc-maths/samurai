@@ -562,16 +562,12 @@ namespace samurai
         lca_t coverage;
         if (use_coverage)
         {
-            bool first = true;
-            for (size_t l = ca.min_level(); l <= ca.max_level(); ++l)
+            // Built from the coarsest level up: what the coarser levels cover is brought one level
+            // up at a time, so that a level costs its own rows rather than those of the finest one.
+            const size_t first_level = ca.min_level();
+            for (size_t l = first_level; l <= ca.max_level(); ++l)
             {
-                if (ca[l].empty())
-                {
-                    continue;
-                }
-                lca_t projected(self(ca[l]).on(ca.max_level()));
-                coverage = first ? projected : lca_t(union_(coverage, projected));
-                first    = false;
+                coverage = l == first_level ? ca[l] : lca_t(union_(ca[l], self(coverage).on(l)));
             }
         }
         const auto clip_to_coverage = [&](lca_t&& x, size_t l) -> lca_t
@@ -581,6 +577,14 @@ namespace samurai
 
         std::array<lca_t, max_size> F;
         std::array<std::vector<lca_t>, max_size> neighbour_F;
+
+        // Without a non-periodic direction the domain has no face: the boundary contiguity has nothing to do.
+        [[maybe_unused]] const bool no_face = std::all_of(is_periodic.begin(),
+                                                          is_periodic.end(),
+                                                          [](bool b)
+                                                          {
+                                                              return b;
+                                                          });
 
         // Settle the level l of the sweep: F[l] is complete, and the neighbours' F[l] are known.
         //
@@ -611,7 +615,7 @@ namespace samurai
                 //    small R (2, 3) the 2*(R-2) term collapses to 0/2, so this floor takes over.
                 // The two terms cross at R=4; below it R wins, above it 2*(R-2) (slope 2R-4) wins.
                 const int n_contig = std::max(max_stencil_radius, 2 * (max_stencil_radius - 2));
-                if (max_stencil_radius <= 1 || domain.empty() || n_contig <= 1)
+                if (max_stencil_radius <= 1 || domain.empty() || n_contig <= 1 || no_face)
                 {
                     if (has_neighbour)
                     {
@@ -638,6 +642,13 @@ namespace samurai
                 };
                 const auto grow_F = [&](size_t ll, lca_t&& piece)
                 {
+                    if (piece.empty())
+                    {
+                        // Rounding up and clipping again would not change F[ll]: below the finest level it
+                        // is already rounded and clipped, and at the finest level the siblings of a cell
+                        // of the coverage are cells of ca[ll].
+                        return;
+                    }
                     lca_t req(union_(F[ll], piece));
                     F[ll] = (ll > min_level) ? clip_to_coverage(lca_t(self(req).on(ll - 1).on(ll)), ll)
                                              : clip_to_coverage(std::move(req), ll);
@@ -740,25 +751,43 @@ namespace samurai
             // boundary). The neighbour cells outside this subdomain are removed by the
             // coverage clip below; those within grad_width of the boundary force the local
             // boundary cells.
-            lca_t finer = F[l + 1];
+            // What the neighbours require finer is united apart, as it is small when F[l + 1] is not,
+            // and then once with F[l + 1]; most often they require nothing and F[l + 1] is not copied.
+            lca_t neighbours_finer;
             for (const auto& nf : neighbour_F[l + 1])
             {
-                // Union accumulation with a per-step lca_t reconstruction: a raw loop reads better than std::accumulate.
-                // cppcheck-suppress useStlAlgorithm
-                finer = lca_t(union_(finer, nf));
+                if (!nf.empty())
+                {
+                    neighbours_finer = neighbours_finer.empty() ? nf : lca_t(union_(neighbours_finer, nf));
+                }
             }
+            lca_t finer_with_neighbours;
+            if (!neighbours_finer.empty())
+            {
+                finer_with_neighbours = lca_t(union_(F[l + 1], neighbours_finer));
+            }
+            const lca_t& finer = neighbours_finer.empty() ? F[l + 1] : finer_with_neighbours;
 
             lca_t expanded(nestedExpand(self(finer).on(l), w));
             // Periodicity: a finer cell near a periodic boundary must also force
-            // refinement near the opposite boundary (wrapped copies of the buffer).
+            // refinement near the opposite boundary (wrapped copies of the buffer). The
+            // directions are taken one after the other: the images of the images are
+            // those through an edge or a corner.
             if (any_periodic)
             {
-                const lca_t base = expanded;
-                for (const auto& d : detail::get_periodic_directions(nb_cells_finest_level, int(domain.max_level()) - int(l), is_periodic))
+                const int delta = int(domain.max_level()) - int(l);
+                for (std::size_t d = 0; d < dim; ++d)
                 {
-                    // Union accumulation with a per-step lca_t reconstruction: a raw loop reads better than std::accumulate.
-                    // cppcheck-suppress useStlAlgorithm
-                    expanded = lca_t(union_(expanded, translate(base, d)));
+                    if (is_periodic[d])
+                    {
+                        DirectionVector<dim> backward;
+                        DirectionVector<dim> forward;
+                        backward.fill(0);
+                        forward.fill(0);
+                        backward[d] = detail::start_shift_neg(-nb_cells_finest_level[d], delta);
+                        forward[d]  = detail::start_shift_neg(nb_cells_finest_level[d], delta);
+                        expanded    = lca_t(union_(expanded, translate(expanded, backward), translate(expanded, forward)));
+                    }
                 }
             }
             lca_t req(union_(ca[l], expanded));
