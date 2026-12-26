@@ -14,6 +14,7 @@
 
 #include "../algorithm.hpp"
 #include "../mpi/exchange_plan.hpp"
+#include "../mpi/neighbour_exchange.hpp"
 #include "../periodic_bands.hpp"
 #include "../tables/entry_table.hpp"
 
@@ -153,8 +154,7 @@ namespace samurai
         auto& mesh      = field.mesh();
         const auto& ref = mesh[mesh_id_t::reference];
 #ifdef SAMURAI_WITH_MPI
-        using field_value_t = typename Field::value_type;
-        mpi::communicator world;
+        using field_value_t    = typename Field::value_type;
         const auto& neighbours = mesh.mpi_neighbourhood();
 #endif
         for (std::size_t d = 0; d < Field::dim; ++d)
@@ -166,42 +166,37 @@ namespace samurai
             const detail::PeriodicBands<mesh_t> bands(mesh, level, d);
             bands.for_each_ghost_with_image_in(ref, copy_values);
 #ifdef SAMURAI_WITH_MPI
-            // These MUST be scoped to the current dimension: reusing the same
-            // request vector across dimensions would call wait_all() again on
-            // requests already completed in the previous dimension, which is
-            // undefined for boost::mpi's serialized-vector requests and
-            // corrupts the MPI request state (intermittent hangs/crashes).
-            std::vector<mpi::request> req;
-            req.reserve(neighbours.size());
-            std::vector<std::vector<field_value_t>> field_data_out(neighbours.size());
-            std::vector<field_value_t> field_data_in;
-
-            for (std::size_t k = 0; k < neighbours.size(); ++k)
-            {
-                // the cells whose image is a ghost of the neighbour
-                bands.for_each_ghost_of(neighbours[k].mesh[mesh_id_t::reference],
-                                        [&](const auto&, const auto&, const auto& i_cells, const auto& index_cells)
-                                        {
-                                            const auto& field_data = field(level, i_cells, index_cells);
-                                            std::copy(field_data.begin(), field_data.end(), std::back_inserter(field_data_out[k]));
-                                        });
-                req.push_back(world.isend(neighbours[k].rank, neighbours[k].rank, field_data_out[k]));
-            }
-            for (const auto& neighbour : neighbours)
-            {
-                world.recv(neighbour.rank, world.rank(), field_data_in);
-                auto it = field_data_in.cbegin();
-                // the ghosts whose image belongs to the neighbour
-                bands.for_each_ghost_with_image_in(neighbour.mesh[mesh_id_t::reference],
-                                                   [&](const auto& i, const auto& index, const auto&, const auto&)
-                                                   {
-                                                       auto ghosts  = field(level, i, index);
-                                                       const auto n = std::ssize(ghosts);
-                                                       std::copy(it, it + n, ghosts.begin());
-                                                       it += n;
-                                                   });
-            }
-            mpi::wait_all(req.begin(), req.end());
+            std::vector<field_value_t> field_data;
+            detail::exchange_with_neighbours(
+                detail::world_neighbour_exchange_context(),
+                neighbours,
+                detail::NeighbourMessageTag::receiver_rank(),
+                [&](auto& oa, std::size_t k)
+                {
+                    field_data.clear();
+                    // the cells whose image is a ghost of the neighbour
+                    bands.for_each_ghost_of(neighbours[k].mesh[mesh_id_t::reference],
+                                            [&](const auto&, const auto&, const auto& i_cells, const auto& index_cells)
+                                            {
+                                                const auto& values = field(level, i_cells, index_cells);
+                                                std::copy(values.begin(), values.end(), std::back_inserter(field_data));
+                                            });
+                    oa << field_data;
+                },
+                [&](auto& ia, std::size_t k)
+                {
+                    ia >> field_data;
+                    auto it = field_data.cbegin();
+                    // the ghosts whose image belongs to the neighbour
+                    bands.for_each_ghost_with_image_in(neighbours[k].mesh[mesh_id_t::reference],
+                                                       [&](const auto& i, const auto& index, const auto&, const auto&)
+                                                       {
+                                                           auto ghosts  = field(level, i, index);
+                                                           const auto n = std::ssize(ghosts);
+                                                           std::copy(it, it + n, ghosts.begin());
+                                                           it += n;
+                                                       });
+                });
 #endif
         }
     }

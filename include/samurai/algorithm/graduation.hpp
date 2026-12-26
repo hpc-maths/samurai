@@ -22,6 +22,7 @@ namespace mpi = boost::mpi;
 #include "../cell_flag.hpp"
 #include "../concepts.hpp"
 #include "../mesh.hpp"
+#include "../mpi/neighbour_exchange.hpp"
 #include "../mpi/neighbourhood_scope.hpp"
 #include "../static_dispatch.hpp"
 #include "../stencil.hpp"
@@ -274,9 +275,6 @@ namespace samurai
         {
             return neighbour_levels;
         }
-        mpi::communicator world;
-        std::vector<mpi::request> req;
-
         // Both ranks of a pair decide from the same boxes, so that they agree on who talks to whom.
         std::vector<bool> exchanged(mpi_neighbourhood.size(), true);
         for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
@@ -288,32 +286,29 @@ namespace samurai
             }
         }
 
-        std::vector<boost::mpi::packed_oarchive::buffer_type> buffers(mpi_neighbourhood.size());
-        for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
-        {
-            if (!exchanged[k])
+        detail::exchange_with_neighbours(
+            detail::world_neighbour_exchange_context(),
+            mpi_neighbourhood,
+            detail::NeighbourMessageTag::fixed(tag),
+            [&](std::size_t k)
             {
-                continue;
-            }
-            boost::mpi::packed_oarchive oa(world, buffers[k]);
-            if (scope.is_restricted())
+                return exchanged[k];
+            },
+            [&](auto& oa, std::size_t k)
             {
-                oa << scope.cut_for(lca, mpi_neighbourhood[k].boxes, level);
-            }
-            else
+                if (scope.is_restricted())
+                {
+                    oa << scope.cut_for(lca, mpi_neighbourhood[k].boxes, level);
+                }
+                else
+                {
+                    oa << lca;
+                }
+            },
+            [&](auto& ia, std::size_t k)
             {
-                oa << lca;
-            }
-            req.push_back(world.isend(mpi_neighbourhood[k].rank, tag, buffers[k]));
-        }
-        for (std::size_t k = 0; k < mpi_neighbourhood.size(); ++k)
-        {
-            if (exchanged[k])
-            {
-                world.recv(mpi_neighbourhood[k].rank, tag, neighbour_levels[k]);
-            }
-        }
-        mpi::wait_all(req.begin(), req.end());
+                ia >> neighbour_levels[k];
+            });
 #endif // SAMURAI_WITH_MPI
         return neighbour_levels;
     }
