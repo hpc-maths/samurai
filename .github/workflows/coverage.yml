@@ -170,7 +170,7 @@ jobs:
             # Only the two reports are sent: the search for other reports and
             # the plugins (which would run gcov and coverage.py again) are off.
             - name: Upload the C++ coverage to Codecov
-              uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+              uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
               with:
                   files: coverage-reports/cpp.xml
                   flags: cpp
@@ -181,7 +181,7 @@ jobs:
                   token: ${{ secrets.CODECOV_TOKEN }}
 
             - name: Upload the Python coverage to Codecov
-              uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+              uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
               with:
                   files: coverage-reports/python.xml
                   flags: python
