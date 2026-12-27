@@ -5,10 +5,10 @@
 
 // #include <xtensor/xlayout.hpp>
 #include <xtensor/containers/xtensor.hpp>
-#include <xtensor/core/xnoalias.hpp>
 #include <xtensor/views/xview.hpp>
 
 #include "../utils.hpp"
+#include "noalias.hpp"
 
 namespace samurai
 {
@@ -144,12 +144,6 @@ namespace samurai
     auto shape(const xt::xexpression<D>& exp)
     {
         return exp.derived_cast().shape();
-    }
-
-    template <class D>
-    auto noalias(const xt::xexpression<D>& exp)
-    {
-        return xt::noalias(exp);
     }
 
     template <class T1, class T2>
