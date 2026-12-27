@@ -12,9 +12,9 @@
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/containers/xscalar.hpp>
 #include <xtensor/core/xexpression.hpp>
-#include <xtensor/core/xnoalias.hpp>
 
 #include "../field_expression.hpp"
+#include "../storage/xtensor/noalias.hpp"
 #include "../thread_blocks.hpp"
 #include "concepts.hpp"
 
@@ -133,7 +133,7 @@ namespace samurai::detail
                         const std::size_t first = t * flat_tile_size;
                         const std::size_t size  = std::min(flat_tile_size, n - first);
                         auto dest_tile          = xt::adapt(out + first, size, xt::no_ownership(), std::array<std::size_t, 1>{size});
-                        xt::noalias(dest_tile)  = flat_operand(e, first, size);
+                        noalias(dest_tile)      = flat_operand(e, first, size);
                     }
                 },
                 thread_tuning().flat_block_threshold / flat_tile_size);
