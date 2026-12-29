@@ -786,25 +786,23 @@ namespace samurai
 
     /**
      * Boundary condition as a constant
+     *
+     * One value per component, each converted to the value_type of the field.
      */
     template <template <class> class bc_type, class Field, class... T>
     auto make_bc(Field& field, typename Field::value_type v1, T... v)
     {
-        static_assert(std::is_same_v<typename Field::value_type, std::common_type_t<typename Field::value_type, T...>>,
-                      "The constant value type must be the same as the field value_type");
         static_assert(Field::n_comp == sizeof...(T) + 1,
                       "The number of constant values should be equal to the "
                       "number of components in the field");
 
         auto& mesh = detail::get_mesh(field.mesh());
-        return field.attach_bc(bc_type<Field>(mesh, ConstantBc<Field>(v1, v...)));
+        return field.attach_bc(bc_type<Field>(mesh, ConstantBc<Field>(v1, static_cast<typename Field::value_type>(v)...)));
     }
 
     template <class bc_type, class Field, class... T>
     auto make_bc(Field& field, typename Field::value_type v1, T... v)
     {
-        static_assert(std::is_same_v<typename Field::value_type, std::common_type_t<typename Field::value_type, T...>>,
-                      "The constant value type must be the same as the field value_type");
         static_assert(Field::n_comp == sizeof...(T) + 1,
                       "The number of constant values should be equal to the "
                       "number of components in the field");
@@ -812,7 +810,7 @@ namespace samurai
         using bc_impl = typename bc_type::template impl_t<Field>;
 
         auto& mesh = detail::get_mesh(field.mesh());
-        return field.attach_bc(bc_impl(mesh, ConstantBc<Field>(v1, v...)));
+        return field.attach_bc(bc_impl(mesh, ConstantBc<Field>(v1, static_cast<typename Field::value_type>(v)...)));
     }
 
 } // namespace samurai
