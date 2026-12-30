@@ -2000,20 +2000,8 @@ namespace samurai
             const auto minmax   = reference.minmax_indices();
             for (std::size_t d = 0; d < LevelCellArray::dim; ++d)
             {
-                for (const double bound : {static_cast<double>(minmax[d].first) * factor, static_cast<double>(minmax[d].second) * factor})
-                {
-                    if (bound < static_cast<double>(std::numeric_limits<value_t>::min())
-                        || bound > static_cast<double>(std::numeric_limits<value_t>::max()))
-                    {
-                        throw std::overflow_error(
-                            fmt::format("At level {} with the scaling factor {}, the domain reaches the index {} in direction {}, "
-                                        "which does not fit in the cell indices. Use a lower max level or a larger scaling factor.",
-                                        level,
-                                        reference.scaling_factor(),
-                                        bound,
-                                        d));
-                    }
-                }
+                check_cell_index<value_t>(static_cast<double>(minmax[d].first) * factor, level, reference.scaling_factor(), d);
+                check_cell_index<value_t>(static_cast<double>(minmax[d].second) * factor, level, reference.scaling_factor(), d);
             }
         }
     }

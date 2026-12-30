@@ -281,6 +281,24 @@ namespace samurai
             using pointer                   = typename index_type_iterator::pointer;
             using difference_type           = typename index_type_iterator::difference_type;
         };
+
+        /// Throw std::overflow_error if the interval end `index` of the domain in
+        /// `direction` does not fit in `value_t`, the type of the cell indices.
+        template <class value_t>
+        void check_cell_index(double index, std::size_t level, double scaling_factor, std::size_t direction)
+        {
+            if (index < static_cast<double>(std::numeric_limits<value_t>::min())
+                || index > static_cast<double>(std::numeric_limits<value_t>::max()))
+            {
+                throw std::overflow_error(
+                    fmt::format("At level {} with the scaling factor {}, the domain reaches the index {} in direction {}, "
+                                "which does not fit in the cell indices. Use a lower level or a larger scaling factor.",
+                                level,
+                                scaling_factor,
+                                index,
+                                direction));
+            }
+        }
     } // namespace detail
 
     template <class LCA, bool is_const>
@@ -1138,28 +1156,16 @@ namespace samurai
 
         auto shift_origin = (approx_box.min_corner() - m_origin_point);
 
-        const coords_t start = xt::round(shift_origin / cell_length());
-        const coords_t end   = xt::round((shift_origin + approx_box.length()) / cell_length());
+        const coords_t box_start = xt::round(shift_origin / cell_length());
+        const coords_t box_end   = xt::round((shift_origin + approx_box.length()) / cell_length());
         // The box ends are the interval ends of this level: they must fit in value_t.
         for (std::size_t d = 0; d < dim; ++d)
         {
-            for (const double bound : {start[d], end[d]})
-            {
-                if (bound < static_cast<double>(std::numeric_limits<value_t>::min())
-                    || bound > static_cast<double>(std::numeric_limits<value_t>::max()))
-                {
-                    throw std::overflow_error(
-                        fmt::format("At level {} with the scaling factor {}, the box reaches the index {} in direction {}, "
-                                    "which does not fit in the cell indices. Use a lower level or a larger scaling factor.",
-                                    m_level,
-                                    m_scaling_factor,
-                                    bound,
-                                    d));
-                }
-            }
+            detail::check_cell_index<value_t>(box_start[d], m_level, m_scaling_factor, d);
+            detail::check_cell_index<value_t>(box_end[d], m_level, m_scaling_factor, d);
         }
-        point_t start_pt = start;
-        point_t end_pt   = end;
+        point_t start_pt = box_start;
+        point_t end_pt   = box_end;
         init_from_box(index_box_t{start_pt, end_pt});
     }
 
