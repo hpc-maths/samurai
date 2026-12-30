@@ -1,6 +1,6 @@
 # Guide pratique : créer un projet CMake pour samurai
 
-Ce guide explique comment compiler votre propre programme avec CMake en l'appuyant sur une installation de samurai, comment activer les fonctionnalités optionnelles (MPI, PETSc, OpenMP, détection des NaN) et comment vérifier que la compilation les prend bien en compte.
+Ce guide explique comment compiler votre propre programme avec CMake en l'appuyant sur une installation de samurai, comment activer les fonctionnalités optionnelles (MPI, PETSc, OpenMP, partitionneurs de graphe, détection des NaN, statistiques) et comment vérifier que la compilation les prend bien en compte.
 
 ## Avant de commencer
 
@@ -66,6 +66,9 @@ Elles valent toutes `OFF` par défaut.
 | `SAMURAI_WITH_MPI` | Parallélisme en mémoire distribuée avec MPI. | Boost.MPI et Boost.Serialization, ainsi qu'un HDF5 compilé avec le support de MPI. |
 | `SAMURAI_WITH_PETSC` | Solveurs PETSc pour les schémas implicites. | PETSc, trouvé par `pkg-config` : le répertoire qui contient `PETSc.pc` doit figurer dans `PKG_CONFIG_PATH`. |
 | `SAMURAI_WITH_OPENMP` | Parallélisme en mémoire partagée avec OpenMP. | Un compilateur qui prend en charge OpenMP. |
+| `SAMURAI_WITH_PARMETIS` | La stratégie d'équilibrage de charge `Metis`. | ParMETIS et METIS, ainsi que `SAMURAI_WITH_MPI=ON`. Définissez `PARMETIS_ROOT` si CMake ne les trouve pas. |
+| `SAMURAI_WITH_PTSCOTCH` | La stratégie d'équilibrage de charge `Scotch`. | PT-Scotch, ainsi que `SAMURAI_WITH_MPI=ON`. Définissez `PTSCOTCH_ROOT` si CMake ne le trouve pas. |
+| `SAMURAI_WITH_STATS` | Les statistiques de maillage de `samurai/statistics.hpp`. | nlohmann_json. |
 | `SAMURAI_CHECK_NAN` | Mode débogage : les champs à valeurs flottantes sont remplis de NaN à leur création, et samurai affiche `NaN detected in ...` sur la sortie d'erreur dès qu'il lit une valeur NaN. | Rien. Désactivez-la pour les calculs de production : les vérifications ralentissent le programme. |
 
 Par exemple, pour compiler avec MPI et PETSc :
@@ -76,7 +79,7 @@ cmake --build build
 ```
 
 CMake affiche une ligne telle que `SAMURAI_WITH_MPI = ON` pour chaque option activée.
-Avec `SAMURAI_WITH_MPI=ON`, la configuration échoue avec le message `HDF5 is not parallel. Please install a parallel version.` si le HDF5 trouvé par CMake ne prend pas en charge MPI.
+Avec `SAMURAI_WITH_MPI=ON`, la configuration échoue avec le message `SAMURAI_WITH_MPI=ON needs a parallel HDF5, but the HDF5 found (...) is serial.` si le HDF5 trouvé par CMake ne prend pas en charge MPI.
 Le [guide d'installation](installation.md) donne la liste des paquets à installer pour le calcul parallèle.
 
 Pour fixer une option dans `CMakeLists.txt` plutôt que sur la ligne de commande, définissez-la avant `find_package` :
@@ -102,6 +105,7 @@ Vérifiez que la section `Build configuration` correspond aux options que vous a
 ```text
 Build configuration
   field container     : xtensor
+  flux container      : xtensor
   cell list container : flat_map
   MPI                 : ON
   PETSc               : ON
