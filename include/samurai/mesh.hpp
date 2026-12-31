@@ -184,6 +184,7 @@ namespace samurai
         std::size_t graduation_width() const;
         int ghost_width() const;
         int max_stencil_radius() const;
+        long long ghost_reach() const;
         double ghost_physical_reach() const;
         auto& cfg() const;
         auto& cfg();
@@ -221,7 +222,7 @@ namespace samurai
 
         // The margin, in cells of any level, of the exchanges restricted to the neighbourhood: what a
         // rank holds of a mesh never exceeds its subdomain box by more. It covers the ghost reach
-        // (2R + 4P + 4, see ghost_physical_reach()) and the graduation (2 (w + 1)), with some room.
+        // (2R + 4P + 4, see ghost_reach()) and the graduation (2 (w + 1)), with some room.
         long long neighbourhood_margin() const;
 
         // The neighbours this mesh exchanges with, and what it sends them (see NeighbourhoodScope):
@@ -934,24 +935,39 @@ namespace samurai
     }
 
     /**
+     * Reach of the ghost construction, in cells of the level of the cells that
+     * give the ghosts: cells of a level l give no ghost to a subdomain that is
+     * this number of cells of level l away from them, or farther.
+     *
+     * The bound is derived from the ghost construction of update_sub_mesh():
+     *  - scheme ghosts: the cells and the subdomain are both expanded by
+     *    R = max_stencil_radius cells at level l, hence an interaction range of
+     *    up to 2R cells of level l between real cells;
+     *  - MRA prediction ghosts (only when min_level != max_level): expansion
+     *    by P = prediction_stencil_radius cells at levels l-1 and l-2 around
+     *    the already R-expanded cells, plus the outward rounding of the
+     *    .on(l-1)/.on(l-2) projections: R + 4P + 2 cells of level l one level
+     *    below (the ghosts outside the domain are kept up to P cells from the
+     *    subdomain) and 4P + 3 two levels below.
+     * Both are bounded by 2R + 4P + 4.
+     */
+    template <class D, class Config>
+    SAMURAI_INLINE long long Mesh_base<D, Config>::ghost_reach() const
+    {
+        const int prediction_radius = (min_level() != max_level()) ? config_t::prediction_stencil_radius : 0;
+        return (2LL * max_stencil_radius()) + (4LL * prediction_radius) + 4;
+    }
+
+    /**
      * Physical reach of the ghost construction around the local cells, used by
      * find_neighbourhood() to decide which ranks must be MPI neighbours: any
      * rank owning cells closer than this distance may contribute values to our
      * ghosts (and conversely), even when a thin third subdomain lies in
      * between.
      *
-     * The bound is derived from the ghost construction of update_sub_mesh():
-     *  - scheme ghosts: both subdomains are expanded by R = max_stencil_radius
-     *    cells at level l, hence an interaction range of up to 2R cells of
-     *    level l between real cells;
-     *  - MRA prediction ghosts (only when min_level != max_level): expansion
-     *    by P = prediction_stencil_radius cells at levels l-1 and l-2 around
-     *    the already R-expanded cells, plus the outward rounding of the
-     *    .on(l-1)/.on(l-2) projections, bounded by 4P + 4 extra cells of
-     *    level l.
-     * The reach is evaluated at the coarsest level locally present (largest
-     * cells, hence the largest physical footprint). Overestimation only costs
-     * a few extra neighbours in the exchange lists.
+     * It is ghost_reach() evaluated at the coarsest level locally present
+     * (largest cells, hence the largest physical footprint). Overestimation
+     * only costs a few extra neighbours in the exchange lists.
      */
     template <class D, class Config>
     SAMURAI_INLINE double Mesh_base<D, Config>::ghost_physical_reach() const
@@ -961,10 +977,7 @@ namespace samurai
         {
             return 0.;
         }
-        const int radius          = max_stencil_radius();
-        const int prediction_size = (min_level() != max_level()) ? config_t::prediction_stencil_radius : 0;
-        const int reach           = (2 * radius) + (4 * prediction_size) + 4;
-        return reach * cell_length(my_cells.min_level());
+        return static_cast<double>(ghost_reach()) * cell_length(my_cells.min_level());
     }
 
     template <class D, class Config>

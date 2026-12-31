@@ -1,16 +1,22 @@
 // Copyright 2018-2025 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
-// MRMesh::update_sub_mesh_impl traverses a set expression on the cells of a neighbour, or on a
-// periodic image of cells, only if the box of these cells comes within the ghost reach of the box of
-// the subdomain. These tests build the same meshes with a reference that traverses every one of them,
-// under random refinement and coarsening, and check that every cell array is the same.
+// MRMesh builds its ghosts with detail::build_mr_sub_mesh, which traverses a set expression on the
+// cells of a neighbour, or on a periodic image of cells, only if detail::GhostReachFilter says that
+// these cells can give a ghost to the rank. These tests check
+//  - that the filter skips empty expressions only: the meshes are those built by the same function with
+//    a filter that skips nothing, under random refinement and coarsening;
+//  - the ghosts themselves, on small coarse/fine meshes whose ghosts are worked out by hand, since an
+//    error of build_mr_sub_mesh would be in both meshes of the comparison above;
+//  - that the filter does skip the cells that are far away.
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -27,256 +33,75 @@
 
 namespace samurai
 {
-    template <class Config>
-    class EveryExpressionMRMesh;
+    // A filter for detail::build_mr_sub_mesh with the same answer for all the cells.
+    template <bool answer>
+    struct ConstantFilter
+    {
+        template <class Shift>
+        bool own_cells_reach(std::size_t, const Shift&) const
+        {
+            return answer;
+        }
 
-    template <class Config>
-    struct get_mesh_id<EveryExpressionMRMesh<Config>>
+        template <class Shift>
+        bool neighbour_cells_reach(std::size_t, std::size_t, const Shift&) const
+        {
+            return answer;
+        }
+    };
+
+    template <class Config, class Filter>
+    class FilteredMRMesh;
+
+    template <class Config, class Filter>
+    struct get_mesh_id<FilteredMRMesh<Config, Filter>>
     {
         using type = MRMeshId;
     };
 
-    // A multiresolution mesh whose ghosts are built by traversing every set expression of the cells of
-    // the neighbours and of the periodic images, and by projecting the subdomain from its finest level
-    // in each of them: the reference the box test of MRMesh is checked against.
-    template <class Config>
-    class EveryExpressionMRMesh : public Mesh_base<EveryExpressionMRMesh<Config>, Config>
+    // A multiresolution mesh whose ghosts are built with another filter than that of MRMesh.
+    template <class Config, class Filter>
+    class FilteredMRMesh : public Mesh_base<FilteredMRMesh<Config, Filter>, Config>
     {
       public:
 
-        using base_type = Mesh_base<EveryExpressionMRMesh<Config>, Config>;
-        using self_type = EveryExpressionMRMesh<Config>;
+        using base_type = Mesh_base<FilteredMRMesh<Config, Filter>, Config>;
+        using self_type = FilteredMRMesh<Config, Filter>;
         using config_t  = Config;
-        using mesh_id_t = typename base_type::mesh_id_t;
-        using cl_type   = typename base_type::cl_type;
-        using lcl_type  = typename base_type::lcl_type;
         using ca_type   = typename base_type::ca_type;
 
         static constexpr std::size_t dim = config_t::dim;
 
-        using base_type::max_stencil_radius;
+        FilteredMRMesh() = default;
 
-        EveryExpressionMRMesh() = default;
-
-        EveryExpressionMRMesh(const Box<double, dim>& b, const config_t& config)
+        FilteredMRMesh(const Box<double, dim>& b, const config_t& config)
             : base_type(b, config)
         {
         }
 
-        EveryExpressionMRMesh(const ca_type& ca, const config_t& config)
+        FilteredMRMesh(const ca_type& ca, const config_t& config)
             : base_type(ca, config)
         {
         }
 
-        EveryExpressionMRMesh(const ca_type& ca, const self_type& ref_mesh)
+        FilteredMRMesh(const ca_type& ca, const self_type& ref_mesh)
             : base_type(ca, ref_mesh)
         {
         }
 
         void update_sub_mesh_impl()
         {
-            cl_type cell_list(this->origin_point(), this->scaling_factor());
-
-            for_each_interval(this->cells()[mesh_id_t::cells],
-                              [&](std::size_t level, const auto& interval, const auto& index_yz)
-                              {
-                                  lcl_type& lcl = cell_list[level];
-                                  static_nested_loop<dim - 1>(-max_stencil_radius(),
-                                                              max_stencil_radius() + 1,
-                                                              [&](auto stencil)
-                                                              {
-                                                                  auto index = xt::eval(index_yz + stencil);
-                                                                  lcl[index].add_interval({interval.start - max_stencil_radius(),
-                                                                                           interval.end + max_stencil_radius()});
-                                                              });
-                              });
-            this->cells()[mesh_id_t::cells_and_ghosts] = {cell_list, false};
-
-            for (auto& neighbour : this->mpi_neighbourhood())
-            {
-                for_each_level(neighbour.mesh[mesh_id_t::cells],
-                               [&](std::size_t level)
-                               {
-                                   lcl_type& lcl = cell_list[level];
-                                   auto set      = intersection(nestedExpand(neighbour.mesh[mesh_id_t::cells][level], max_stencil_radius()),
-                                                           nestedExpand(this->subdomain(level), max_stencil_radius()));
-                                   set(
-                                       [&](const auto& interval, const auto& index)
-                                       {
-                                           lcl[index].add_interval(interval);
-                                       });
-                               });
-            }
-
-            std::vector<DirectionVector<dim>> directions;
-            if (this->is_periodic())
-            {
-                std::array<int, dim> nb_cells_finest_level;
-                const auto min_indices = this->domain_min_indices();
-                const auto max_indices = this->domain_max_indices();
-                for (std::size_t d = 0; d != max_indices.size(); ++d)
-                {
-                    nb_cells_finest_level[d] = max_indices[d] - min_indices[d];
-                }
-                directions = detail::get_periodic_directions(nb_cells_finest_level, 0, this->periodicity());
-            }
-
-            auto add_periodic_cells = [&](const auto& subset, auto level)
-            {
-                lcl_type& lcl     = cell_list[level];
-                const int delta_l = int(this->domain().level() - level);
-                for (const auto& d : directions)
-                {
-                    auto set = intersection(nestedExpand(translate(subset, d >> delta_l), max_stencil_radius()),
-                                            nestedExpand(this->subdomain(level), max_stencil_radius()));
-                    set(
-                        [&](const auto& interval, const auto& index)
-                        {
-                            lcl[index].add_interval(interval);
-                        });
-                }
-            };
-            for_each_level(this->cells()[mesh_id_t::cells],
-                           [&](std::size_t level)
-                           {
-                               add_periodic_cells(this->cells()[mesh_id_t::cells][level], level);
-                           });
-            for (auto& neighbour : this->mpi_neighbourhood())
-            {
-                for_each_level(neighbour.mesh[mesh_id_t::cells],
-                               [&](std::size_t level)
-                               {
-                                   add_periodic_cells(neighbour.mesh[mesh_id_t::cells][level], level);
-                               });
-            }
-
-            if (this->max_level() != this->min_level())
-            {
-                constexpr auto pred_radius = config_t::prediction_stencil_radius;
-
-                auto add_prediction_ghosts = [&](std::size_t level, auto&& cells_below, auto&& cells_and_ghosts_below)
-                {
-                    if (level >= 1)
-                    {
-                        lcl_type& lcl_m1 = cell_list[level - 1];
-                        cells_and_ghosts_below(level - 1)(
-                            [&](const auto& interval, const auto& index_yz)
-                            {
-                                lcl_m1[index_yz].add_interval(interval);
-                            });
-                    }
-                    if (level >= 2)
-                    {
-                        lcl_type& lcl_m2 = cell_list[level - 2];
-                        cells_below(level - 2)(
-                            [&](const auto& interval, const auto& index_yz)
-                            {
-                                lcl_m2[index_yz].add_interval(interval);
-                            });
-                    }
-                };
-                // the prediction ghosts that the periodic images `cells` and `cells_and_ghosts` at `level`
-                // give in the subdomain, projected from its finest level
-                auto add_prediction_ghosts_in_subdomain = [&](std::size_t level, const auto& cells, const auto& cells_and_ghosts)
-                {
-                    add_prediction_ghosts(
-                        level,
-                        [&](std::size_t coarse_level)
-                        {
-                            return intersection(nestedExpand(cells.on(coarse_level), pred_radius), self(this->subdomain()).on(coarse_level));
-                        },
-                        [&](std::size_t coarse_level)
-                        {
-                            return intersection(nestedExpand(cells_and_ghosts.on(coarse_level), pred_radius),
-                                                self(this->subdomain()).on(coarse_level));
-                        });
-                };
-
-                for_each_level(
-                    this->cells()[mesh_id_t::cells],
-                    [&](std::size_t level)
-                    {
-                        add_prediction_ghosts(
-                            level,
-                            [&](std::size_t coarse_level)
-                            {
-                                return nestedExpand(self(this->cells()[mesh_id_t::cells][level]).on(coarse_level), pred_radius);
-                            },
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(
-                                    nestedExpand(self(this->cells()[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
-                                    nestedExpand(self(this->subdomain()).on(coarse_level), pred_radius));
-                            });
-                        const int delta_l = int(this->domain().level() - level);
-                        for (const auto& d : directions)
-                        {
-                            add_prediction_ghosts_in_subdomain(level,
-                                                               translate(this->cells()[mesh_id_t::cells][level], d >> delta_l),
-                                                               translate(this->cells()[mesh_id_t::cells_and_ghosts][level], d >> delta_l));
-                        }
-                    });
-
-                this->update_meshid_neighbour(mesh_id_t::cells_and_ghosts);
-                for (auto& neighbour : this->mpi_neighbourhood())
-                {
-                    for_each_level(neighbour.mesh[mesh_id_t::cells],
-                                   [&](std::size_t level)
-                                   {
-                                       const auto& cells            = neighbour.mesh[mesh_id_t::cells][level];
-                                       const auto& cells_and_ghosts = neighbour.mesh[mesh_id_t::cells_and_ghosts][level];
-                                       add_prediction_ghosts(
-                                           level,
-                                           [&](std::size_t coarse_level)
-                                           {
-                                               return intersection(nestedExpand(self(cells).on(coarse_level), pred_radius),
-                                                                   self(this->subdomain()).on(coarse_level));
-                                           },
-                                           [&](std::size_t coarse_level)
-                                           {
-                                               // and, outside the domain, those within the prediction radius of
-                                               // the subdomain
-                                               return intersection(
-                                                   nestedExpand(self(cells_and_ghosts).on(coarse_level), pred_radius),
-                                                   union_(self(this->subdomain()).on(coarse_level),
-                                                          difference(nestedExpand(self(this->subdomain()).on(coarse_level), pred_radius),
-                                                                     this->domain(coarse_level))));
-                                           });
-                                       const int delta_l = int(this->domain().level() - level);
-                                       for (const auto& d : directions)
-                                       {
-                                           add_prediction_ghosts_in_subdomain(level,
-                                                                              translate(cells, d >> delta_l),
-                                                                              translate(cells_and_ghosts, d >> delta_l));
-                                       }
-                                   });
-                }
-
-                this->cells()[mesh_id_t::reference] = {cell_list, false};
-
-                for_each_level(this->cells()[mesh_id_t::reference],
-                               [&](auto level)
-                               {
-                                   lcl_type& lcl = cell_list[level + 1];
-                                   lcl_type lcl_proj{level};
-                                   auto expr = intersection(this->cells()[mesh_id_t::reference][level], this->get_union()[level]);
-                                   expr(
-                                       [&](const auto& interval, const auto& index_yz)
-                                       {
-                                           static_nested_loop<dim - 1, 0, 2>(
-                                               [&](auto s)
-                                               {
-                                                   lcl[(index_yz << 1) + s].add_interval(interval << 1);
-                                               });
-                                           lcl_proj[index_yz].add_interval(interval);
-                                       });
-                                   this->cells()[mesh_id_t::reference][level + 1] = lcl;
-                                   this->cells()[mesh_id_t::proj_cells][level]    = lcl_proj;
-                               });
-            }
-            this->cells()[mesh_id_t::reference] = {cell_list, false};
+            detail::build_mr_sub_mesh(*this, Filter{});
         }
     };
+
+    // Every set expression is traversed: the reference the filter of MRMesh is checked against.
+    template <class Config>
+    using EveryExpressionMRMesh = FilteredMRMesh<Config, ConstantFilter<true>>;
+
+    // The cells of the neighbours and the periodic images are all ignored.
+    template <class Config>
+    using NoExpressionMRMesh = FilteredMRMesh<Config, ConstantFilter<false>>;
 
     namespace
     {
@@ -303,56 +128,96 @@ namespace samurai
             return static_cast<double>(h >> 11) / static_cast<double>(1ULL << 53);
         }
 
+        // The intervals of a level cell array in their storage order, as "row [start, end)".
+        template <class LevelCellArray>
+        std::vector<std::string> intervals_of(const LevelCellArray& lca)
+        {
+            std::vector<std::string> intervals;
+            for_each_interval(lca,
+                              [&](std::size_t, const auto& interval, const auto& index)
+                              {
+                                  std::string row;
+                                  for (std::size_t d = 0; d + 1 < LevelCellArray::dim; ++d)
+                                  {
+                                      row += fmt::format("{}{}", d == 0 ? "" : ", ", index[d]);
+                                  }
+                                  intervals.push_back(fmt::format("row ({}) [{}, {})", row, interval.start, interval.end));
+                              });
+            return intervals;
+        }
+
+        // The first interval that differs between two cell arrays: none when they hold the same cells.
         template <class CellArray>
-        bool same_cells(const CellArray& a, const CellArray& b)
+        std::optional<std::string> first_difference(const CellArray& actual, const CellArray& expected)
         {
             for (std::size_t level = 0; level <= CellArray::max_size; ++level)
             {
-                if (!(a[level] == b[level]))
+                if (actual[level] == expected[level])
                 {
-                    return false;
+                    continue;
                 }
+                const auto got    = intervals_of(actual[level]);
+                const auto wanted = intervals_of(expected[level]);
+                std::size_t k     = 0;
+                while (k < got.size() && k < wanted.size() && got[k] == wanted[k])
+                {
+                    ++k;
+                }
+                return fmt::format("level {}, interval {}: expected {}, got {}",
+                                   level,
+                                   k,
+                                   k < wanted.size() ? wanted[k] : "none",
+                                   k < got.size() ? got[k] : "none");
             }
-            return true;
+            return std::nullopt;
         }
 
         // What differs between two meshes: their cell arrays, those of the copies of the neighbours and
-        // the plans of the exchanges. Empty when they are the same.
+        // the plans of the exchanges, with the first interval that differs in each array. Empty when
+        // they are the same.
         template <class Mesh, class ReferenceMesh>
         std::string differences(const Mesh& mesh, const ReferenceMesh& reference)
         {
             using mesh_id_t = typename Mesh::mesh_id_t;
             std::string what;
+            const auto compare = [&](const std::string& name, const auto& actual, const auto& expected)
+            {
+                if (const auto difference = first_difference(actual, expected))
+                {
+                    what += fmt::format("\n  {}: {}", name, *difference);
+                }
+            };
             for (std::size_t id = 0; id < static_cast<std::size_t>(mesh_id_t::count); ++id)
             {
-                if (!same_cells(mesh[static_cast<mesh_id_t>(id)], reference[static_cast<mesh_id_t>(id)]))
-                {
-                    what += " " + fmt::format("{}", static_cast<mesh_id_t>(id));
-                }
+                const auto mesh_id = static_cast<mesh_id_t>(id);
+                compare(fmt::format("{}", mesh_id), mesh[mesh_id], reference[mesh_id]);
             }
-            if (!same_cells(mesh.get_union(), reference.get_union()))
-            {
-                what += " union";
-            }
+            compare("union", mesh.get_union(), reference.get_union());
             if (mesh.mpi_neighbourhood().size() != reference.mpi_neighbourhood().size())
             {
-                return what + " neighbourhood";
+                return what
+                     + fmt::format("\n  neighbourhood: expected {} ranks, got {}",
+                                   reference.mpi_neighbourhood().size(),
+                                   mesh.mpi_neighbourhood().size());
             }
             for (std::size_t k = 0; k < mesh.mpi_neighbourhood().size(); ++k)
             {
                 const auto& theirs = mesh.mpi_neighbourhood()[k];
                 const auto& ref    = reference.mpi_neighbourhood()[k];
+                if (theirs.rank != ref.rank)
+                {
+                    what += fmt::format("\n  neighbour {}: expected rank {}, got {}", k, ref.rank, theirs.rank);
+                    continue;
+                }
                 for (std::size_t id = 0; id < static_cast<std::size_t>(mesh_id_t::count); ++id)
                 {
-                    if (theirs.rank != ref.rank || !same_cells(theirs.mesh[static_cast<mesh_id_t>(id)], ref.mesh[static_cast<mesh_id_t>(id)]))
-                    {
-                        what += fmt::format(" neighbour {} {}", theirs.rank, static_cast<mesh_id_t>(id));
-                    }
+                    const auto mesh_id = static_cast<mesh_id_t>(id);
+                    compare(fmt::format("neighbour {} {}", theirs.rank, mesh_id), theirs.mesh[mesh_id], ref.mesh[mesh_id]);
                 }
             }
             if (!(mesh.exchange_plan() == reference.exchange_plan()))
             {
-                what += " exchange plan";
+                what += "\n  exchange plan";
             }
             return what;
         }
@@ -458,11 +323,11 @@ namespace samurai
 
         // Builds random meshes with MRMesh and with EveryExpressionMRMesh, adapting each from the
         // previous one, and checks that they are the same.
-        template <std::size_t dim>
+        template <std::size_t dim, int prediction_radius>
         void check_against_every_expression(const Case& c, const std::array<bool, dim>& periodic, std::uint64_t seed)
         {
             mpi::communicator world;
-            auto config = mesh_config<dim>()
+            auto config = mesh_config<dim, prediction_radius>()
                               .min_level(c.min_level)
                               .max_level(c.max_level)
                               .max_stencil_radius(c.max_stencil_radius)
@@ -522,7 +387,7 @@ namespace samurai
                 reference_t adapted_reference(cells, reference);
 
                 const std::string what = differences(adapted, adapted_reference);
-                EXPECT_TRUE(what.empty()) << "iteration " << it << ", rank " << world.rank() << ": differs in" << what;
+                EXPECT_TRUE(what.empty()) << "iteration " << it << ", rank " << world.rank() << " differs in:" << what;
                 EXPECT_TRUE_ALL_RANKS(what.empty());
                 meshes_with_neighbours += adapted.mpi_neighbourhood().empty() ? 0U : 1U;
 
@@ -536,7 +401,7 @@ namespace samurai
             }
         }
 
-        template <std::size_t dim>
+        template <std::size_t dim, int prediction_radius = 1>
         void check_periodicities(const Case& c, const std::vector<std::array<bool, dim>>& periodicities, std::uint64_t seed)
         {
             for (const auto& periodic : periodicities)
@@ -546,14 +411,60 @@ namespace samurai
                 {
                     directions += p ? "1" : "0";
                 }
-                SCOPED_TRACE(fmt::format("layout {}, periodic {}, max stencil radius {}, graduation width {}, seed {}",
+                SCOPED_TRACE(fmt::format("layout {}, periodic {}, max stencil radius {}, prediction stencil radius {}, graduation width {}, "
+                                         "levels {} to {}, seed {}",
                                          c.layout == Layout::partition ? "partition" : "boxes",
                                          directions,
                                          c.max_stencil_radius,
+                                         prediction_radius,
                                          c.graduation_width,
+                                         c.min_level,
+                                         c.max_level,
                                          seed));
-                check_against_every_expression<dim>(c, periodic, seed);
+                check_against_every_expression<dim, prediction_radius>(c, periodic, seed);
             }
+        }
+
+        // A range of cells [start, end) of one level of a 1D mesh.
+        struct Cells1D
+        {
+            std::size_t level;
+            int start;
+            int end;
+        };
+
+        // The cells of a 1D mesh of levels 3 and 4.
+        CellArray<1> cells_1d(const std::vector<Cells1D>& ranges)
+        {
+            CellList<1> cl;
+            for (const auto& range : ranges)
+            {
+                cl[range.level][{}].add_interval({range.start, range.end});
+            }
+            return CellArray<1>{cl, false};
+        }
+
+        // Stencil radius 1 and prediction stencil radius 1, between levels 3 and 4: the ghosts are few
+        // enough to be worked out by hand.
+        auto coarse_fine_config(bool periodic)
+        {
+            return mesh_config<1>()
+                .min_level(3)
+                .max_level(4)
+                .max_stencil_radius(1)
+                .graduation_width(1)
+                .periodic(std::array<bool, 1>{periodic})
+                .disable_minimal_ghost_width()
+                .disable_args_parse();
+        }
+
+        // Checks one cell array of a mesh against the cells expected.
+        template <class CellArray>
+        void expect_cells(const CellArray& actual, const std::vector<Cells1D>& expected)
+        {
+            const auto difference = first_difference(actual, cells_1d(expected));
+            EXPECT_FALSE(difference.has_value()) << difference.value_or("");
+            EXPECT_TRUE_ALL_RANKS(!difference.has_value());
         }
 
         class update_sub_mesh : public samurai_test::MpiTest
@@ -561,13 +472,174 @@ namespace samurai
         };
     }
 
+    // Two ranks, the coarse cells on rank 0 and the fine ones on rank 1. The domain is [0, 16) at level 3.
+    //
+    // level 4                    |-|-|-|-|-|-|-|-|   [16, 32)   rank 1
+    // level 3    |---|---|---|---|                   [0, 8)     rank 0
+    TEST_F(update_sub_mesh, coarse_fine_interface_between_two_ranks)
+    {
+        const mpi::communicator world;
+        if (world.size() != 2)
+        {
+            GTEST_SKIP() << "the ghosts are those of two ranks";
+        }
+        using mesh_id_t  = MRMeshId;
+        const auto cells = world.rank() == 0 ? cells_1d({
+                                                   {3, 0, 8}
+        })
+                                             : cells_1d({{4, 16, 32}});
+        const auto mesh  = mra::make_mesh(cells, coarse_fine_config(false));
+
+        if (world.rank() == 0)
+        {
+            expect_cells(mesh[mesh_id_t::cells_and_ghosts],
+                         {
+                             {3, -1, 9}
+            });
+            expect_cells(mesh[mesh_id_t::reference],
+                         {
+                             {1, -1, 3 }, // prediction of the own cells, [0, 2) expanded by 1
+                             {2, -1, 5 }, // prediction of the own cells and ghosts, within 1 cell of the subdomain
+                             {3, -1, 9 }, // the own cells and their scheme ghosts
+                             {4, 15, 17}  // scheme ghosts at the interface, from the cells of rank 1
+            });
+        }
+        else
+        {
+            expect_cells(mesh[mesh_id_t::cells_and_ghosts],
+                         {
+                             {4, 15, 33}
+            });
+            expect_cells(mesh[mesh_id_t::reference],
+                         {
+                             {1, 2,  3 }, // prediction of the cells of rank 0, in this subdomain
+                             {2, 3,  9 }, // prediction of the own cells, [4, 8) expanded by 1
+                             {3, 7,  17}, // prediction of the own cells and ghosts
+                             {4, 15, 33}  // the own cells and their scheme ghosts
+            });
+        }
+    }
+
+    // One rank, the same cells in a periodic domain: the coarse cells touch the fine ones through the
+    // wrap too.
+    TEST_F(update_sub_mesh, coarse_fine_interface_through_the_period)
+    {
+        const mpi::communicator world;
+        if (world.size() != 1)
+        {
+            GTEST_SKIP() << "the ghosts are those of one rank";
+        }
+        using mesh_id_t  = MRMeshId;
+        const auto cells = cells_1d({
+            {3, 0,  8 },
+            {4, 16, 32}
+        });
+        const auto mesh  = mra::make_mesh(cells, coarse_fine_config(true));
+        expect_cells(mesh[mesh_id_t::cells_and_ghosts],
+                     {
+                         {3, -1, 9 },
+                         {4, 15, 33}
+        });
+        expect_cells(mesh[mesh_id_t::reference],
+                     {
+                         {1, -1, 4 }, // [-1, 3) from the own cells, 3 from their image
+                         {2, -1, 9 }, // [-1, 6) from the coarse cells, [3, 9) from the fine ones
+                         {3, -1, 17}, // [6, 17) from the fine cells, [15, 17) from the image of the coarse ones
+                         {4, -1, 1 }, // from the image of the fine cells
+                         {4, 15, 33}
+        });
+    }
+
+    // The filter keeps what is near and skips what is far: the fine cells, in the middle of a periodic
+    // domain, are far from every periodic face, the coarse ones touch them.
+    TEST_F(update_sub_mesh, filter_skips_the_images_of_far_cells)
+    {
+        const mpi::communicator world;
+        // 256 cells of level 8 along each direction, the block [120, 136)^2 refined to level 9
+        constexpr std::size_t coarse = 8;
+        auto config                  = mesh_config<2>().min_level(coarse).max_level(coarse + 1).periodic(true).disable_args_parse();
+        const auto uniform           = mra::make_mesh(Box<double, 2>({0., 0.}, {1., 1.}), mesh_config(config).max_level(coarse));
+        CellList<2> cl(uniform.origin_point(), uniform.scaling_factor());
+        for_each_cell(uniform[MRMeshId::cells],
+                      [&](const auto& cell)
+                      {
+                          const auto i = cell.indices[0];
+                          const auto j = cell.indices[1];
+                          if (i >= 120 && i < 136 && j >= 120 && j < 136)
+                          {
+                              cl[coarse + 1][{2 * j}].add_interval({2 * i, 2 * i + 2});
+                              cl[coarse + 1][{2 * j + 1}].add_interval({2 * i, 2 * i + 2});
+                          }
+                          else
+                          {
+                              cl[coarse][{j}].add_point(i);
+                          }
+                      });
+        const auto mesh = mra::make_mesh(cl, config);
+        const detail::GhostReachFilter filter(mesh);
+        const auto directions = detail::periodic_directions(mesh);
+        ASSERT_EQ(directions.size(), 8U);
+
+        bool fine_images_skipped = true;
+        bool coarse_image_kept   = false;
+        for (const auto& direction : directions)
+        {
+            // the directions are given at the finest level
+            const DirectionVector<2> fine_shift   = direction;
+            const DirectionVector<2> coarse_shift = direction >> 1;
+            fine_images_skipped                   = fine_images_skipped && !filter.own_cells_reach(coarse + 1, fine_shift);
+            coarse_image_kept                     = coarse_image_kept || filter.own_cells_reach(coarse, coarse_shift);
+            for (std::size_t k = 0; k < mesh.mpi_neighbourhood().size(); ++k)
+            {
+                fine_images_skipped = fine_images_skipped && !filter.neighbour_cells_reach(k, coarse + 1, fine_shift);
+                coarse_image_kept   = coarse_image_kept || filter.neighbour_cells_reach(k, coarse, coarse_shift);
+            }
+        }
+        EXPECT_TRUE_ALL_RANKS(fine_images_skipped);
+        EXPECT_TRUE(mpi::all_reduce(world, coarse_image_kept, std::logical_or<bool>()));
+    }
+
+    // The ghosts are built from what the filter keeps: with a filter that skips everything, the mesh of
+    // coarse_fine_interface_through_the_period loses the ghosts that the periodic images give.
+    TEST_F(update_sub_mesh, skipped_cells_give_no_ghost)
+    {
+        const mpi::communicator world;
+        if (world.size() != 1)
+        {
+            GTEST_SKIP() << "without the ghosts the neighbours give, the ranks disagree on their exchanges and abort";
+        }
+        const auto cells  = cells_1d({
+            {3, 0,  8 },
+            {4, 16, 32}
+        });
+        const auto config = coarse_fine_config(true);
+        const NoExpressionMRMesh<std::decay_t<decltype(config)>> mesh(cells, detail::mr_mesh_config(config));
+        expect_cells(mesh[MRMeshId::reference],
+                     {
+                         {1, -1, 3 },
+                         {2, -1, 9 },
+                         {3, -1, 17},
+                         {4, 15, 33}
+        });
+    }
+
     TEST_F(update_sub_mesh, same_ghosts_as_every_expression_1d)
     {
         const std::vector<std::array<bool, 1>> periodicities{{false}, {true}};
         for (const int radius : {1, 2})
         {
-            check_periodicities<1>({Layout::partition, radius, 1, 2, 9, 4}, periodicities, 11);
-            check_periodicities<1>({Layout::boxes, radius, 2, 2, 9, 4}, periodicities, 12);
+            check_periodicities<1>({.layout             = Layout::partition,
+                                    .max_stencil_radius = radius,
+                                    .graduation_width   = 1,
+                                    .min_level          = 2,
+                                    .max_level          = 9,
+                                    .iterations         = 4},
+                                   periodicities,
+                                   11);
+            check_periodicities<1>(
+                {.layout = Layout::boxes, .max_stencil_radius = radius, .graduation_width = 2, .min_level = 2, .max_level = 9, .iterations = 4},
+                periodicities,
+                12);
         }
     }
 
@@ -580,8 +652,18 @@ namespace samurai
         };
         for (const int radius : {1, 2, 3})
         {
-            check_periodicities<2>({Layout::partition, radius, 1, 2, 7, 3}, periodicities, 21);
-            check_periodicities<2>({Layout::boxes, radius, 2, 2, 8, 3}, periodicities, 22);
+            check_periodicities<2>({.layout             = Layout::partition,
+                                    .max_stencil_radius = radius,
+                                    .graduation_width   = 1,
+                                    .min_level          = 2,
+                                    .max_level          = 7,
+                                    .iterations         = 3},
+                                   periodicities,
+                                   21);
+            check_periodicities<2>(
+                {.layout = Layout::boxes, .max_stencil_radius = radius, .graduation_width = 2, .min_level = 2, .max_level = 8, .iterations = 3},
+                periodicities,
+                22);
         }
     }
 
@@ -594,7 +676,59 @@ namespace samurai
         };
         for (const int radius : {1, 2})
         {
-            check_periodicities<3>({Layout::partition, radius, 1, 2, 5, 2}, periodicities, 31);
+            check_periodicities<3>({.layout             = Layout::partition,
+                                    .max_stencil_radius = radius,
+                                    .graduation_width   = 1,
+                                    .min_level          = 2,
+                                    .max_level          = 5,
+                                    .iterations         = 2},
+                                   periodicities,
+                                   31);
+        }
+    }
+
+    // The prediction ghosts reach farther with a larger prediction stencil.
+    TEST_F(update_sub_mesh, same_ghosts_as_every_expression_with_prediction_radius_2)
+    {
+        const std::vector<std::array<bool, 2>> periodicities{
+            {false, false},
+            {true,  true }
+        };
+        for (const int radius : {1, 2})
+        {
+            check_periodicities<2, 2>({.layout             = Layout::partition,
+                                       .max_stencil_radius = radius,
+                                       .graduation_width   = 2,
+                                       .min_level          = 2,
+                                       .max_level          = 7,
+                                       .iterations         = 3},
+                                      periodicities,
+                                      41);
+            check_periodicities<2, 2>(
+                {.layout = Layout::boxes, .max_stencil_radius = radius, .graduation_width = 2, .min_level = 2, .max_level = 8, .iterations = 3},
+                periodicities,
+                42);
+        }
+    }
+
+    // On a uniform mesh there is no prediction ghost, and the reach is shorter.
+    TEST_F(update_sub_mesh, same_ghosts_as_every_expression_on_a_uniform_mesh)
+    {
+        const std::vector<std::array<bool, 2>> periodicities{
+            {false, false},
+            {true,  false},
+            {true,  true }
+        };
+        for (const int radius : {1, 2, 3})
+        {
+            check_periodicities<2>({.layout             = Layout::partition,
+                                    .max_stencil_radius = radius,
+                                    .graduation_width   = 1,
+                                    .min_level          = 6,
+                                    .max_level          = 6,
+                                    .iterations         = 1},
+                                   periodicities,
+                                   51);
         }
     }
 }

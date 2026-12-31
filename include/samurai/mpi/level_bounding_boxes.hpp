@@ -37,23 +37,48 @@ namespace samurai
     /// The boxes of a subdomain, indexed by level.
     using LevelBoundingBoxes = std::vector<LevelBoundingBox>;
 
-    /// The smallest box that holds the cells of a level cell array: empty when it has no cells.
-    template <class LevelCellArray>
-    LevelBoundingBox bounding_box(const LevelCellArray& lca)
+    namespace detail
     {
-        LevelBoundingBox box;
-        if (lca.empty())
+        /// The smallest box that holds the cells of a level cell array: empty when it has no cells.
+        template <class LevelCellArray>
+        LevelBoundingBox bounding_box(const LevelCellArray& lca)
         {
+            LevelBoundingBox box;
+            if (lca.empty())
+            {
+                return box;
+            }
+            const auto lo = lca.min_indices();
+            const auto hi = lca.max_indices();
+            for (std::size_t d = 0; d < LevelCellArray::dim; ++d)
+            {
+                box.lo[d] = lo[d];
+                box.hi[d] = hi[d];
+            }
             return box;
         }
-        const auto lo = lca.min_indices();
-        const auto hi = lca.max_indices();
-        for (std::size_t d = 0; d < LevelCellArray::dim; ++d)
+
+        /// Whether the box a, translated by `shift` cells, is less than `margin` cells apart from the box
+        /// b, in each direction: with a margin of 0, whether they share a cell. False when either is
+        /// empty. Requires margin >= 0.
+        template <std::size_t dim, class Shift>
+        bool translated_box_is_near(const LevelBoundingBox& a, const Shift& shift, const LevelBoundingBox& b, long long margin)
         {
-            box.lo[d] = lo[d];
-            box.hi[d] = hi[d];
+            assert(margin >= 0 && "translated_box_is_near: negative margin");
+            if (a.empty() || b.empty())
+            {
+                return false;
+            }
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                const auto moved = static_cast<long long>(shift[d]);
+                if (a.lo[d] + moved >= b.hi[d] + margin || b.lo[d] - margin >= a.hi[d] + moved)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
-        return box;
     }
 
     /// The box of each level of a cell array: the pyramid of a subdomain, or the cells of a mesh.
@@ -63,29 +88,9 @@ namespace samurai
         LevelBoundingBoxes boxes(CellArray::max_size + 1);
         for (std::size_t level = 0; level < boxes.size(); ++level)
         {
-            boxes[level] = bounding_box(cells[level]);
+            boxes[level] = detail::bounding_box(cells[level]);
         }
         return boxes;
-    }
-
-    /// Whether the box a, translated by `shift` cells, is less than `margin` cells apart from the box
-    /// b, in each direction. False when either is empty.
-    template <std::size_t dim, class Shift>
-    bool is_near(const LevelBoundingBox& a, const Shift& shift, const LevelBoundingBox& b, long long margin)
-    {
-        if (a.empty() || b.empty())
-        {
-            return false;
-        }
-        for (std::size_t d = 0; d < dim; ++d)
-        {
-            const auto moved = static_cast<long long>(shift[d]);
-            if (a.lo[d] + moved >= b.hi[d] + margin || b.lo[d] - margin >= a.hi[d] + moved)
-            {
-                return false;
-            }
-        }
-        return true;
     }
 
     /// The period of the domain at each level, in cells of the level, in each direction: 0 in a

@@ -75,6 +75,71 @@ namespace samurai
         EXPECT_FALSE(are_near<2>(a, c, 4, 10));
     }
 
+    namespace
+    {
+        // Whether the box a, translated by (dx, dy), is near b
+        bool near(const LevelBoundingBox& a, int dx, int dy, const LevelBoundingBox& b, long long margin)
+        {
+            return detail::translated_box_is_near<2>(a, std::array<int, 2>{dx, dy}, b, margin);
+        }
+    }
+
+    // A box `margin` cells away is not near, one `margin - 1` cells away is, on both sides.
+    TEST(level_bounding_boxes, translated_box_near_up_to_the_margin)
+    {
+        const auto a = detail::bounding_box(block(4, 0, 10, 0, 10)[4]);
+        const auto b = detail::bounding_box(block(4, 100, 110, 0, 10)[4]);
+
+        // a on the left of b, translated to [85, 95): 5 cells apart
+        EXPECT_FALSE(near(a, 85, 0, b, 5));
+        EXPECT_TRUE(near(a, 86, 0, b, 5));
+        // a on the right of b, translated to [115, 125): 5 cells apart
+        EXPECT_FALSE(near(a, 115, 0, b, 5));
+        EXPECT_TRUE(near(a, 114, 0, b, 5));
+
+        // the same with b translated towards a, by negative shifts
+        EXPECT_FALSE(near(b, -85, 0, a, 5));
+        EXPECT_TRUE(near(b, -86, 0, a, 5));
+        EXPECT_FALSE(near(b, -115, 0, a, 5));
+        EXPECT_TRUE(near(b, -114, 0, a, 5));
+    }
+
+    // Boxes that touch share no cell: they are not near with a margin of 0.
+    TEST(level_bounding_boxes, translated_box_without_margin)
+    {
+        const auto a = detail::bounding_box(block(4, 0, 10, 0, 10)[4]);
+        EXPECT_TRUE(near(a, 0, 0, a, 0));
+        EXPECT_TRUE(near(a, 9, 0, a, 0));
+        EXPECT_FALSE(near(a, 10, 0, a, 0));
+        EXPECT_TRUE(near(a, 10, 0, a, 1));
+        EXPECT_TRUE(near(a, 0, -9, a, 0));
+        EXPECT_FALSE(near(a, 0, -10, a, 0));
+        EXPECT_TRUE(near(a, 0, -10, a, 1));
+    }
+
+    // Through a corner, the boxes must be near along every direction.
+    TEST(level_bounding_boxes, translated_box_near_along_every_direction)
+    {
+        const auto a = detail::bounding_box(block(4, 0, 10, 0, 10)[4]);
+        EXPECT_TRUE(near(a, 12, 12, a, 3));
+        EXPECT_FALSE(near(a, 13, 12, a, 3));
+        EXPECT_FALSE(near(a, 12, 13, a, 3));
+        EXPECT_FALSE(near(a, 13, 13, a, 3));
+        EXPECT_TRUE(near(a, -12, 12, a, 3));
+        EXPECT_FALSE(near(a, -12, 13, a, 3));
+    }
+
+    TEST(level_bounding_boxes, translated_empty_box_is_never_near)
+    {
+        const auto a = detail::bounding_box(block(4, 0, 10, 0, 10)[4]);
+        const LevelBoundingBox empty;
+        EXPECT_FALSE(near(a, 0, 0, empty, 1000));
+        EXPECT_FALSE(near(empty, 0, 0, a, 1000));
+        EXPECT_FALSE(near(empty, 0, 0, empty, 1000));
+        // the level of a cell array without cells has an empty box
+        EXPECT_TRUE(detail::bounding_box(block(4, 0, 10, 0, 10)[3]).empty());
+    }
+
     TEST(level_bounding_boxes, clip_keeps_what_is_within_the_margin)
     {
         const auto cells = block(4, 0, 20, 0, 20);
