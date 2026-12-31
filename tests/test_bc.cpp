@@ -71,6 +71,10 @@ namespace samurai
         const samurai::Array<float, 2> expected({0.5f, 0.25f});
         EXPECT_TRUE(compare(v.get_bc()[0]->constant_value(), expected));
         EXPECT_TRUE(compare(v.get_bc()[1]->constant_value(), expected));
+
+        auto w = make_vector_field<int, 2>("w", mesh);
+        make_bc<Dirichlet<1>>(w, 1, 2L);
+        EXPECT_TRUE(compare(w.get_bc()[0]->constant_value(), samurai::Array<int, 2>({1, 2})));
     }
 
     TEST(bc, scalar_function)

@@ -792,6 +792,10 @@ namespace samurai
     template <template <class> class bc_type, class Field, class... T>
     auto make_bc(Field& field, typename Field::value_type v1, T... v)
     {
+        if constexpr (std::is_integral_v<typename Field::value_type>)
+        {
+            static_assert((!std::is_floating_point_v<T> && ...), "A floating-point constant value cannot be used on a field of integers");
+        }
         static_assert(Field::n_comp == sizeof...(T) + 1,
                       "The number of constant values should be equal to the "
                       "number of components in the field");
@@ -803,6 +807,10 @@ namespace samurai
     template <class bc_type, class Field, class... T>
     auto make_bc(Field& field, typename Field::value_type v1, T... v)
     {
+        if constexpr (std::is_integral_v<typename Field::value_type>)
+        {
+            static_assert((!std::is_floating_point_v<T> && ...), "A floating-point constant value cannot be used on a field of integers");
+        }
         static_assert(Field::n_comp == sizeof...(T) + 1,
                       "The number of constant values should be equal to the "
                       "number of components in the field");
