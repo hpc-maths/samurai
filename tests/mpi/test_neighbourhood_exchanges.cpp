@@ -220,10 +220,9 @@ namespace samurai
             return ranks;
         }
 
-        // The ranks whose subdomain is less than `factor` times the largest of the two ghost reaches
-        // away, directly or through the wrap of the unit square when the mesh is periodic. Everything is
-        // compared at the max level, from the subdomains of all the ranks.
-        std::vector<int> ranks_within_reach(const mesh_t& mesh, double factor)
+        // The neighbourhood misses no rank within the reach, keeps none beyond the reach by more than
+        // 1/16 of it, and two ranks agree on whether they are neighbours.
+        void expect_neighbours_are_the_ranks_within_reach(const mesh_t& mesh)
         {
             mpi::communicator world;
             std::vector<mesh_t::lca_type> subdomains;
@@ -235,39 +234,39 @@ namespace samurai
             const int images = mesh.is_periodic() ? 1 : 0;
             const auto me    = static_cast<std::size_t>(world.rank());
 
-            std::vector<int> ranks;
-            for (std::size_t other = 0; other < subdomains.size(); ++other)
+            // The ranks whose subdomain is less than `factor` times the largest of the two ghost reaches
+            // away, directly or through the wrap of the unit square when the mesh is periodic.
+            // Everything is compared at the max level.
+            const auto ranks_within = [&](double factor)
             {
-                const double reach = factor * std::max(reaches[me], reaches[other]);
-                const int width    = static_cast<int>(std::ceil(reach / mesh.cell_length(mesh.max_level())));
-                bool within        = false;
-                for (int i = -images; i <= images; ++i)
+                std::vector<int> ranks;
+                for (std::size_t other = 0; other < subdomains.size(); ++other)
                 {
-                    for (int j = -images; j <= images; ++j)
+                    const double reach = factor * std::max(reaches[me], reaches[other]);
+                    const int width    = static_cast<int>(std::ceil(reach / mesh.cell_length(mesh.max_level())));
+                    bool within        = false;
+                    for (int i = -images; i <= images; ++i)
                     {
-                        const xt::xtensor_fixed<int, xt::xshape<dim>> shift{i * period, j * period};
-                        within = within || !intersection(nestedExpand(subdomains[me], width), translate(subdomains[other], shift)).empty();
+                        for (int j = -images; j <= images; ++j)
+                        {
+                            const xt::xtensor_fixed<int, xt::xshape<dim>> shift{i * period, j * period};
+                            within = within
+                                  || !intersection(nestedExpand(subdomains[me], width), translate(subdomains[other], shift)).empty();
+                        }
+                    }
+                    if (within && other != me)
+                    {
+                        ranks.push_back(static_cast<int>(other));
                     }
                 }
-                if (within && other != me)
-                {
-                    ranks.push_back(static_cast<int>(other));
-                }
-            }
-            return ranks;
-        }
-
-        // The neighbourhood misses no rank within the reach, keeps none beyond the reach by more than
-        // 1/16 of it, and two ranks agree on whether they are neighbours.
-        void expect_neighbours_are_the_ranks_within_reach(const mesh_t& mesh)
-        {
-            const auto found        = neighbour_ranks(mesh);
-            const auto within_reach = ranks_within_reach(mesh, 1.);
-            const auto a_bit_beyond = ranks_within_reach(mesh, 1. + 1. / 16);
+                return ranks;
+            };
+            const auto found                 = neighbour_ranks(mesh);
+            const auto within_reach          = ranks_within(1.);
+            const auto within_allowed_excess = ranks_within(1. + 1. / 16);
             EXPECT_TRUE_ALL_RANKS(std::includes(found.begin(), found.end(), within_reach.begin(), within_reach.end()));
-            EXPECT_TRUE_ALL_RANKS(std::includes(a_bit_beyond.begin(), a_bit_beyond.end(), found.begin(), found.end()));
+            EXPECT_TRUE_ALL_RANKS(std::includes(within_allowed_excess.begin(), within_allowed_excess.end(), found.begin(), found.end()));
 
-            mpi::communicator world;
             std::vector<std::vector<int>> all_found;
             mpi::all_gather(world, found, all_found);
             EXPECT_TRUE_ALL_RANKS(std::all_of(found.begin(),
@@ -292,12 +291,12 @@ namespace samurai
         // The levels of the tests of the neighbourhood with levels far apart, and the ghost reach of a
         // rank that owns cells of the coarsest one, for the default stencil radii. Lengths are counted in
         // cells of the max level.
-        constexpr std::size_t far_min_level = 5;
-        constexpr std::size_t far_max_level = 9;
-        constexpr int coarse_cell           = 1 << (far_max_level - far_min_level);
-        constexpr int coarse_columns        = 1 << far_min_level;
-        constexpr int coarse_reach          = 12 * coarse_cell;
-        constexpr int largest_excess        = coarse_reach / 16;
+        constexpr std::size_t far_min_level     = 5;
+        constexpr std::size_t far_max_level     = 9;
+        constexpr int max_cells_per_coarse_cell = 1 << (far_max_level - far_min_level);
+        constexpr int coarse_columns            = 1 << far_min_level;
+        constexpr int coarse_reach              = 12 * max_cells_per_coarse_cell;
+        constexpr int largest_excess            = coarse_reach / 16;
 
         // The centre of a cell along the direction d, in cells of the max level
         template <class Cell>
@@ -595,10 +594,11 @@ namespace samurai
         constexpr int middle     = 1 << (far_max_level - 1);
 
         static_assert(top_begin - bottom_end > coarse_reach + largest_excess, "the first and the last ranks are not neighbours");
-        static_assert((top_begin / coarse_cell - (bottom_end / coarse_cell + 1)) * coarse_cell < coarse_reach,
+        static_assert((top_begin / max_cells_per_coarse_cell - (bottom_end / max_cells_per_coarse_cell + 1)) * max_cells_per_coarse_cell
+                          < coarse_reach,
                       "they would be if the subdomains were seen at the min level");
         static_assert(top_begin - strip_end < coarse_reach, "their boxes are within the reach");
-        static_assert(middle - coarse_cell > coarse_reach + largest_excess, "the strip is beyond the reach of the last rank");
+        static_assert(middle - max_cells_per_coarse_cell > coarse_reach + largest_excess, "the strip is beyond the reach of the last rank");
 
         const auto level_of = [](int column)
         {
@@ -611,7 +611,7 @@ namespace samurai
                    {
                        const double x   = fine_center(cell, 0);
                        const double row = fine_center(cell, 1);
-                       if (row < bottom_end || (x < coarse_cell && row < strip_end))
+                       if (row < bottom_end || (x < max_cells_per_coarse_cell && row < strip_end))
                        {
                            return 0;
                        }
@@ -639,8 +639,8 @@ namespace samurai
     {
         constexpr int coarse_end = 20; // the columns below are at the min level
         constexpr int fine_begin = 26; // the columns from this one on are at the max level
-        constexpr int fine_reach = coarse_reach / coarse_cell;
-        constexpr int gap        = (fine_begin - coarse_end) * coarse_cell;
+        constexpr int fine_reach = coarse_reach / max_cells_per_coarse_cell;
+        constexpr int gap        = (fine_begin - coarse_end) * max_cells_per_coarse_cell;
         static_assert(fine_reach < gap && gap < coarse_reach);
 
         const auto level_of = [](int column)
@@ -654,11 +654,11 @@ namespace samurai
                    [](const auto& cell, int size)
                    {
                        const double x = fine_center(cell, 0);
-                       if (x < coarse_end * coarse_cell)
+                       if (x < coarse_end * max_cells_per_coarse_cell)
                        {
                            return 0;
                        }
-                       if (x > fine_begin * coarse_cell || size == 2)
+                       if (x > fine_begin * max_cells_per_coarse_cell || size == 2)
                        {
                            return size - 1;
                        }
@@ -686,8 +686,9 @@ namespace samurai
         constexpr int first_end   = 9;
         constexpr int last_begin  = 24;
         constexpr int last_end    = 27;
-        static_assert((last_begin - first_end) * coarse_cell > coarse_reach + largest_excess, "too far apart directly");
-        static_assert((first_begin + coarse_columns - last_end) * coarse_cell < coarse_reach, "within the reach through the wrap");
+        static_assert((last_begin - first_end) * max_cells_per_coarse_cell > coarse_reach + largest_excess, "too far apart directly");
+        static_assert((first_begin + coarse_columns - last_end) * max_cells_per_coarse_cell < coarse_reach,
+                      "within the reach through the wrap");
 
         auto mesh = mesh_with_levels_by_column(far_min_level,
                                                far_max_level,
