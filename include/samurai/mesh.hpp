@@ -2056,6 +2056,8 @@ namespace samurai
         auto my_bbox        = mpi_neighbor::compute_subdomain_bbox(m_subdomain[max_level()]);
         my_bbox.rank        = rank;
         my_bbox.ghost_reach = ghost_physical_reach();
+        // A rank without cells is nobody's candidate: its level is not used
+        my_bbox.coarsest_level = m_cells[mesh_id_t::cells].nb_cells() == 0 ? max_level() : m_cells[mesh_id_t::cells].min_level();
 
         m_neighbourhood_periodicity = periodicity();
         m_neighbourhood_ghost_reach = my_bbox.ghost_reach;
@@ -2090,97 +2092,90 @@ namespace samurai
         // width of one cell would miss ranks lying behind a subdomain strip thinner than the ghost
         // reach (see tests/mpi/test_lb_ghosts.cpp).
         //
-        // The test is made on the subdomains seen at a level whose cells are small next to the reach,
-        // not at the max level: the reach is a number of cells of the coarsest level of a rank, which
-        // is thousands of cells of the max level when the levels are far apart, and both the
-        // subdomain a rank sends and its expansion would grow with it. A subdomain seen at a coarser
-        // level covers the subdomain (set projection rounds outwards), so that no neighbour is
-        // missed.
-        //
-        // With N = min_cells_in_reach, the level is the coarsest one where the reach is at least N
-        // cells (the max level when there is none). Rounding outwards brings two subdomains closer by
-        // less than one cell each, so that a pair is kept in excess only when it is beyond the reach
-        // by less than 2 / N of it. A larger N keeps fewer pairs in excess, but sends and expands finer
-        // subdomains. N = 32 bounds the excess by 1/16 of the reach: it is a chosen compromise, not the
-        // result of a comparison with other values.
-        constexpr int min_cells_in_reach = 32;
-        auto test_level                  = [&](const auto& other_bbox)
+        // The subdomains are compared at the coarsest level of the two ranks, the one their reach is a
+        // number of cells of: at the max level, it would be thousands of cells when the levels are far
+        // apart, and both the subdomain a rank sends and its expansion would grow with it. A subdomain
+        // seen at a coarser level covers the subdomain (set projection rounds outwards), so that no
+        // neighbour is missed. Rounding brings two subdomains closer by less than one cell each: a pair
+        // less than two cells beyond the reach may be kept in excess, which only costs exchanges.
+        struct candidate_t
         {
-            const double reach = std::max(my_bbox.ghost_reach, other_bbox.ghost_reach);
-            std::size_t level  = 0;
-            while (level < max_level() && reach < min_cells_in_reach * m_subdomain[level].cell_length())
-            {
-                ++level;
-            }
-            return level;
-        };
-        auto expansion_width = [&](const auto& other_bbox, std::size_t level)
-        {
-            const double reach = std::max(my_bbox.ghost_reach, other_bbox.ghost_reach);
-            return std::max(1, static_cast<int>(std::ceil(reach / m_subdomain[level].cell_length())));
+            int rank;
+            int reach; // in cells of the level
+            std::size_t level;
+            lca_type subdomain;
         };
 
-        std::vector<int> candidate_ranks(candidates.begin(), candidates.end());
-        std::vector<std::size_t> candidate_levels;
-        candidate_levels.reserve(candidates.size());
-        std::transform(candidate_ranks.cbegin(),
-                       candidate_ranks.cend(),
-                       std::back_inserter(candidate_levels),
-                       [&](int candidate_rank)
-                       {
-                           return test_level(all_bboxes[static_cast<std::size_t>(candidate_rank)]);
-                       });
-
-        // Each rank sends a candidate its subdomain at the level of their test, and receives the
-        // candidate's at the same level
-        std::vector<lca_type> candidate_subdomains(candidate_ranks.size());
-        std::vector<mpi::request> requests;
-        requests.reserve(2 * candidate_ranks.size());
-
-        for (std::size_t i = 0; i < candidate_ranks.size(); ++i)
-        {
-            requests.push_back(world.irecv(candidate_ranks[i], 0, candidate_subdomains[i]));
-        }
-        for (std::size_t i = 0; i < candidate_ranks.size(); ++i)
-        {
-            requests.push_back(world.isend(candidate_ranks[i], 0, m_subdomain[candidate_levels[i]]));
-        }
-
-        mpi::wait_all(requests.begin(), requests.end());
-
-        auto directions       = detail::get_periodic_directions(m_config.periodic());
+        const auto directions = detail::get_periodic_directions(m_config.periodic());
         const auto domain_min = domain_min_indices();
         const auto domain_max = domain_max_indices();
 
-        m_mpi_neighbourhood.clear();
-        for (std::size_t i = 0; i < candidate_ranks.size(); ++i)
+        // The images of a subdomain are known at a level only if the periods are whole numbers of its cells
+        const auto has_whole_periods = [&](std::size_t level)
         {
-            const std::size_t level = candidate_levels[i];
-            const int width         = expansion_width(all_bboxes[static_cast<std::size_t>(candidate_ranks[i])], level);
-
-            auto set = intersection(nestedExpand(m_subdomain[level], width), candidate_subdomains[i]);
-            if (!set.empty())
-            {
-                m_mpi_neighbourhood.emplace_back(candidate_ranks[i]);
-                continue; // No need to check periodic boundaries if they are already neighbors
-            }
-
-            // Check periodic boundaries for this candidate
-            xt::xtensor_fixed<value_t, xt::xshape<dim>> domain_size;
             for (std::size_t d = 0; d < dim; ++d)
             {
-                domain_size[d] = (domain_max[d] - domain_min[d]) >> (max_level() - level);
-            }
-            for (const auto& direction : directions)
-            {
-                auto shift        = direction * domain_size;
-                auto periodic_set = intersection(nestedExpand(m_subdomain[level], width), translate(candidate_subdomains[i], shift));
-
-                if (!periodic_set.empty())
+                if (is_periodic(d) && (domain_max[d] - domain_min[d]) % (value_t{1} << (max_level() - level)) != 0)
                 {
-                    m_mpi_neighbourhood.emplace_back(candidate_ranks[i]);
-                    break; // No need to check other directions if we already found a neighbor
+                    return false;
                 }
+            }
+            return true;
+        };
+
+        std::vector<candidate_t> compared;
+        compared.reserve(candidates.size());
+        for (const int candidate_rank : candidates)
+        {
+            const auto& other_bbox = all_bboxes[static_cast<std::size_t>(candidate_rank)];
+            std::size_t level      = std::min(my_bbox.coarsest_level, other_bbox.coarsest_level);
+            while (level < max_level() && !has_whole_periods(level))
+            {
+                ++level;
+            }
+            const double reach = std::max(my_bbox.ghost_reach, other_bbox.ghost_reach);
+            compared.push_back({candidate_rank, static_cast<int>(std::lround(reach / m_subdomain[level].cell_length())), level, {}});
+        }
+
+        std::vector<mpi::request> requests;
+        requests.reserve(2 * compared.size());
+        for (auto& candidate : compared)
+        {
+            requests.push_back(world.irecv(candidate.rank, 0, candidate.subdomain));
+        }
+        for (const auto& candidate : compared)
+        {
+            requests.push_back(world.isend(candidate.rank, 0, m_subdomain[candidate.level]));
+        }
+        mpi::wait_all(requests.begin(), requests.end());
+
+        // Whether the subdomain of a candidate, or one of its periodic images, is within the reach
+        const auto is_neighbour = [&](const candidate_t& candidate)
+        {
+            const auto expanded = nestedExpand(m_subdomain[candidate.level], candidate.reach);
+            if (!intersection(expanded, candidate.subdomain).empty())
+            {
+                return true;
+            }
+            return std::any_of(directions.cbegin(),
+                               directions.cend(),
+                               [&](const auto& direction)
+                               {
+                                   xt::xtensor_fixed<value_t, xt::xshape<dim>> shift;
+                                   for (std::size_t d = 0; d < dim; ++d)
+                                   {
+                                       shift[d] = direction[d] * ((domain_max[d] - domain_min[d]) >> (max_level() - candidate.level));
+                                   }
+                                   return !intersection(expanded, translate(candidate.subdomain, shift)).empty();
+                               });
+        };
+
+        m_mpi_neighbourhood.clear();
+        for (const auto& candidate : compared)
+        {
+            if (is_neighbour(candidate))
+            {
+                m_mpi_neighbourhood.emplace_back(candidate.rank);
             }
         }
 

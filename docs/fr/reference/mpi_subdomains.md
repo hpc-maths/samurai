@@ -218,15 +218,16 @@ Toutes les paires de rangs sont donc voisines, même si les échanges restreints
 
 `find_neighbourhood` procède en trois étapes :
 
-1. **Échange global compact.** Un `all_gather` collecte un `mpi_neighbor::SubdomainBoundingBox` par rang : la boîte du sous-domaine au niveau maximal en coordonnées physiques, la longueur de ses cellules et sa portée des cellules fantômes.
+1. **Échange global compact.** Un `all_gather` collecte un `mpi_neighbor::SubdomainBoundingBox` par rang : la boîte du sous-domaine au niveau maximal en coordonnées physiques, la longueur de ses cellules, sa portée des cellules fantômes et le niveau le plus grossier qu'il possède.
 2. **Filtrage par boîtes englobantes.** Deux rangs sont candidats si leurs boîtes se chevauchent après dilatation par la plus grande des deux portées, avec un minimum d'une cellule du niveau maximal.
    `SubdomainBoundingBox::could_be_neighbor` évalue des écarts entiers en cellules afin que les deux rangs obtiennent exactement le même résultat.
    Les décalages périodiques d'une étendue du domaine sont aussi testés.
 3. **Confirmation sur les cellules.** Chaque rang envoie son sous-domaine à ses candidats.
    Un candidat ne reste voisin que si ce sous-domaine intersecte le sous-domaine local dilaté, ou l'une de ses images périodiques.
-   Les deux sous-domaines sont pris au niveau le plus grossier dont les cellules font au plus 1/32 de la plus grande des deux portées des cellules fantômes, ou au niveau maximal quand aucun niveau n'est aussi fin.
-   La portée est un nombre de cellules du niveau le plus grossier possédé, soit des milliers de cellules du niveau maximal quand les niveaux sont éloignés : au niveau maximal, le sous-domaine envoyé et sa dilatation grandiraient avec elle.
-   La projection d'ensemble vers l'extérieur fait qu'un sous-domaine pris à un niveau plus grossier couvre le sous-domaine : aucun voisin n'est manqué, et une paire n'est gardée en trop que si elle dépasse la portée de moins de 1/16 de celle-ci.
+   Les deux sous-domaines sont pris au niveau le plus grossier que possède l'un des deux rangs, ou au premier niveau plus fin où les périodes du domaine sont des nombres entiers de cellules.
+   La plus grande des deux portées est un nombre de cellules de ce niveau le plus grossier, soit des milliers de cellules du niveau maximal quand les niveaux sont éloignés : au niveau maximal, le sous-domaine envoyé et sa dilatation grandiraient avec elle.
+   La projection d'ensemble vers l'extérieur fait qu'un sous-domaine pris à un niveau plus grossier couvre le sous-domaine : aucun voisin n'est manqué, et une paire n'est gardée en trop que si elle dépasse la portée de moins de deux cellules du niveau de comparaison.
+   Un voisin en trop coûte des échanges et ne change pas le résultat.
 
 Enfin, `update_neighbour_subdomain()` échange les pyramides de sous-domaines complètes, à partir desquelles chaque rang calcule les boîtes de niveau de ses voisins.
 
