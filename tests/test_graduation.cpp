@@ -24,6 +24,22 @@ namespace samurai
         EXPECT_TRUE(is_graduated(ca));
     }
 
+    TEST(graduation, keeps_the_origin_and_the_scaling_factor)
+    {
+        constexpr size_t dim = 1;
+        CellList<dim> cl({-3.}, 2.5);
+        cl[0][{}].add_interval({1, 2});
+        cl[5][{}].add_interval({0, 1});
+        CellArray<dim> ca{cl};
+
+        samurai::make_graduation(ca);
+        for (std::size_t level = 0; level <= 5; ++level)
+        {
+            EXPECT_EQ(ca[level].origin_point()[0], -3.);
+            EXPECT_EQ(ca[level].scaling_factor(), 2.5);
+        }
+    }
+
     TEST(graduation, dim_2)
     {
         constexpr size_t dim = 2;
