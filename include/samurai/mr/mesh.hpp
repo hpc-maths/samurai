@@ -13,6 +13,7 @@
 #include <xtensor/views/xview.hpp>
 
 #include "../algorithm.hpp"
+#include "../algorithm/graduation.hpp" // unused here, kept for user code that gets make_graduation from this header
 #include "../box.hpp"
 #include "../ghost_construction.hpp"
 #include "../mesh.hpp"
