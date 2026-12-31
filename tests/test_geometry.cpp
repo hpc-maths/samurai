@@ -302,7 +302,7 @@ namespace samurai
         EXPECT_EQ(surface.nb_open_edges(), nb_open_edges);
         EXPECT_GT(surface.volume(), 0.);
 
-        const auto box = surface.bounding_box();
+        const auto box = surface.box();
         std::mt19937 random(7);
         auto draw = [&]
         {
@@ -475,6 +475,19 @@ namespace samurai
                       })
                       .find("bad.obj:4: the vertex '4' does not exist"),
                   std::string::npos);
+        const std::string vertices = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+        for (const std::string word : {"1abc", "1.5", "abc", "1,", "99999999999999999999"})
+        {
+            const TemporaryFile malformed("malformed.obj", vertices + "f " + word + " 2 3\n");
+            EXPECT_NE(error_of(
+                          [&]
+                          {
+                              read_surface<3>(malformed.path());
+                          })
+                          .find("malformed.obj:4: '" + word + "' is not a vertex index"),
+                      std::string::npos)
+                << word;
+        }
         const TemporaryFile empty("empty.obj", "v 0 0 0\n");
         EXPECT_THROW(read_surface<3>(empty.path()), std::runtime_error);
         EXPECT_THROW(read_surface<2>(bad_index.path()), std::runtime_error);
@@ -500,7 +513,7 @@ namespace samurai
         EXPECT_DOUBLE_EQ(across[1].t, 5. / 6.);
         EXPECT_DOUBLE_EQ(across[1].normal[0], 1.);
         EXPECT_EQ(joined.label_names(across[1].label), LabelNames{"b"});
-        EXPECT_DOUBLE_EQ(joined.bounding_box().max_corner()[0], 4.);
+        EXPECT_DOUBLE_EQ(joined.box().max_corner()[0], 4.);
 
         // The side that c cuts in a has the label of c, and its normal points into c.
         const auto cut  = a - c;
@@ -563,7 +576,7 @@ namespace samurai
     TEST(geometry, a_segment_and_its_reverse)
     {
         const Geometry<3> geometry = Geometry<3>(read_surface<3>(surfaces_dir / "apple.obj")).scaled(0.01).rotated(0.7, {1., 2., 3.});
-        const auto box             = geometry.bounding_box();
+        const auto box             = geometry.box();
         std::mt19937 random(3);
         std::size_t nb_crossings = 0;
         for (std::size_t n = 0; n < 2000; ++n)
@@ -610,8 +623,8 @@ namespace samurai
         ASSERT_EQ(crossings.size(), 1);
         EXPECT_NEAR(crossings[0].t, 0.5, 1e-14);
         EXPECT_NEAR(crossings[0].normal[1], 1., 1e-14);
-        EXPECT_NEAR(geometry.bounding_box().min_corner()[0], 8., 1e-14);
-        EXPECT_NEAR(geometry.bounding_box().max_corner()[1], 6., 1e-14);
+        EXPECT_NEAR(geometry.box().min_corner()[0], 8., 1e-14);
+        EXPECT_NEAR(geometry.box().max_corner()[1], 6., 1e-14);
 
         // A quarter turn around z brings x on y.
         const auto cube = Geometry<3>(make_cube(1., 2.)).rotated(std::numbers::pi / 2., {0., 0., 5.});
@@ -619,6 +632,18 @@ namespace samurai
         EXPECT_FALSE(cube.contains({1.5, 1.5, 1.5}));
         EXPECT_THROW(cube.scaled(0.), std::invalid_argument);
         EXPECT_THROW(cube.rotated(1., {0., 0., 0.}), std::invalid_argument);
+    }
+
+    TEST(geometry, names_do_not_add_labels)
+    {
+        auto geometry = Geometry<2>(make_square(0., 1.));
+        for (const std::string name : {"a", "b", "c", "d"})
+        {
+            geometry = geometry.named(name);
+        }
+        EXPECT_EQ(geometry.nb_labels(), 1);
+        EXPECT_EQ(geometry.label_names(0), (LabelNames{"a", "b", "c", "d"}));
+        EXPECT_THROW(geometry.label_names(1), std::out_of_range);
     }
 
     TEST(geometry, labels_by_condition)
@@ -664,13 +689,160 @@ namespace samurai
         EXPECT_FALSE(crossings[0].enters);
     }
 
+    TEST(geometry, level_set_scales)
+    {
+        // A small ball far from the origin, seen by segments much longer than it.
+        for (const double radius : {1e-6, 1., 1e6})
+        {
+            for (const double ratio : {0., 1e3})
+            {
+                const double x0 = ratio * radius;
+                auto phi        = [=](const auto& p)
+                {
+                    return std::hypot(p[0] - x0, p[1]) - radius;
+                };
+                const Box<double, 2> box{
+                    {x0 - radius, -radius},
+                    {x0 + radius, radius }
+                };
+                auto gradient = [=](const Box<double, 2>::point_t& p)
+                {
+                    return Box<double, 2>::point_t{7. * (p[0] - x0), 7. * p[1]};
+                };
+                for (const auto& [ball, tolerance] :
+                     {std::pair(Geometry<2>(phi, box), 1e-4), std::pair(Geometry<2>(phi, box, gradient), 1e-7)})
+                {
+                    for (const double length : {1e-3, 1., 1e5})
+                    {
+                        const Geometry<2>::point_t p{x0 + radius * (0.6 - 0.8 * 1e-4), radius * (0.8 - 0.6 * 1e-4)};
+                        const Geometry<2>::point_t q{x0 + radius * (0.6 + 0.6 * length), radius * (0.8 + 0.8 * length)};
+                        const auto crossings = ball.crossings(p, q);
+                        ASSERT_EQ(crossings.size(), 1);
+                        EXPECT_NEAR(crossings[0].normal[0], 0.6, 2e-4 + tolerance) << radius << " " << ratio << " " << length;
+                        EXPECT_NEAR(crossings[0].normal[1], 0.8, 2e-4 + tolerance) << radius << " " << ratio << " " << length;
+                    }
+                }
+            }
+        }
+
+        // No normal is made up where there is none.
+        const Geometry<2> flat(
+            [](const auto& p)
+            {
+                return p[0] < 0. ? -1. : 0.;
+        },
+            {{-1., -1.}, {0., 1.}},
+            [](const auto&)
+            {
+                return Geometry<2>::point_t{0., 0.};
+            });
+        EXPECT_NE(error_of(
+                      [&]
+                      {
+                          flat.crossings({-0.5, 0.25}, {0.5, 0.25});
+                      })
+                      .find("no gradient at ("),
+                  std::string::npos);
+    }
+
+    /// A prism on the unit square between the oblique planes z = low + x + y and z = high + x + y. Each face is
+    /// cut along one diagonal or the other.
+    void add_oblique_slab(double low, double high, bool other_diagonal, std::vector<point3>& v, std::vector<std::array<std::size_t, 3>>& f)
+    {
+        const std::size_t first = v.size();
+        for (std::size_t i = 0; i < 8; ++i)
+        {
+            const double x = i & 1 ? 1. : 0.;
+            const double y = i & 2 ? 1. : 0.;
+            v.push_back({x, y, (i & 4 ? high : low) + x + y});
+        }
+        const std::vector<std::array<std::size_t, 4>> faces{
+            {0, 2, 3, 1},
+            {4, 5, 7, 6},
+            {0, 1, 5, 4},
+            {1, 3, 7, 5},
+            {3, 2, 6, 7},
+            {2, 0, 4, 6}
+        };
+        for (auto face : faces)
+        {
+            if (other_diagonal)
+            {
+                std::rotate(face.begin(), face.begin() + 1, face.end());
+            }
+            f.push_back({first + face[0], first + face[1], first + face[2]});
+            f.push_back({first + face[0], first + face[2], first + face[3]});
+        }
+    }
+
+    // The position of a crossing on the shared face depends on the triangles, in the last digits.
+    TEST(geometry, bodies_that_share_an_oblique_face)
+    {
+        std::array<std::vector<point3>, 2> v;
+        std::array<std::vector<std::array<std::size_t, 3>>, 2> f;
+        add_oblique_slab(0., 1., false, v[0], f[0]);
+        add_oblique_slab(1., 2., true, v[1], f[1]);
+        const auto first   = Geometry<3>(Surface<3>(v[0], f[0])).named("first");
+        const auto second  = Geometry<3>(Surface<3>(v[1], f[1])).named("second");
+        const auto joined  = first | second;
+        const auto removed = first - second;
+        // The same two bodies in one surface, with their own diagonals inside each shared face.
+        add_oblique_slab(1., 2., false, v[0], f[0]);
+        const Geometry<3> together = Surface<3>(v[0], f[0]);
+
+        std::mt19937 random(1);
+        std::uniform_real_distribution<double> draw(0.05, 0.95);
+        for (std::size_t n = 0; n < 20000; ++n)
+        {
+            Geometry<3>::point_t p{draw(random), draw(random), 0.5};
+            Geometry<3>::point_t q{draw(random), draw(random), 1.5};
+            p[2] += p[0] + p[1];
+            q[2] += q[0] + q[1];
+            ASSERT_TRUE(joined.crossings(p, q).empty());
+            ASSERT_TRUE(together.crossings(p, q).empty());
+            const auto crossings = removed.crossings(p, q);
+            ASSERT_EQ(crossings.size(), 1);
+            ASSERT_EQ(removed.label_names(crossings[0].label), LabelNames{"first"});
+            ASSERT_NEAR(crossings[0].normal[2], 1. / std::sqrt(3.), 1e-12);
+        }
+    }
+
+    TEST(geometry, slivers_have_a_normal)
+    {
+        // The rounded cross product of the two edges is zero, the exact one is not.
+        const double e = std::numeric_limits<double>::epsilon();
+        const Surface<3> sliver(
+            {
+                {0.,     0.,          0.},
+                {1. + e, 1. + 2. * e, 0.},
+                {1.,     1. + e,      0.}
+        },
+            {{0, 1, 2}});
+        EXPECT_NEAR(std::abs(sliver.normal(0)[2]), 1., 1e-12);
+
+        const Surface<3> aligned(
+            {
+                {0., 0., 0.},
+                {1., 1., 1.},
+                {2., 2., 2.}
+        },
+            {{0, 1, 2}});
+        EXPECT_EQ(aligned.normal(0), (point3{0., 0., 0.}));
+
+        for (const double size : {1e-90, 1., 1e100})
+        {
+            const auto normal = make_cube(0., size).normal(0);
+            EXPECT_DOUBLE_EQ(std::hypot(normal[0], normal[1], normal[2]), 1.);
+        }
+    }
+
     // The cells kept inside and on the surface enclose its volume.
     template <std::size_t dim>
     void check_cells_of(const Surface<dim>& surface, std::size_t max_level)
     {
-        const auto outside_and_on = from_geometry(surface, 1, max_level, true, false);
-        const auto inside_and_on  = from_geometry(surface, 1, max_level, false, true);
-        const auto on             = from_geometry(surface, 1, max_level);
+        const auto outside_and_on = from_geometry(surface, {.max_level = max_level, .keep_outside = true});
+        const auto inside_and_on  = from_geometry(surface, {.max_level = max_level, .keep_inside = true});
+        const auto on             = from_geometry(surface, {.max_level = max_level});
         auto volume               = [](const auto& cells)
         {
             double sum = 0.;
@@ -687,7 +859,7 @@ namespace samurai
         EXPECT_LE(volume(inside_and_on) - volume(on), surface.volume());
         EXPECT_LT(volume(on), surface.volume());
 
-        auto everything = from_geometry(surface, 1, max_level, true, true);
+        auto everything = from_geometry(surface, {.max_level = max_level, .keep_outside = true, .keep_inside = true});
         EXPECT_NEAR(volume(everything), volume(inside_and_on) + volume(outside_and_on) - volume(on), 1e-10 * volume(everything));
         const auto before = volume(everything);
         make_graduation(everything);
@@ -704,6 +876,17 @@ namespace samurai
         }
         check_cells_of(make_polygon(circle), 7);
         check_cells_of(read_surface<3>(surfaces_dir / "apple.obj"), 6);
-        EXPECT_THROW(from_geometry(make_polygon(circle), 5, 4), std::invalid_argument);
+        EXPECT_NE(error_of(
+                      [&]
+                      {
+                          from_geometry(make_polygon(circle), {.start_level = 5, .max_level = 4});
+                      })
+                      .find("start_level is 5 and max_level is 4"),
+                  std::string::npos);
+        // The cells of a tiny surface would have a length of zero.
+        EXPECT_THROW(from_geometry(make_square(0., 1e-307), {.max_level = 10}), std::invalid_argument);
+        EXPECT_GT(from_geometry(make_square(0., 1e-90), {.max_level = 5}).nb_cells(), 0);
+        EXPECT_GT(from_geometry(make_square(-1e100, 1e100), {.max_level = 5}).nb_cells(), 0);
+        EXPECT_THROW(make_square(-1e101, 1e101), std::invalid_argument);
     }
 }

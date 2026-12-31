@@ -3,6 +3,7 @@
 #include <CLI/CLI.hpp>
 
 #include <filesystem>
+#include <iostream>
 namespace fs = std::filesystem;
 
 #include <samurai/algorithm/graduation.hpp>
@@ -51,7 +52,16 @@ int main(int argc, char** argv)
 
     std::string output_file = fs::path(input_file).stem();
 
-    auto mesh = samurai::from_geometry<dim>(input_file, initial_level, max_level, keep_outside, keep_inside);
+    const auto surface = samurai::read_surface<dim>(input_file);
+    if (surface.nb_open_edges() > 0)
+    {
+        std::cerr << "Warning: the surface " << input_file << " has holes, with " << surface.nb_open_edges()
+                  << " open edges. They have been filled to define its inside." << std::endl;
+    }
+
+    auto mesh = samurai::from_geometry(
+        surface,
+        {.start_level = initial_level, .max_level = max_level, .keep_outside = keep_outside, .keep_inside = keep_inside});
     samurai::make_graduation(mesh);
 
     save_mesh(path, fmt::format("mesh_{}", output_file), mesh);

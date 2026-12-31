@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 
 /**
  * Exact signs for the queries on a surface.
@@ -74,11 +75,32 @@ namespace samurai::detail::exact
             return m_size == 0 ? 0 : exact::sign(m_terms[m_size - 1]);
         }
 
+        /// The sum rounded to a double.
+        double value() const
+        {
+            return std::accumulate(m_terms.begin(), m_terms.begin() + static_cast<std::ptrdiff_t>(m_size), 0.);
+        }
+
       private:
 
         std::array<double, capacity> m_terms{};
         std::size_t m_size = 0;
     };
+
+    /// (a1 - a0) (b1 - b0) - (c1 - c0) (d1 - d0), without rounding.
+    inline ExactSum<16> exact_minor(double a1, double a0, double b1, double b0, double c1, double c0, double d1, double d0)
+    {
+        ExactSum<16> sum;
+        sum.add_product(a1, b1);
+        sum.add_product(-a1, b0);
+        sum.add_product(-a0, b1);
+        sum.add_product(a0, b0);
+        sum.add_product(-c1, d1);
+        sum.add_product(c1, d0);
+        sum.add_product(c0, d1);
+        sum.add_product(-c0, d0);
+        return sum;
+    }
 
     /// Sign of (a1 - a0) (b1 - b0) - (c1 - c0) (d1 - d0).
     inline int sign_of_minor(double a1, double a0, double b1, double b0, double c1, double c0, double d1, double d0)
@@ -90,16 +112,16 @@ namespace samurai::detail::exact
         {
             return sign(value);
         }
-        ExactSum<16> sum;
-        sum.add_product(a1, b1);
-        sum.add_product(-a1, b0);
-        sum.add_product(-a0, b1);
-        sum.add_product(a0, b0);
-        sum.add_product(-c1, d1);
-        sum.add_product(c1, d0);
-        sum.add_product(c0, d1);
-        sum.add_product(-c0, d0);
-        return sum.sign();
+        return exact_minor(a1, a0, b1, b0, c1, c0, d1, d0).sign();
+    }
+
+    /// (a1 - a0) (b1 - b0) - (c1 - c0) (d1 - d0), with correct digits even when the two products nearly cancel.
+    inline double minor(double a1, double a0, double b1, double b0, double c1, double c0, double d1, double d0)
+    {
+        const double left  = (a1 - a0) * (b1 - b0);
+        const double right = (c1 - c0) * (d1 - d0);
+        const double value = left - right;
+        return std::abs(value) > 1e-4 * (std::abs(left) + std::abs(right)) ? value : exact_minor(a1, a0, b1, b0, c1, c0, d1, d0).value();
     }
 
     using vec2 = std::array<double, 2>;

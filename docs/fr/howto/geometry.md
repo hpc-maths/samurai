@@ -196,6 +196,24 @@ Il affiche :
 
 Le segment entre par l'entrée (`inlet`) et sort du corps là où commence l'alésage (`bore`).
 
+Une géométrie construite à partir d'une surface donne toutes les traversées d'un segment.
+Une géométrie construite à partir d'une fonction en donne une quand les extrémités du segment sont de côtés différents, et aucune sinon : elle manque donc une partie plus mince que le segment :
+
+```c++
+const samurai::Geometry<2> disc(
+    [](const auto& x) { return std::hypot(x[0], x[1]) - 0.25; },
+    {{-0.25, -0.25}, {0.25, 0.25}},
+    [](const auto& x) { return samurai::Geometry<2>::point_t{x[0], x[1]}; }); // gradient, of any length
+
+disc.crossings({-1., 0.}, {0., 0.}).size(); // 1
+disc.crossings({-1., 0.}, {1., 0.}).size(); // 0, although the segment goes in and out
+```
+
+Les normales viennent du gradient de la fonction.
+Sans le troisième argument, `crossings` le calcule par différences, et lève `std::runtime_error` là où elles sont nulles.
+
+Deux parties du bord plus proches que $10^{-8}$ de la longueur d'un segment comptent comme une seule position pour ce segment : il ne voit pas de bord entre deux corps qui partagent une face.
+
 `samurai::read_surface<dim>(path)`, dans `samurai/geometry/surface_io.hpp`, lit la surface d'un corps dans un fichier :
 
 | Fichier | Dimension | Contenu utilisé | Noms |
@@ -205,23 +223,26 @@ Le segment entre par l'entrée (`inlet`) et sort du corps là où commence l'al�
 | `.stl`, texte ou binaire | 3D | Triangles | Nom de chaque `solid` d'un fichier texte |
 
 Les facettes doivent être orientées vers l'extérieur, la convention habituelle de ces fichiers : `read_surface` lève `std::invalid_argument` quand deux facettes voisines ont des orientations opposées.
-Quand la surface a des trous, {{ project }} les bouche et affiche un avertissement.
+Quand la surface a des trous, {{ project }} les bouche sans message, et `nb_open_edges()` de la surface n'est alors pas nul.
 Un trou est bouché par un cône qui joint son contour à la moyenne de ses sommets : vérifiez le résultat quand le trou est grand.
 
 ## Construire un maillage autour d'une surface
 
 `samurai::from_geometry<dim>`, dans `samurai/io/from_geometry.hpp`, construit un tableau de cellules (cell array) autour d'une surface, donnée par un fichier ou par une `samurai::Surface`.
-Elle couvre la boîte englobante de la surface, avec une marge de deux cellules, au niveau `start_level`.
+Elle couvre la boîte de la surface, avec une marge de deux cellules, au niveau `start_level`.
 Niveau par niveau jusqu'à `max_level`, elle raffine les cellules que la surface traverse.
 Par défaut, elle ne conserve que ces cellules, au niveau `max_level`.
-Une cellule de niveau $l$ a pour longueur $L / 2^l$, où $L$ est la plus grande longueur de la boîte englobante.
+Une cellule de niveau $l$ a pour longueur $L / 2^l$, où $L$ est la plus grande longueur de cette boîte.
 La fonction renvoie un `samurai::CellArray<dim>`, et non un maillage :
 
-| Argument | Signification |
+```c++
+auto cells = samurai::from_geometry<3>("body.obj", {.max_level = 6, .keep_inside = true});
+```
+
+| Option | Signification |
 | --- | --- |
-| `input_file` ou `surface` | Chemin du fichier de surface, ou la surface. |
-| `start_level` | Niveau du premier maillage uniforme de la boîte englobante. |
-| `max_level` | Niveau des cellules que la surface traverse. |
+| `start_level` | Niveau du premier maillage uniforme de la boîte. Vaut 1 par défaut. |
+| `max_level` | Niveau des cellules que la surface traverse. À toujours donner. |
 | `keep_outside` | Conserve aussi les cellules dont le centre est hors de la surface. Vaut `false` par défaut. |
 | `keep_inside` | Conserve aussi les cellules dont le centre est à l'intérieur de la surface. Vaut `false` par défaut. |
 
@@ -241,7 +262,7 @@ La démo `mesh-from-obj` l'appelle en 3D, applique `make_graduation` au résulta
        --input demos/from_obj/apple.obj --max-level 6
    ```
 
-   `apple.obj` a un trou : {{ project }} affiche un avertissement et le bouche.
+   `apple.obj` a un trou, que {{ project }} bouche : la démo affiche un avertissement.
 
    | Option | Défaut | Effet |
    | --- | --- | --- |

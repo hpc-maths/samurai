@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -23,9 +24,9 @@ namespace samurai
     template <std::size_t dim>
     struct Crossing
     {
-        double t;                                  ///< position on the segment: 0 at its first end, 1 at the other
+        double t;                                  ///< position on the segment: 0 at its first end, 1 at its last end
         typename Box<double, dim>::point_t normal; ///< unit normal of the boundary, out of the geometry
-        std::size_t label;                         ///< part of the boundary that is crossed, see `Geometry::label_names()`
+        std::size_t label;                         ///< part of the boundary, an index for the geometry that gave the crossing
         bool enters;                               ///< the segment goes into the geometry
     };
 
@@ -38,8 +39,8 @@ namespace samurai
             using point_t     = typename box_t::point_t;
             using crossings_t = std::vector<Crossing<dim>>;
 
-            GeometryNode(const box_t& box, std::vector<LabelNames> names)
-                : bounding_box(box)
+            GeometryNode(const box_t& b, std::vector<LabelNames> names)
+                : box(b)
                 , labels(std::move(names))
             {
             }
@@ -55,9 +56,14 @@ namespace samurai
             /// entering and leaving, and agree with contains(p) and contains(q).
             virtual void crossings(const point_t& p, const point_t& q, crossings_t& out) const = 0;
 
-            box_t bounding_box;
+            box_t box;
             std::vector<LabelNames> labels;
         };
+
+        /// Two boundaries closer than this fraction of a segment are at the same position for this segment. The
+        /// position on a face shared by two bodies depends on how each one cuts it into facets, by a few
+        /// roundings: without a tolerance, a boundary would appear between them.
+        inline constexpr double same_position = 1e-8;
 
         template <std::size_t dim>
         using geometry_ptr = std::shared_ptr<const GeometryNode<dim>>;
@@ -86,7 +92,7 @@ namespace samurai
             using surface_t   = Surface<dim>;
 
             explicit SurfaceGeometry(surface_t s)
-                : base_t(s.bounding_box(), s.labels())
+                : base_t(s.box(), s.labels())
                 , surface(std::move(s))
             {
             }
@@ -113,22 +119,35 @@ namespace samurai
                 }
                 // Where bodies overlap, only the winding number tells which facets bound the geometry.
                 int winding = surface.winding_number(to_array(p));
-                for (const auto& hit : hits)
+                for (auto begin = hits.begin(); begin != hits.end();)
                 {
                     const bool was_inside = winding != 0;
-                    winding += hit.outwards ? -1 : 1;
+                    auto end              = begin;
+                    for (; end != hits.end() && end->t <= begin->t + same_position; ++end)
+                    {
+                        winding += end->outwards ? -1 : 1;
+                    }
                     const bool is_inside = winding != 0;
                     if (was_inside != is_inside)
                     {
+                        // Among the facets at this position, one that goes the way of the crossing.
+                        auto hit = std::find_if(begin,
+                                                end,
+                                                [&](const auto& h)
+                                                {
+                                                    return h.outwards == was_inside;
+                                                });
+                        hit      = hit == end ? begin : hit;
                         Crossing<dim> crossing;
-                        crossing.t      = hit.t;
-                        crossing.label  = surface.facet_label(hit.facet);
+                        crossing.t      = hit->t;
+                        crossing.label  = surface.facet_label(hit->facet);
                         crossing.enters = is_inside;
-                        const auto n    = surface.normal(hit.facet);
+                        const auto n    = surface.normal(hit->facet);
                         std::copy(n.begin(), n.end(), crossing.normal.begin());
                         orient_normal(crossing, p, q);
                         out.push_back(crossing);
                     }
+                    begin = end;
                 }
             }
 
@@ -142,10 +161,12 @@ namespace samurai
             using point_t     = typename base_t::point_t;
             using crossings_t = typename base_t::crossings_t;
             using function_t  = std::function<double(const point_t&)>;
+            using gradient_t  = std::function<point_t(const point_t&)>;
 
-            LevelSetGeometry(function_t function, const typename base_t::box_t& box)
-                : base_t(box, {LabelNames{}})
+            LevelSetGeometry(function_t function, const typename base_t::box_t& b, gradient_t gradient)
+                : base_t(b, {LabelNames{}})
                 , phi(std::move(function))
+                , gradient_of_phi(std::move(gradient))
             {
             }
 
@@ -172,7 +193,7 @@ namespace samurai
                 };
                 double low  = 0.;
                 double high = 1.;
-                for (std::size_t i = 0; i < 45; ++i)
+                for (std::size_t i = 0; i < nb_bisections; ++i)
                 {
                     const double middle                                  = 0.5 * (low + high);
                     (contains(at(middle)) == starts_inside ? low : high) = middle;
@@ -183,31 +204,55 @@ namespace samurai
                 crossing.label  = 0;
                 crossing.enters = !starts_inside;
 
-                double length = 0.;
-                for (std::size_t d = 0; d < dim; ++d)
-                {
-                    length = std::max(length, std::abs(q[d] - p[d]));
-                }
                 const point_t x = at(crossing.t);
-                double norm     = 0.;
-                for (std::size_t d = 0; d < dim; ++d)
+                crossing.normal = gradient_of_phi ? gradient_of_phi(x) : differences(x, p, q);
+                if (!normalize(crossing.normal))
                 {
-                    point_t before = x;
-                    point_t after  = x;
-                    before[d] -= 1e-5 * length;
-                    after[d] += 1e-5 * length;
-                    crossing.normal[d] = phi(after) - phi(before);
-                    norm += crossing.normal[d] * crossing.normal[d];
-                }
-                if (norm > 0.)
-                {
-                    crossing.normal /= std::sqrt(norm);
+                    std::ostringstream message;
+                    message << "samurai::Geometry::crossings: the function has no gradient at (";
+                    for (std::size_t d = 0; d < dim; ++d)
+                    {
+                        message << (d > 0 ? ", " : "") << x[d];
+                    }
+                    message << "), so the boundary has no normal there. Give the gradient to the constructor of the geometry.";
+                    throw std::runtime_error(message.str());
                 }
                 orient_normal(crossing, p, q);
                 out.push_back(crossing);
             }
 
+            /// Differences of phi around x, with a step that is small for the segment and for the geometry, but
+            /// large for the rounding of x.
+            point_t differences(const point_t& x, const point_t& p, const point_t& q) const
+            {
+                double segment_length = 0.;
+                double box_length     = 0.;
+                double largest        = 0.;
+                for (std::size_t d = 0; d < dim; ++d)
+                {
+                    segment_length = std::max(segment_length, std::abs(q[d] - p[d]));
+                    box_length     = std::max(box_length, this->box.max_corner()[d] - this->box.min_corner()[d]);
+                    largest        = std::max(largest, std::abs(x[d]));
+                }
+                const double length = box_length > 0. ? std::min(segment_length, box_length) : segment_length;
+                const double step   = std::max(1e-5 * length, 1e-10 * largest);
+                point_t difference;
+                for (std::size_t d = 0; d < dim; ++d)
+                {
+                    point_t before = x;
+                    point_t after  = x;
+                    before[d] -= step;
+                    after[d] += step;
+                    difference[d] = phi(after) - phi(before);
+                }
+                return difference;
+            }
+
+            /// The position on a segment is known up to 2^-46 of its length, about 1.4e-14.
+            static constexpr std::size_t nb_bisections = 45;
+
             function_t phi;
+            gradient_t gradient_of_phi;
         };
 
         enum class GeometryOperation
@@ -226,7 +271,7 @@ namespace samurai
             using crossings_t = typename base_t::crossings_t;
 
             CombinedGeometry(GeometryOperation op, geometry_ptr<dim> a, geometry_ptr<dim> b)
-                : base_t(op == GeometryOperation::join ? around(a->bounding_box, b->bounding_box) : a->bounding_box, a->labels)
+                : base_t(op == GeometryOperation::join ? around(a->box, b->box) : a->box, a->labels)
                 , operation(op)
                 , first(std::move(a))
                 , second(std::move(b))
@@ -282,16 +327,17 @@ namespace samurai
                 {
                     // All the crossings at the same position count as one: nothing separates two bodies that
                     // share a face.
+                    const bool was_in_first          = in_first;
                     const bool was_inside            = combine(in_first, in_second);
                     const double t                   = std::min(a != of_first.end() ? a->t : 1., b != of_second.end() ? b->t : 1.);
                     const Crossing<dim>* from_first  = nullptr;
                     const Crossing<dim>* from_second = nullptr;
-                    for (; a != of_first.end() && a->t <= t; ++a)
+                    for (; a != of_first.end() && a->t <= t + same_position; ++a)
                     {
                         in_first   = a->enters;
                         from_first = &*a;
                     }
-                    for (; b != of_second.end() && b->t <= t; ++b)
+                    for (; b != of_second.end() && b->t <= t + same_position; ++b)
                     {
                         in_second   = b->enters;
                         from_second = &*b;
@@ -299,8 +345,9 @@ namespace samurai
                     const bool is_inside = combine(in_first, in_second);
                     if (was_inside != is_inside)
                     {
-                        Crossing<dim> crossing = from_first ? *from_first : *from_second;
-                        crossing.label += from_first ? 0 : first->labels.size();
+                        const bool is_first    = in_first != was_in_first;
+                        Crossing<dim> crossing = is_first ? *from_first : *from_second;
+                        crossing.label += is_first ? 0 : first->labels.size();
                         crossing.enters = is_inside;
                         orient_normal(crossing, p, q);
                         out.push_back(crossing);
@@ -324,14 +371,14 @@ namespace samurai
             using matrix_t    = std::array<std::array<double, dim>, dim>;
 
             MovedGeometry(geometry_ptr<dim> b, const matrix_t& r, double s, const point_t& t)
-                : base_t(b->bounding_box, b->labels)
+                : base_t(b->box, b->labels)
                 , base(std::move(b))
                 , rotation(r)
                 , scale(s)
                 , translation(t)
             {
                 // The box of the moved box: its center moves, and its half lengths add up.
-                const auto& box = base->bounding_box;
+                const auto& box = base->box;
                 for (std::size_t i = 0; i < dim; ++i)
                 {
                     double center = translation[i];
@@ -341,8 +388,8 @@ namespace samurai
                         center += scale * rotation[i][j] * 0.5 * (box.min_corner()[j] + box.max_corner()[j]);
                         half += scale * std::abs(rotation[i][j]) * 0.5 * (box.max_corner()[j] - box.min_corner()[j]);
                     }
-                    this->bounding_box.min_corner()[i] = center - half;
-                    this->bounding_box.max_corner()[i] = center + half;
+                    this->box.min_corner()[i] = center - half;
+                    this->box.max_corner()[i] = center + half;
                 }
             }
 
@@ -390,6 +437,37 @@ namespace samurai
             point_t translation;
         };
 
+        /// Adds a name to every label.
+        template <std::size_t dim>
+        struct NamedGeometry final : GeometryNode<dim>
+        {
+            using base_t      = GeometryNode<dim>;
+            using point_t     = typename base_t::point_t;
+            using crossings_t = typename base_t::crossings_t;
+
+            NamedGeometry(geometry_ptr<dim> b, const std::string& name)
+                : base_t(b->box, b->labels)
+                , base(std::move(b))
+            {
+                for (auto& names : this->labels)
+                {
+                    names.push_back(name);
+                }
+            }
+
+            bool contains(const point_t& p) const override
+            {
+                return base->contains(p);
+            }
+
+            void crossings(const point_t& p, const point_t& q, crossings_t& out) const override
+            {
+                base->crossings(p, q, out);
+            }
+
+            geometry_ptr<dim> base;
+        };
+
         /// Gives a name to the crossings that satisfy a condition. The label l of `base` becomes l where the
         /// condition is false and l + base->labels.size() where it is true.
         template <std::size_t dim>
@@ -401,7 +479,7 @@ namespace samurai
             using condition_t = std::function<bool(const point_t&, const point_t&)>;
 
             LabelledGeometry(geometry_ptr<dim> b, const std::string& name, condition_t c)
-                : base_t(b->bounding_box, b->labels)
+                : base_t(b->box, b->labels)
                 , base(std::move(b))
                 , condition(std::move(c))
             {
@@ -450,6 +528,9 @@ namespace samurai
      * crossings, otherwise an even number. They only depend on the coordinates of the points, so every MPI
      * rank finds the same without communication.
      *
+     * Two parts of the boundary closer than 1e-8 of the length of a segment are at the same position for this
+     * segment: it sees no boundary on a face shared by two bodies, nor in a gap this thin.
+     *
      * A geometry is a value: it is cheap to copy, and the operations return a new one.
      *
      * @tparam dim_ 2 or 3 when built from a surface, any dimension otherwise
@@ -475,17 +556,23 @@ namespace samurai
         /**
          * The points where a function is negative.
          *
-         * A crossing is searched between two points on different sides only: a part thinner than the distance
-         * between the ends of a segment is not seen by this segment.
+         * A segment has one crossing when its ends are on different sides, and none otherwise: it does not see a
+         * part of the body that it goes in and out of. The position of the crossing is known up to 1.4e-14 of the
+         * length of the segment.
          *
          * @param phi the function, continuous near its zeros, such as a signed distance
-         * @param bounding_box a box that holds the points where phi is negative
+         * @param box a box that holds the points where phi is negative
+         * @param gradient the gradient of phi, of any length, which gives the normals. Without it, they come from
+         *        differences of phi over 1e-5 of the length of the segment, or of the box if it is smaller:
+         *        `crossings()` throws std::runtime_error when these differences are zero or not finite.
          */
-        Geometry(std::function<double(const point_t&)> phi, const box_t& bounding_box)
-            : m_node(std::make_shared<detail::LevelSetGeometry<dim>>(std::move(phi), bounding_box))
+        Geometry(std::function<double(const point_t&)> phi, const box_t& box, std::function<point_t(const point_t&)> gradient = nullptr)
+            : m_node(std::make_shared<detail::LevelSetGeometry<dim>>(std::move(phi), box, std::move(gradient)))
         {
         }
 
+        /// Whether a point is inside. A point on the boundary of a surface is on the side given by the shift
+        /// described in `exact_predicates.hpp`; a point where a function is zero is outside.
         bool contains(const point_t& p) const
         {
             return m_node->contains(p);
@@ -511,6 +598,7 @@ namespace samurai
             }
         }
 
+        /// The crossings of the segment from p to q, by increasing t.
         std::vector<crossing_t> crossings(const point_t& p, const point_t& q) const
         {
             std::vector<crossing_t> out;
@@ -519,17 +607,20 @@ namespace samurai
         }
 
         /// A box that holds the geometry, not always the smallest one.
-        const box_t& bounding_box() const
+        const box_t& box() const
         {
-            return m_node->bounding_box;
+            return m_node->box;
         }
 
+        /// Number of labels. The labels of this geometry are below this number; those of another geometry, even
+        /// one this geometry was made from, have no meaning here.
         std::size_t nb_labels() const
         {
             return m_node->labels.size();
         }
 
         /// The names of the part of the boundary that has this label.
+        /// @throws std::out_of_range if the label is not below `nb_labels()`
         const LabelNames& label_names(std::size_t label) const
         {
             return m_node->labels.at(label);
@@ -553,30 +644,30 @@ namespace samurai
         /// The same geometry, with one more name on its whole boundary.
         Geometry named(const std::string& name) const
         {
-            return label(name,
-                         [](const point_t&, const point_t&)
-                         {
-                             return true;
-                         });
+            return Geometry(std::make_shared<detail::NamedGeometry<dim>>(m_node, name));
         }
 
-        /// The same geometry, with one more name where `condition(point, normal)` is true.
+        /// The same geometry, with one more name where `condition(point, normal)` is true. Each call doubles
+        /// `nb_labels()`, as a part may satisfy any of the conditions.
         Geometry label(const std::string& name, condition_t condition) const
         {
             return Geometry(std::make_shared<detail::LabelledGeometry<dim>>(m_node, name, std::move(condition)));
         }
 
+        /// Moved by a vector.
         Geometry translated(const point_t& translation) const
         {
             return moved(identity(), 1., translation);
         }
 
-        /// Scaled from the origin.
+        /// Scaled from the origin, by a positive factor.
+        /// @throws std::invalid_argument if the factor is not positive and finite
         Geometry scaled(double factor) const
         {
-            if (!(factor > 0.))
+            if (!(factor > 0. && std::isfinite(factor)))
             {
-                throw std::invalid_argument("samurai::Geometry::scaled: the factor must be positive.");
+                throw std::invalid_argument("samurai::Geometry::scaled: the factor is " + std::to_string(factor)
+                                            + ", it must be positive and finite.");
             }
             return moved(identity(), factor, zero());
         }
@@ -597,17 +688,19 @@ namespace samurai
 
         /// Rotated around an axis through the origin, by an angle in radians, counterclockwise when the axis
         /// points to the viewer.
+        /// @throws std::invalid_argument if the axis is zero or not finite
         Geometry rotated(double angle, const point_t& axis) const
             requires(dim_ == 3)
         {
-            const double norm = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
-            if (!(norm > 0.))
+            point_t u = axis;
+            if (!detail::normalize(u))
             {
-                throw std::invalid_argument("samurai::Geometry::rotated: the axis must not be zero.");
+                throw std::invalid_argument("samurai::Geometry::rotated: the axis is (" + std::to_string(axis[0]) + ", "
+                                            + std::to_string(axis[1]) + ", " + std::to_string(axis[2])
+                                            + "), it must be finite and not zero.");
             }
             const double c = std::cos(angle);
             const double s = std::sin(angle);
-            const std::array<double, 3> u{axis[0] / norm, axis[1] / norm, axis[2] / norm};
             typename detail::MovedGeometry<dim>::matrix_t r;
             for (std::size_t i = 0; i < 3; ++i)
             {

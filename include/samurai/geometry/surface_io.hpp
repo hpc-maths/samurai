@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
+#include <istream>
 #include <iterator>
 #include <locale>
 #include <map>
@@ -115,11 +115,16 @@ namespace samurai
                     {
                         // "7", "7/1" or "7/1/3"; a negative index counts from the last vertex.
                         long long index = 0;
+                        std::size_t end = 0;
                         try
                         {
-                            index = std::stoll(word);
+                            index = std::stoll(word, &end);
                         }
                         catch (const std::logic_error&)
+                        {
+                            end = 0;
+                        }
+                        if (end == 0 || (end < word.size() && word[end] != '/'))
                         {
                             surface_error(path, line_number, "'" + word + "' is not a vertex index.");
                         }
@@ -244,7 +249,7 @@ namespace samurai
                     return read_binary_stl(bytes);
                 }
             }
-            if (bytes.compare(0, 5, "solid") != 0)
+            if (!bytes.starts_with("solid"))
             {
                 throw std::runtime_error("samurai::read_surface: " + path.string() + " is not a complete STL file.");
             }
@@ -260,7 +265,8 @@ namespace samurai
      *   coordinates of the vertices. The groups and the materials give the names of the labels.
      * - `.stl`, in 3D, text or binary. The name of each solid of a text file gives the name of its label.
      *
-     * A surface with holes is closed (see `Surface`), with a warning on the standard error.
+     * A surface with holes is closed (see `Surface`), without any message: `Surface::nb_open_edges()` is then not
+     * zero, and the result deserves a check when a hole is large.
      *
      * @throws std::runtime_error if the file cannot be read
      * @throws std::invalid_argument if the facets do not form a surface (see `Surface`)
@@ -302,11 +308,6 @@ namespace samurai
         if (surface.nb_facets() == 0)
         {
             throw std::runtime_error("samurai::read_surface: " + path.string() + " holds no " + (dim == 3 ? "face." : "line."));
-        }
-        if (surface.nb_open_edges() > 0)
-        {
-            std::cerr << "Warning: the surface " << path.string() << " has holes, with " << surface.nb_open_edges()
-                      << (dim == 3 ? " open edges" : " open ends") << ". They have been filled to define its inside." << std::endl;
         }
         return surface;
     }

@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -20,6 +21,40 @@
 
 namespace samurai
 {
+    namespace detail
+    {
+        /// Gives a vector the length 1. Returns false, and leaves it as it is, when it has no direction.
+        template <class Vector>
+        bool normalize(Vector& v)
+        {
+            double largest = 0.;
+            for (const double x : v)
+            {
+                if (!std::isfinite(x))
+                {
+                    return false;
+                }
+                largest = std::max(largest, std::abs(x));
+            }
+            if (largest == 0.)
+            {
+                return false;
+            }
+            // Divided by the largest component first: its square could overflow or vanish.
+            double sum = 0.;
+            for (std::size_t d = 0; d < v.size(); ++d)
+            {
+                sum += (v[d] / largest) * (v[d] / largest);
+            }
+            const double norm = std::sqrt(sum);
+            for (std::size_t d = 0; d < v.size(); ++d)
+            {
+                v[d] = v[d] / largest / norm;
+            }
+            return true;
+        }
+    }
+
     /// The names given to one part of the boundary of a geometry: the groups and the material of a surface
     /// file, and those added by `Geometry::named()` and `Geometry::label()`.
     using LabelNames = std::vector<std::string>;
@@ -51,6 +86,9 @@ namespace samurai
         using point_t                    = std::array<double, dim>;
         using facet_t                    = std::array<std::size_t, dim>;
 
+        /// Largest coordinate, in absolute value, for which the exact signs do not overflow.
+        static constexpr double max_coordinate = 1e100;
+
         /// A facet met by the segment from p to q, at p + t (q - p).
         struct Hit
         {
@@ -65,13 +103,14 @@ namespace samurai
         /// @param facets the vertex indices of each facet; those with a repeated vertex are dropped
         /// @param facet_labels for each facet, the index of its label in `labels`; empty when all have label 0
         /// @param labels the names of each label
-        /// @throws std::invalid_argument if an index is out of range, if a coordinate is not finite, or if two
-        ///         facets that share an edge have opposite orientations
+        /// @throws std::invalid_argument if an index is out of range, if a coordinate is not finite or is above
+        ///         `max_coordinate`, or if two facets that share an edge have opposite orientations
         Surface(const std::vector<point_t>& vertices,
                 const std::vector<facet_t>& facets,
                 const std::vector<std::size_t>& facet_labels = {},
                 std::vector<LabelNames> labels               = {LabelNames{}});
 
+        /// Number of facets, those that fill the holes included.
         std::size_t nb_facets() const
         {
             return m_facets.size();
@@ -83,21 +122,25 @@ namespace samurai
             return m_nb_open_edges;
         }
 
+        /// The names of each label.
         const std::vector<LabelNames>& labels() const
         {
             return m_labels;
         }
 
+        /// The label of a facet, an index in `labels()`. `facet` must be below `nb_facets()`: it is not checked.
+        /// The facets are not in the order given to the constructor.
         std::size_t facet_label(std::size_t facet) const
         {
             return m_facet_labels[facet];
         }
 
-        /// The unit normal of a facet, outwards.
+        /// The unit normal of a facet, outwards. `facet` must be below `nb_facets()`: it is not checked. The
+        /// normal is 0 for a triangle whose vertices are aligned, which no segment meets.
         point_t normal(std::size_t facet) const;
 
         /// The smallest box that holds the surface. Both corners are 0 for a surface without facets.
-        Box<double, dim> bounding_box() const;
+        Box<double, dim> box() const;
 
         /// The volume inside the surface (the area in 2D), each region being counted as many times as the
         /// surface winds around it. Negative when the facets are oriented inwards.
@@ -106,6 +149,8 @@ namespace samurai
         /// How many times the surface winds around a point: 0 outside, 1 inside a single body.
         int winding_number(const point_t& p) const;
 
+        /// Whether a point is inside. A point on the surface is on the side given by the shift described in
+        /// `exact_predicates.hpp`.
         bool contains(const point_t& p) const
         {
             return winding_number(p) != 0;
@@ -154,7 +199,7 @@ namespace samurai
             }
         };
 
-        /// Node of a binary tree of bounding boxes. A leaf (count > 0) holds the facets [first, first + count);
+        /// Node of a binary tree of boxes. A leaf (count > 0) holds the facets [first, first + count);
         /// the children of the others are the next node and the node `first`.
         struct Node
         {
@@ -214,7 +259,8 @@ namespace samurai
     {
         if (!facet_labels.empty() && facet_labels.size() != facets.size())
         {
-            throw std::invalid_argument("samurai::Surface: there must be one label per facet.");
+            throw std::invalid_argument("samurai::Surface: there are " + std::to_string(facet_labels.size()) + " facet labels for "
+                                        + std::to_string(facets.size()) + " facets.");
         }
 
         std::map<point_t, std::size_t> index_of;
@@ -224,9 +270,12 @@ namespace samurai
             point_t p = vertices[i];
             for (auto& x : p)
             {
-                if (!std::isfinite(x))
+                if (!(std::abs(x) <= max_coordinate))
                 {
-                    throw std::invalid_argument("samurai::Surface: the vertex " + std::to_string(i) + " is not finite.");
+                    std::ostringstream message;
+                    message << "samurai::Surface: the vertex " << i << " has the coordinate " << x << ", which is not between "
+                            << -max_coordinate << " and " << max_coordinate << ".";
+                    throw std::invalid_argument(message.str());
                 }
                 x += 0.; // -0. and 0. are the same position
             }
@@ -243,14 +292,17 @@ namespace samurai
             const std::size_t label = facet_labels.empty() ? 0 : facet_labels[i];
             if (label >= m_labels.size())
             {
-                throw std::invalid_argument("samurai::Surface: the label of the facet " + std::to_string(i) + " does not exist.");
+                throw std::invalid_argument("samurai::Surface: the facet " + std::to_string(i) + " has the label " + std::to_string(label)
+                                            + ", but there are " + std::to_string(m_labels.size()) + " labels.");
             }
             facet_t facet;
             for (std::size_t k = 0; k < dim; ++k)
             {
                 if (facets[i][k] >= vertices.size())
                 {
-                    throw std::invalid_argument("samurai::Surface: a vertex of the facet " + std::to_string(i) + " does not exist.");
+                    throw std::invalid_argument("samurai::Surface: the facet " + std::to_string(i) + " has the vertex "
+                                                + std::to_string(facets[i][k]) + ", but there are " + std::to_string(vertices.size())
+                                                + " vertices.");
                 }
                 facet[k] = merged[facets[i][k]];
             }
@@ -517,22 +569,15 @@ namespace samurai
             {
                 const std::size_t i = (k + 1) % 3;
                 const std::size_t j = (k + 2) % 3;
-                n[k]                = (p[1][i] - p[0][i]) * (p[2][j] - p[0][j]) - (p[1][j] - p[0][j]) * (p[2][i] - p[0][i]);
+                n[k]                = detail::exact::minor(p[1][i], p[0][i], p[2][j], p[0][j], p[1][j], p[0][j], p[2][i], p[0][i]);
             }
         }
-        const double norm = std::sqrt(std::inner_product(n.begin(), n.end(), n.begin(), 0.));
-        if (norm > 0.)
-        {
-            for (std::size_t d = 0; d < dim; ++d)
-            {
-                n[d] /= norm;
-            }
-        }
+        detail::normalize(n);
         return n;
     }
 
     template <std::size_t dim_>
-    auto Surface<dim_>::bounding_box() const -> Box<double, dim>
+    auto Surface<dim_>::box() const -> Box<double, dim>
     {
         typename Box<double, dim>::point_t min_corner;
         typename Box<double, dim>::point_t max_corner;

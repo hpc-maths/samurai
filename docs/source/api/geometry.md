@@ -27,8 +27,12 @@ For how to build one, see the {doc}`geometry how-to <../howto/geometry>`.
 
 `samurai::from_geometry` builds a cell array around a surface.
 
-```{doxygenfunction} samurai::from_geometry(const Surface<dim> &surface, std::size_t start_level, std::size_t max_level, bool keep_outside, bool keep_inside)
+```{doxygenfunction} samurai::from_geometry(const Surface<dim> &surface, const FromGeometryOptions &options)
 ```
 
-```{doxygenfunction} samurai::from_geometry(const std::filesystem::path &input_file, std::size_t start_level, std::size_t max_level, bool keep_outside, bool keep_inside)
+```{doxygenfunction} samurai::from_geometry(const std::filesystem::path &input_file, const FromGeometryOptions &options)
+```
+
+```{doxygenstruct} samurai::FromGeometryOptions
+:members:
 ```

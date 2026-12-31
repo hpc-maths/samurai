@@ -196,6 +196,24 @@ It prints:
 
 The segment enters through the inlet (`inlet`) and leaves the body where the bore (`bore`) begins.
 
+A geometry built from a surface gives all the crossings of a segment.
+A geometry built from a function gives one crossing when the ends of the segment are on different sides, and none otherwise, so it misses a part thinner than the segment:
+
+```c++
+const samurai::Geometry<2> disc(
+    [](const auto& x) { return std::hypot(x[0], x[1]) - 0.25; },
+    {{-0.25, -0.25}, {0.25, 0.25}},
+    [](const auto& x) { return samurai::Geometry<2>::point_t{x[0], x[1]}; }); // gradient, of any length
+
+disc.crossings({-1., 0.}, {0., 0.}).size(); // 1
+disc.crossings({-1., 0.}, {1., 0.}).size(); // 0, although the segment goes in and out
+```
+
+The normals come from the gradient of the function.
+Without the third argument, `crossings` computes it by differences, and throws `std::runtime_error` where they are zero.
+
+Two parts of the boundary closer than $10^{-8}$ of the length of a segment count as one position for this segment: it sees no boundary between two bodies that share a face.
+
 `samurai::read_surface<dim>(path)` in `samurai/geometry/surface_io.hpp` reads the surface of a body from a file:
 
 | File | Dimension | Content used | Names |
@@ -205,23 +223,26 @@ The segment enters through the inlet (`inlet`) and leaves the body where the bor
 | `.stl`, text or binary | 3D | Triangles | Name of each `solid` of a text file |
 
 The facets must be oriented outwards, the usual convention of these files: `read_surface` throws `std::invalid_argument` when two neighboring facets have opposite orientations.
-When the surface has holes, {{ project }} fills them and prints a warning.
+When the surface has holes, {{ project }} fills them without any message, and `nb_open_edges()` of the surface is then not zero.
 A hole is filled with a cone that joins its rim to the mean of its vertices, so check the result when the hole is large.
 
 ## Build a mesh around a surface
 
 `samurai::from_geometry<dim>` in `samurai/io/from_geometry.hpp` builds a cell array around a surface, given as a file or as a `samurai::Surface`.
-It covers the bounding box of the surface, with a margin of two cells, at level `start_level`.
+It covers the box of the surface, with a margin of two cells, at level `start_level`.
 Level by level up to `max_level`, it refines the cells the surface goes through.
 By default it keeps only those cells, at `max_level`.
-A cell of level $l$ has the length $L / 2^l$, where $L$ is the largest length of the bounding box.
+A cell of level $l$ has the length $L / 2^l$, where $L$ is the largest length of this box.
 The function returns a `samurai::CellArray<dim>`, not a mesh:
 
-| Argument | Meaning |
+```c++
+auto cells = samurai::from_geometry<3>("body.obj", {.max_level = 6, .keep_inside = true});
+```
+
+| Option | Meaning |
 | --- | --- |
-| `input_file` or `surface` | Path of the surface file, or the surface. |
-| `start_level` | Level of the first uniform mesh of the bounding box. |
-| `max_level` | Level of the cells the surface goes through. |
+| `start_level` | Level of the first uniform mesh of the box. Defaults to 1. |
+| `max_level` | Level of the cells the surface goes through. Always give it. |
 | `keep_outside` | Also keep the cells whose center is outside the surface. Defaults to `false`. |
 | `keep_inside` | Also keep the cells whose center is inside the surface. Defaults to `false`. |
 
@@ -241,7 +262,7 @@ The demo `mesh-from-obj` calls it in 3D, applies `make_graduation` to the result
        --input demos/from_obj/apple.obj --max-level 6
    ```
 
-   `apple.obj` has a hole, so {{ project }} prints a warning and fills it.
+   `apple.obj` has a hole, which {{ project }} fills: the demo prints a warning.
 
    | Option | Default | Effect |
    | --- | --- | --- |
