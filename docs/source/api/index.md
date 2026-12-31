@@ -8,6 +8,7 @@ For the behavior of a feature as a whole, see the {doc}`reference <../reference/
 ## Geometry and cells
 
 - {doc}`box`: `samurai::Box`, the hyperrectangle a mesh is built on.
+- {doc}`geometry`: `samurai::Geometry`, the shape of a body, and `samurai::Surface`, the surface read from a file.
 - {doc}`interval`: `samurai::Interval`, the run of cells from which meshes are built.
 - {doc}`cell`: `samurai::Cell`, a cell of the mesh with its level, coordinates and storage index.
 
@@ -16,6 +17,7 @@ For the behavior of a feature as a whole, see the {doc}`reference <../reference/
 :hidden:
 
 box
+geometry
 interval
 cell
 ```

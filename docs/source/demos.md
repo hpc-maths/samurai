@@ -50,7 +50,6 @@ The others are configured only when an option is on; their target does not exist
 | `WITH_MPI=ON` | `finite-volume-burgers-os-2d-mpi` and the `demos/mpi` family | MPI and HDF5 built with MPI |
 | `SAMURAI_WITH_PARMETIS=ON` | the `metis` strategy in the load balancing demos | ParMETIS, with `WITH_MPI=ON` |
 | `SAMURAI_WITH_PTSCOTCH=ON` | the `scotch` strategy in the load balancing demos | PT-Scotch, with `WITH_MPI=ON` |
-| `WITH_CGAL=ON` | `mesh-from-obj` | CGAL and Eigen 3.1 or later |
 
 ## Tutorial programs
 
@@ -282,11 +281,11 @@ Two of these commands fail on the current code:
 
 ## Mesh from a geometry
 
-Folder `demos/from_obj`, built with `WITH_CGAL=ON`.
+Folder `demos/from_obj`.
 
 | Target | What it does |
 | --- | --- |
-| `mesh-from-obj` | Builds a graded 3D adaptive mesh around the surface of an OBJ file with `samurai::from_geometry`, and saves it. `--keep-inside` and `--keep-outside` keep the cells inside or outside the object. |
+| `mesh-from-obj` | Builds a graded 3D adaptive mesh around the surface of an OBJ or STL file with `samurai::from_geometry`, and saves it. `--keep-inside` and `--keep-outside` keep the cells inside or outside the object. |
 
 Run commands, from `build/demos/from_obj`:
 

@@ -50,7 +50,6 @@ Les autres ne sont configurées que si une option est activée ; sinon, leur cib
 | `WITH_MPI=ON` | `finite-volume-burgers-os-2d-mpi` et la famille `demos/mpi` | MPI et HDF5 compilé avec MPI |
 | `SAMURAI_WITH_PARMETIS=ON` | la stratégie `metis` dans les démos d'équilibrage de charge | ParMETIS, avec `WITH_MPI=ON` |
 | `SAMURAI_WITH_PTSCOTCH=ON` | la stratégie `scotch` dans les démos d'équilibrage de charge | PT-Scotch, avec `WITH_MPI=ON` |
-| `WITH_CGAL=ON` | `mesh-from-obj` | CGAL et Eigen 3.1 ou plus récent |
 
 ## Programmes des tutoriels
 
@@ -282,11 +281,11 @@ Deux de ces commandes échouent avec le code actuel :
 
 ## Maillage à partir d'une géométrie
 
-Dossier `demos/from_obj`, compilé avec `WITH_CGAL=ON`.
+Dossier `demos/from_obj`.
 
 | Cible | Ce qu'elle fait |
 | --- | --- |
-| `mesh-from-obj` | Construit avec `samurai::from_geometry` un maillage adaptatif 3D gradué autour de la surface d'un fichier OBJ, et le sauvegarde. `--keep-inside` et `--keep-outside` conservent les cellules à l'intérieur ou à l'extérieur de l'objet. |
+| `mesh-from-obj` | Construit avec `samurai::from_geometry` un maillage adaptatif 3D gradué autour de la surface d'un fichier OBJ ou STL, et le sauvegarde. `--keep-inside` et `--keep-outside` conservent les cellules à l'intérieur ou à l'extérieur de l'objet. |
 
 Commandes de lancement, depuis `build/demos/from_obj` :
 

@@ -5,6 +5,7 @@
 #include <filesystem>
 namespace fs = std::filesystem;
 
+#include <samurai/algorithm/graduation.hpp>
 #include <samurai/io/from_geometry.hpp>
 #include <samurai/io/hdf5.hpp>
 
@@ -51,7 +52,7 @@ int main(int argc, char** argv)
     std::string output_file = fs::path(input_file).stem();
 
     auto mesh = samurai::from_geometry<dim>(input_file, initial_level, max_level, keep_outside, keep_inside);
-    make_graduation(mesh);
+    samurai::make_graduation(mesh);
 
     save_mesh(path, fmt::format("mesh_{}", output_file), mesh);
 

@@ -1,161 +1,141 @@
 // Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
+
 #pragma once
 
-#include <vector>
-
-#include <CGAL/box_intersection_d.h>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <stdexcept>
 
 #include "../algorithm.hpp"
 #include "../cell_array.hpp"
-#include "../cell_flag.hpp"
 #include "../cell_list.hpp"
-#include "../field.hpp"
-#include "../graduation.hpp"
-#include "../subset/node.hpp"
-#include "cgal.hpp"
+#include "../geometry/surface.hpp"
+#include "../geometry/surface_io.hpp"
+#include "../static_algorithm.hpp"
 
 namespace samurai
 {
+    /**
+     * Builds cells around a surface: the cells of `max_level` that the surface goes through.
+     *
+     * The first cells cover the bounding box of the surface, with a margin of two cells, at `start_level`. A
+     * cell of level l has the length L / 2^l, where L is the largest length of this bounding box.
+     *
+     * The result is not graded: see `make_graduation()`.
+     *
+     * @param surface the surface
+     * @param start_level the level of the first cells
+     * @param max_level the level of the cells the surface goes through
+     * @param keep_outside also keep the other cells whose center is outside the surface, as large as possible
+     * @param keep_inside also keep the other cells whose center is inside the surface, as large as possible
+     */
     template <std::size_t dim>
-    auto
-    from_geometry(std::string input_file, std::size_t start_level, std::size_t max_level, bool keep_outside = false, bool keep_inside = false);
-
-    template <>
-    auto from_geometry<3>(std::string input_file, std::size_t start_level, std::size_t max_level, bool keep_outside, bool keep_inside)
+    CellArray<dim>
+    from_geometry(const Surface<dim>& surface, std::size_t start_level, std::size_t max_level, bool keep_outside = false, bool keep_inside = false)
     {
-        auto cgal_mesh = cgal::read_mesh(input_file);
-        cgal::Side_of_triangle_mesh inside(cgal_mesh);
-
-        std::vector<cgal::Box> boxes;
-        std::size_t start_boxes_id = std::numeric_limits<std::size_t>::max();
-        for (auto& f : cgal_mesh.facet_handles())
+        if (start_level > max_level || max_level > CellArray<dim>::max_size)
         {
-            boxes.push_back(cgal::PMP::face_bbox(f, cgal_mesh));
-            if (start_boxes_id == std::numeric_limits<std::size_t>::max())
+            throw std::invalid_argument("samurai::from_geometry: the levels must satisfy start_level <= max_level <= "
+                                        + std::to_string(CellArray<dim>::max_size) + ".");
+        }
+        using cl_type = CellList<dim>;
+        using value_t = typename cl_type::lcl_type::interval_t::value_t;
+        using yz_t    = xt::xtensor_fixed<value_t, xt::xshape<dim - 1>>;
+
+        const auto box = surface.bounding_box();
+        double length  = 0.;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            length = std::max(length, box.max_corner()[d] - box.min_corner()[d]);
+        }
+        if (!(length > 0.))
+        {
+            throw std::invalid_argument("samurai::from_geometry: the surface is empty.");
+        }
+
+        const double dx = cell_length(length, start_level);
+        auto origin     = box.min_corner();
+        std::array<value_t, dim> nb_cells;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            origin[d] -= 2. * dx;
+            nb_cells[d] = static_cast<value_t>(std::ceil((box.max_corner()[d] - box.min_corner()[d]) / dx)) + 4;
+        }
+
+        cl_type kept(origin, length);
+        cl_type first(origin, length);
+        yz_t index;
+        index.fill(0);
+        for (bool done = false; !done;)
+        {
+            first[start_level][index].add_interval({0, nb_cells[0]});
+            done = true;
+            for (std::size_t d = 1; d < dim && done; ++d)
             {
-                start_boxes_id = boxes.back().id();
+                done         = ++index[d - 1] == nb_cells[d];
+                index[d - 1] = done ? 0 : index[d - 1];
             }
         }
 
-        std::vector<cgal::Triangle> triangles;
-        for (auto& f : cgal_mesh.facet_handles())
+        CellArray<dim> candidates{first, false};
+        for (std::size_t level = start_level; level <= max_level; ++level)
         {
-            triangles.push_back(cgal::triangle(f, cgal_mesh));
-        }
-
-        using Mesh = CellArray<3>;
-        Mesh mesh;
-        using interval_t = typename Mesh::interval_t;
-        using cell_t     = Cell<3, interval_t>;
-        double scale;
-        std::tie(scale, mesh) = cgal::init_mesh<3>(start_level, cgal_mesh);
-
-        std::size_t current_level = start_level;
-        while (current_level != max_level + 1)
-        {
-            auto tag = make_scalar_field<std::uint8_t>("tag", mesh);
-            tag.fill(0);
-
-            for (std::size_t level = mesh.min_level(); level < current_level; ++level)
-            {
-                for_each_interval(mesh[level],
-                                  [&](std::size_t level, const auto& i, const auto& index)
-                                  {
-                                      tag(level, i, index[0], index[1]) = static_cast<std::uint8_t>(CellFlag::keep);
-                                  });
-            }
-
-            std::vector<cgal::Box> query;
-            std::vector<cell_t> cells;
-
-            query.reserve(mesh[current_level].nb_cells());
-            cells.reserve(mesh[current_level].nb_cells());
-            std::size_t start_id = std::numeric_limits<std::size_t>::max();
-            for_each_cell(mesh[current_level],
-                          [&](auto cell)
+            cl_type next(origin, length);
+            for_each_cell(candidates[level],
+                          [&](const auto& cell)
                           {
-                              auto center = scale * cell.center();
-                              auto corner = scale * cell.corner();
-                              double dx   = scale * cell.length;
-
-                              query.push_back(cgal::Bbox(corner[0], corner[1], corner[2], corner[0] + dx, corner[1] + dx, corner[2] + dx));
-
-                              if (start_id == std::numeric_limits<std::size_t>::max())
+                              typename Surface<dim>::point_t min_corner;
+                              typename Surface<dim>::point_t max_corner;
+                              typename Surface<dim>::point_t center;
+                              yz_t yz;
+                              for (std::size_t d = 0; d < dim; ++d)
                               {
-                                  start_id = query.back().id();
-                              }
-                              cells.push_back(cell);
-                          });
-
-            auto callback = [&](const cgal::Box& a, const cgal::Box& b)
-            {
-                if (cgal::triBoxOverlap(scale, cells[b.id() - start_id], triangles[a.id() - start_boxes_id]))
-                {
-                    if (current_level != max_level)
-                    {
-                        tag[cells[b.id() - start_id]] = static_cast<std::uint8_t>(CellFlag::refine);
-                    }
-                    else
-                    {
-                        tag[cells[b.id() - start_id]] = static_cast<std::uint8_t>(CellFlag::keep);
-                    }
-                }
-            };
-            CGAL::box_intersection_d(boxes.begin(), boxes.end(), query.begin(), query.end(), callback);
-
-            for_each_cell(mesh[current_level],
-                          [&](auto cell)
-                          {
-                              auto center = scale * cell.center();
-                              CGAL::Bounded_side res;
-                              res = inside({center(0), center(1), center(2)});
-                              if (res == CGAL::ON_BOUNDED_SIDE && keep_inside)
-                              {
-                                  tag[cell] |= static_cast<std::uint8_t>(CellFlag::keep);
-                              }
-                              if (res == CGAL::ON_UNBOUNDED_SIDE && keep_outside)
-                              {
-                                  tag[cell] |= static_cast<std::uint8_t>(CellFlag::keep);
-                              }
-                          });
-
-            CellList<3> cl;
-            for_each_interval(mesh,
-                              [&](std::size_t level, const auto& interval, const auto& index_yz)
-                              {
-                                  if (level < current_level)
+                                  min_corner[d] = cell.corner(d);
+                                  max_corner[d] = cell.corner(d) + cell.length;
+                                  center[d]     = cell.center(d);
+                                  if (d > 0)
                                   {
-                                      cl[level][index_yz].add_interval(interval);
+                                      yz[d - 1] = cell.indices[d];
                                   }
-                                  else
+                              }
+                              const auto i = cell.indices[0];
+                              if (!surface.meets(min_corner, max_corner))
+                              {
+                                  if ((keep_inside || keep_outside) && (surface.contains(center) ? keep_inside : keep_outside))
                                   {
-                                      auto itag = interval.start + interval.index;
-                                      for (typename interval_t::value_t i = interval.start; i < interval.end; ++i, ++itag)
+                                      kept[level][yz].add_point(i);
+                                  }
+                              }
+                              else if (level == max_level)
+                              {
+                                  kept[level][yz].add_point(i);
+                              }
+                              else
+                              {
+                                  static_nested_loop<dim - 1, 0, 2>(
+                                      [&](const auto& child)
                                       {
-                                          if ((tag[itag] & static_cast<std::uint8_t>(CellFlag::refine)) && level < max_level)
-                                          {
-                                              static_nested_loop<2, 0, 2>(
-                                                  [&](auto stencil)
-                                                  {
-                                                      auto index = 2 * index_yz + stencil;
-                                                      cl[level + 1][index].add_interval({2 * i, 2 * i + 2});
-                                                  });
-                                          }
-                                          else if (tag[itag] & static_cast<std::uint8_t>(CellFlag::keep))
-                                          {
-                                              cl[level][index_yz].add_point(i);
-                                          }
-                                      }
-                                  }
-                              });
-
-            mesh = {cl, true};
-            current_level++;
+                                          next[level + 1][2 * yz + child].add_interval({2 * i, 2 * i + 2});
+                                      });
+                              }
+                          });
+            candidates = {next, false};
         }
-
-        return mesh;
+        return {kept, true};
     }
 
+    /// Builds cells around the surface of a file (see `read_surface()`).
+    template <std::size_t dim>
+    CellArray<dim> from_geometry(const std::filesystem::path& input_file,
+                                 std::size_t start_level,
+                                 std::size_t max_level,
+                                 bool keep_outside = false,
+                                 bool keep_inside  = false)
+    {
+        return from_geometry(read_surface<dim>(input_file), start_level, max_level, keep_outside, keep_inside);
+    }
 }
