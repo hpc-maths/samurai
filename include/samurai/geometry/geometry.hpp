@@ -47,6 +47,18 @@ namespace samurai
         }
 
         template <class Point>
+        bool is_finite(const Point& p)
+        {
+            return std::all_of(p.begin(),
+                               p.end(),
+                               [](double x)
+                               {
+                                   return std::isfinite(x);
+                               });
+        }
+
+        /// Of a point with finite coordinates.
+        template <class Point>
         double largest_coordinate(const Point& p)
         {
             double largest = 0.;
@@ -654,7 +666,7 @@ namespace samurai
         Geometry(std::function<double(const point_t&)> phi, const box_t& box, std::function<point_t(const point_t&)> gradient = nullptr)
             : m_node(std::make_shared<detail::LevelSetGeometry<dim>>(std::move(phi), box, std::move(gradient)))
         {
-            if (!std::isfinite(m_node->magnitude))
+            if (!detail::is_finite(box.min_corner()) || !detail::is_finite(box.max_corner()))
             {
                 throw std::invalid_argument("samurai::Geometry: the box from " + detail::to_text(box.min_corner()) + " to "
                                             + detail::to_text(box.max_corner()) + " is not finite.");
@@ -846,15 +858,12 @@ namespace samurai
         {
             Geometry result(std::make_shared<detail::MovedGeometry<dim>>(m_node, rotation, scale, translation));
             const auto& moved_box = result.box();
-            for (std::size_t d = 0; d < dim; ++d)
+            if (!detail::is_finite(translation) || !detail::is_finite(moved_box.min_corner()) || !detail::is_finite(moved_box.max_corner()))
             {
-                if (!std::isfinite(translation[d]) || !std::isfinite(moved_box.min_corner()[d]) || !std::isfinite(moved_box.max_corner()[d]))
-                {
-                    throw std::invalid_argument("samurai::Geometry: a translation by " + detail::to_text(translation) + " and a scaling by "
-                                                + detail::to_text(std::array{scale}) + " give a box from "
-                                                + detail::to_text(moved_box.min_corner()) + " to " + detail::to_text(moved_box.max_corner())
-                                                + ", which is not finite.");
-                }
+                throw std::invalid_argument("samurai::Geometry: a translation by " + detail::to_text(translation) + " and a scaling by "
+                                            + detail::to_text(std::array{scale}) + " give a box from "
+                                            + detail::to_text(moved_box.min_corner()) + " to " + detail::to_text(moved_box.max_corner())
+                                            + ", which is not finite.");
             }
             return result;
         }

@@ -973,6 +973,34 @@ namespace samurai
                      std::invalid_argument);
     }
 
+    TEST(geometry, boxes_that_are_not_finite)
+    {
+        auto phi = [](const auto& p)
+        {
+            return p[0];
+        };
+        const std::array<double, 4> valid{-1., 0., 1., 1.};
+        auto build = [&](const std::array<double, 4>& x)
+        {
+            return Geometry<2>(phi,
+                               {
+                                   {x[0], x[1]},
+                                   {x[2], x[3]}
+            });
+        };
+        EXPECT_NO_THROW(build(valid));
+        for (const double bad : {std::nan(""), std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()})
+        {
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                auto x = valid;
+                x[i]   = bad;
+                EXPECT_THROW(build(x), std::invalid_argument) << bad << " at " << i;
+            }
+            EXPECT_THROW(build({bad, bad, bad, bad}), std::invalid_argument) << bad;
+        }
+    }
+
     TEST(geometry, slivers_have_a_normal)
     {
         // The rounded cross product of the two edges is zero, the exact one is not.
