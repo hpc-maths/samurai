@@ -380,8 +380,9 @@ namespace samurai
                 reference = reference_t(cells, reference);
             }
 
-            // The reach is no longer than the ghosts need: a longer one gives the same meshes, but skips
-            // fewer expressions. A uniform mesh has no prediction ghost.
+            // The reach is the conservative bound that ghost_reach() documents, without the prediction
+            // ghosts on a uniform mesh, which has none. A longer reach would give the same meshes and
+            // skip fewer expressions: the comparison below does not see it.
             const long long prediction_reach = c.min_level == c.max_level ? 0 : 4LL * prediction_radius;
             EXPECT_EQ(mesh.ghost_reach(), (2LL * c.max_stencil_radius) + prediction_reach + 4);
 
