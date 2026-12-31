@@ -950,6 +950,9 @@ namespace samurai
      *    below (the ghosts outside the domain are kept up to P cells from the
      *    subdomain) and 4P + 3 two levels below.
      * Both are bounded by 2R + 4P + 4.
+     *
+     * This is the construction of MRMesh. Another one, such as that of amr::Mesh,
+     * needs its own bound to use detail::GhostReachFilter.
      */
     template <class D, class Config>
     SAMURAI_INLINE long long Mesh_base<D, Config>::ghost_reach() const

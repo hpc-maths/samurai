@@ -28,6 +28,7 @@
 
 #include <samurai/algorithm/graduation.hpp>
 #include <samurai/box.hpp>
+#include <samurai/ghost_construction.hpp>
 #include <samurai/mr/mesh.hpp>
 
 #include "mpi_test_utils.hpp"
@@ -583,7 +584,7 @@ namespace samurai
                           }
                       });
         const auto mesh = mra::make_mesh(cl, config);
-        const detail::GhostReachFilter filter(mesh);
+        const detail::GhostReachFilter filter(mesh, mesh.ghost_reach());
         const auto directions = detail::periodic_directions(mesh);
         ASSERT_EQ(directions.size(), 8U);
 
