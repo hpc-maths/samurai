@@ -2056,14 +2056,18 @@ namespace samurai
         auto my_bbox        = mpi_neighbor::compute_subdomain_bbox(m_subdomain[max_level()]);
         my_bbox.rank        = rank;
         my_bbox.ghost_reach = ghost_physical_reach();
-        // A rank without cells is nobody's candidate: its level is not used
-        my_bbox.coarsest_level = m_cells[mesh_id_t::cells].nb_cells() == 0 ? max_level() : m_cells[mesh_id_t::cells].min_level();
 
         m_neighbourhood_periodicity = periodicity();
         m_neighbourhood_ghost_reach = my_bbox.ghost_reach;
 
         std::vector<mpi_neighbor::SubdomainBoundingBox<dim>> all_bboxes(static_cast<std::size_t>(size));
         mpi::all_gather(world, my_bbox, all_bboxes);
+
+        // The coarsest level of the cells of each rank. That of a rank without cells is not used: it is
+        // nobody's candidate.
+        const std::size_t my_coarsest_level = m_cells[mesh_id_t::cells].min_level();
+        std::vector<std::size_t> coarsest_levels(static_cast<std::size_t>(size));
+        mpi::all_gather(world, my_coarsest_level, coarsest_levels);
 
         // Phase 2: Fast screening with bounding boxes
         std::set<int> candidates;
@@ -2098,7 +2102,7 @@ namespace samurai
         // seen at a coarser level covers the subdomain (set projection rounds outwards), so that no
         // neighbour is missed. Rounding brings two subdomains closer by less than one cell each: a pair
         // less than two cells beyond the reach may be kept in excess, which only costs exchanges.
-        struct candidate_t
+        struct Candidate
         {
             int rank;
             int reach; // in cells of the level
@@ -2110,31 +2114,17 @@ namespace samurai
         const auto domain_min = domain_min_indices();
         const auto domain_max = domain_max_indices();
 
-        // The images of a subdomain are known at a level only if the periods are whole numbers of its cells
-        const auto has_whole_periods = [&](std::size_t level)
-        {
-            for (std::size_t d = 0; d < dim; ++d)
-            {
-                if (is_periodic(d) && (domain_max[d] - domain_min[d]) % (value_t{1} << (max_level() - level)) != 0)
-                {
-                    return false;
-                }
-            }
-            return true;
-        };
-
-        std::vector<candidate_t> compared;
+        std::vector<Candidate> compared;
         compared.reserve(candidates.size());
         for (const int candidate_rank : candidates)
         {
-            const auto& other_bbox = all_bboxes[static_cast<std::size_t>(candidate_rank)];
-            std::size_t level      = std::min(my_bbox.coarsest_level, other_bbox.coarsest_level);
-            while (level < max_level() && !has_whole_periods(level))
-            {
-                ++level;
-            }
-            const double reach = std::max(my_bbox.ghost_reach, other_bbox.ghost_reach);
-            compared.push_back({candidate_rank, static_cast<int>(std::lround(reach / m_subdomain[level].cell_length())), level, {}});
+            const auto other        = static_cast<std::size_t>(candidate_rank);
+            const std::size_t level = std::min(my_coarsest_level, coarsest_levels[other]);
+            const double reach      = std::max(my_bbox.ghost_reach, all_bboxes[other].ghost_reach);
+            compared.push_back(Candidate{.rank      = candidate_rank,
+                                         .reach     = static_cast<int>(std::lround(reach / m_subdomain[level].cell_length())),
+                                         .level     = level,
+                                         .subdomain = {}});
         }
 
         std::vector<mpi::request> requests;
@@ -2150,7 +2140,7 @@ namespace samurai
         mpi::wait_all(requests.begin(), requests.end());
 
         // Whether the subdomain of a candidate, or one of its periodic images, is within the reach
-        const auto is_neighbour = [&](const candidate_t& candidate)
+        const auto is_neighbour = [&](const Candidate& candidate)
         {
             const auto expanded = nestedExpand(m_subdomain[candidate.level], candidate.reach);
             if (!intersection(expanded, candidate.subdomain).empty())

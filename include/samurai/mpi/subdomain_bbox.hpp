@@ -35,12 +35,11 @@ namespace samurai::mpi_neighbor
     template <std::size_t dim>
     struct SubdomainBoundingBox
     {
-        int rank           = -1;        ///< MPI rank owning this subdomain.
-        double cell_length = 0.0;       ///< Cell length for conservative expansion.
-        double ghost_reach = 0.0;       ///< Physical reach of this rank's ghost construction
-                                        ///< (see Mesh_base::ghost_physical_reach()).
-        std::size_t coarsest_level = 0; ///< Coarsest level of the cells of this rank.
-        Box<double, dim> bbox;          ///< Tight axis-aligned bounding box.
+        int rank           = -1;  ///< MPI rank owning this subdomain.
+        double cell_length = 0.0; ///< Cell length for conservative expansion.
+        double ghost_reach = 0.0; ///< Physical reach of this rank's ghost construction
+                                  ///< (see Mesh_base::ghost_physical_reach()).
+        Box<double, dim> bbox;    ///< Tight axis-aligned bounding box.
 
         SubdomainBoundingBox() = default;
 
@@ -71,7 +70,6 @@ namespace samurai::mpi_neighbor
             ar & rank;
             ar & cell_length;
             ar & ghost_reach;
-            ar & coarsest_level;
             // Serialize bbox corners element-by-element to avoid xtensor operator& issues
             for (std::size_t d = 0; d < dim; ++d)
             {
@@ -94,7 +92,6 @@ namespace samurai::mpi_neighbor
             ar & rank;
             ar & cell_length;
             ar & ghost_reach;
-            ar & coarsest_level;
             // Deserialize bbox corners element-by-element
             typename Box<double, dim>::point_t min_c, max_c;
             for (std::size_t d = 0; d < dim; ++d)
