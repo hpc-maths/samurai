@@ -230,12 +230,13 @@ namespace samurai
             mpi::all_gather(world, mesh.subdomain(), subdomains);
             mpi::all_gather(world, mesh.ghost_physical_reach(), reaches);
 
-            const int period = 1 << mesh.max_level();
-            const int images = mesh.is_periodic() ? 1 : 0;
-            const auto me    = static_cast<std::size_t>(world.rank());
+            const auto domain_min = mesh.domain_min_indices();
+            const auto domain_max = mesh.domain_max_indices();
+            const int images      = mesh.is_periodic() ? 1 : 0;
+            const auto me         = static_cast<std::size_t>(world.rank());
 
             // The ranks whose subdomain is less than `factor` times the largest of the two ghost reaches
-            // away, directly or through the wrap of the unit square when the mesh is periodic.
+            // away, directly or through the wrap of the domain when the mesh is periodic.
             // Everything is compared at the max level.
             const auto ranks_within = [&](double factor)
             {
@@ -249,7 +250,8 @@ namespace samurai
                     {
                         for (int j = -images; j <= images; ++j)
                         {
-                            const xt::xtensor_fixed<int, xt::xshape<dim>> shift{i * period, j * period};
+                            const xt::xtensor_fixed<int, xt::xshape<dim>> shift{i * (domain_max[0] - domain_min[0]),
+                                                                                j * (domain_max[1] - domain_min[1])};
                             within = within
                                   || !intersection(nestedExpand(subdomains[me], width), translate(subdomains[other], shift)).empty();
                         }
@@ -766,6 +768,61 @@ namespace samurai
                            return 0;
                        }
                        if ((column >= last_begin && column < last_end) || size == 2)
+                       {
+                           return size - 1;
+                       }
+                       // the ranks in between share the other columns, in rows
+                       return 1 + static_cast<int>(cell.center(1) * (size - 2));
+                   });
+
+        EXPECT_TRUE_ALL_RANKS(mesh.ghost_physical_reach() == coarse_reach * mesh.cell_length(far_max_level));
+        expect_neighbours_are_the_ranks_within_reach(mesh);
+        EXPECT_TRUE(first_and_last_ranks_are_neighbours(mesh));
+    }
+
+    // The same when the period is not a whole number of cells of the level where the subdomains are
+    // compared: the domain ends with half a coarse column, and the columns next to the wrap are at the
+    // level where the period is whole. The first and the last ranks are within the reach through the wrap
+    // by less than this half column: they are missed when the period is rounded up.
+    TEST_F(neighbourhood_exchanges, neighbours_through_the_wrap_are_found_when_the_period_is_not_a_whole_number_of_coarse_cells)
+    {
+        constexpr int first_begin = 6;
+        constexpr int first_end   = 9;
+        constexpr int last_begin  = 24;
+        constexpr int last_end    = 27;
+        constexpr int half_column = max_cells_per_coarse_cell / 2;
+        constexpr int period      = coarse_columns * max_cells_per_coarse_cell + half_column;
+        constexpr int gap         = period - (last_end - first_begin) * max_cells_per_coarse_cell;
+        static_assert((last_begin - first_end) * max_cells_per_coarse_cell > coarse_reach + largest_excess, "too far apart directly");
+        static_assert(gap < coarse_reach && gap + half_column >= coarse_reach, "within the reach by less than half a coarse column");
+
+        // each rank builds some of the rows
+        mpi::communicator world;
+        cl_t cells;
+        for (int row = 0; row < 2 * coarse_columns; ++row)
+        {
+            if (row / 2 * world.size() / coarse_columns == world.rank())
+            {
+                cells[far_min_level + 1][{row}].add_interval({0, 4});
+                cells[far_min_level + 1][{row}].add_interval({2 * coarse_columns - 4, 2 * coarse_columns + 1});
+                if (row % 2 == 0)
+                {
+                    cells[far_min_level][{row / 2}].add_interval({2, coarse_columns - 2});
+                }
+            }
+        }
+        auto config = mesh_config<dim>().min_level(far_min_level).max_level(far_max_level).periodic(true).disable_args_parse();
+        auto mesh   = mra::make_mesh(cells, config);
+        ASSERT_EQ(mesh.domain_max_indices()[0] - mesh.domain_min_indices()[0], period);
+        distribute(mesh,
+                   [](const auto& cell, int size)
+                   {
+                       const double x = fine_center(cell, 0);
+                       if (x > first_begin * max_cells_per_coarse_cell && x < first_end * max_cells_per_coarse_cell)
+                       {
+                           return 0;
+                       }
+                       if ((x > last_begin * max_cells_per_coarse_cell && x < last_end * max_cells_per_coarse_cell) || size == 2)
                        {
                            return size - 1;
                        }

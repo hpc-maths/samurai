@@ -2139,7 +2139,9 @@ namespace samurai
         }
         mpi::wait_all(requests.begin(), requests.end());
 
-        // Whether the subdomain of a candidate, or one of its periodic images, is within the reach
+        // Whether the subdomain of a candidate, or one of its periodic images, is within the reach. When
+        // the period is not a whole number of cells of the level, it must be rounded down: an image is
+        // then never seen farther than it is, whereas rounding up would miss neighbours.
         const auto is_neighbour = [&](const Candidate& candidate)
         {
             const auto expanded = nestedExpand(m_subdomain[candidate.level], candidate.reach);
