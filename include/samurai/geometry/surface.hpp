@@ -86,8 +86,11 @@ namespace samurai
         using point_t                    = std::array<double, dim>;
         using facet_t                    = std::array<std::size_t, dim>;
 
-        /// Largest coordinate, in absolute value, for which the exact signs do not overflow.
-        static constexpr double max_coordinate = 1e100;
+        /// The signs are exact for coordinates that are 0 or have a magnitude between these two. A vertex must
+        /// have such coordinates. In a query, a coordinate below `min_coordinate` counts as 0, and one that is not
+        /// finite or is above `max_coordinate` throws std::invalid_argument.
+        static constexpr double min_coordinate = detail::exact::min_coordinate;
+        static constexpr double max_coordinate = detail::exact::max_coordinate;
 
         /// A facet met by the segment from p to q, at p + t (q - p).
         struct Hit
@@ -103,8 +106,9 @@ namespace samurai
         /// @param facets the vertex indices of each facet; those with a repeated vertex are dropped
         /// @param facet_labels for each facet, the index of its label in `labels`; empty when all have label 0
         /// @param labels the names of each label
-        /// @throws std::invalid_argument if an index is out of range, if a coordinate is not finite or is above
-        ///         `max_coordinate`, or if two facets that share an edge have opposite orientations
+        /// @throws std::invalid_argument if an index is out of range, if a coordinate is not finite or is not 0
+        ///         nor between `min_coordinate` and `max_coordinate` in magnitude, or if two facets that share an
+        ///         edge have opposite orientations
         Surface(const std::vector<point_t>& vertices,
                 const std::vector<facet_t>& facets,
                 const std::vector<std::size_t>& facet_labels = {},
@@ -210,6 +214,23 @@ namespace samurai
 
         static constexpr std::size_t leaf_size = 4;
 
+        /// The point of a query, with coordinates for which the signs are exact.
+        static point_t checked(point_t p)
+        {
+            for (auto& x : p)
+            {
+                if (!(std::abs(x) <= max_coordinate))
+                {
+                    std::ostringstream message;
+                    message << "samurai::Surface: a query has the coordinate " << x << ", which is not between " << -max_coordinate
+                            << " and " << max_coordinate << ".";
+                    throw std::invalid_argument(message.str());
+                }
+                x = std::abs(x) < min_coordinate ? 0. : x;
+            }
+            return p;
+        }
+
         facet_points_t points(std::size_t facet) const
         {
             facet_points_t p;
@@ -270,11 +291,11 @@ namespace samurai
             point_t p = vertices[i];
             for (auto& x : p)
             {
-                if (!(std::abs(x) <= max_coordinate))
+                if (!(std::abs(x) <= max_coordinate) || (x != 0. && std::abs(x) < min_coordinate))
                 {
                     std::ostringstream message;
-                    message << "samurai::Surface: the vertex " << i << " has the coordinate " << x << ", which is not between "
-                            << -max_coordinate << " and " << max_coordinate << ".";
+                    message << "samurai::Surface: the vertex " << i << " has the coordinate " << x
+                            << ", which must be 0 or have a magnitude between " << min_coordinate << " and " << max_coordinate << ".";
                     throw std::invalid_argument(message.str());
                 }
                 x += 0.; // -0. and 0. are the same position
@@ -622,9 +643,11 @@ namespace samurai
     }
 
     template <std::size_t dim_>
-    void Surface<dim_>::hits(const point_t& p, const point_t& q, std::vector<Hit>& hits) const
+    void Surface<dim_>::hits(const point_t& from, const point_t& to, std::vector<Hit>& hits) const
     {
         hits.clear();
+        const point_t p = checked(from);
+        const point_t q = checked(to);
         Bounds bounds;
         bounds.add(p);
         bounds.add(q);
@@ -636,18 +659,7 @@ namespace samurai
                            const int side_q = detail::exact::side_of_facet(f, q);
                            if (side_p * side_q < 0 && detail::exact::line_meets_facet(f, p, q))
                            {
-                               const auto n      = normal(facet);
-                               double distance_p = 0.;
-                               double distance_q = 0.;
-                               for (std::size_t d = 0; d < dim; ++d)
-                               {
-                                   distance_p += (p[d] - f[0][d]) * n[d];
-                                   distance_q += (q[d] - f[0][d]) * n[d];
-                               }
-                               distance_p         = std::abs(distance_p);
-                               distance_q         = std::abs(distance_q);
-                               const double total = distance_p + distance_q;
-                               hits.push_back({total > 0. ? distance_p / total : 0., facet, side_p < 0});
+                               hits.push_back({detail::exact::position_on_segment(f, p, q), facet, side_p < 0});
                            }
                            return false;
                        });
@@ -661,8 +673,9 @@ namespace samurai
 
     // The balance of the facets crossed on the way to a point outside.
     template <std::size_t dim_>
-    int Surface<dim_>::winding_number(const point_t& p) const
+    int Surface<dim_>::winding_number(const point_t& point) const
     {
+        const point_t p = checked(point);
         if (m_nodes.empty() || p[0] > m_nodes[0].bounds.max[0])
         {
             return 0;

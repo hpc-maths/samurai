@@ -741,7 +741,7 @@ namespace samurai
                       {
                           flat.crossings({-0.5, 0.25}, {0.5, 0.25});
                       })
-                      .find("no gradient at ("),
+                      .find("0.25) could not be determined from the gradient"),
                   std::string::npos);
     }
 
@@ -805,6 +805,172 @@ namespace samurai
             ASSERT_EQ(removed.label_names(crossings[0].label), LabelNames{"first"});
             ASSERT_NEAR(crossings[0].normal[2], 1. / std::sqrt(3.), 1e-12);
         }
+    }
+
+    // Two triangles of the plane z = x + y, met by a long segment almost parallel to it.
+    TEST(geometry, position_on_a_grazing_segment)
+    {
+        const point3 p{7076.467017454221, 14020.295311343729, 21096.76232879795};
+        const point3 q{-7071.467017454221, -14019.895311343727, -21091.36232879795};
+        const std::array<point3, 3> a{
+            {{0., 0., 0.}, {40., 0., 40.}, {0., 30., 30.}}
+        };
+        const std::array<point3, 3> b{
+            {{-20., 10., -10.}, {30., -20., 10.}, {20., 40., 60.}}
+        };
+        ASSERT_NE(detail::exact::sign_of_volume(a[0], a[1], a[2], p), detail::exact::sign_of_volume(a[0], a[1], a[2], q));
+        const double t = detail::exact::position_on_segment(a, p, q);
+        EXPECT_GT(t, 0.1);
+        EXPECT_LT(t, 0.9);
+        EXPECT_NEAR(detail::exact::position_on_segment(b, p, q), t, 4e-12);
+
+        const std::array<point2, 2> c{
+            {{0., 0.}, {1., 3.}}
+        };
+        const std::array<point2, 2> d{
+            {{-7., -21.}, {5., 15.}}
+        };
+        const point2 u{1000., 3000. + 1e-12 * 4096.};
+        const point2 v{-3000., -9000. - 1e-12 * 8192.};
+        EXPECT_NEAR(detail::exact::position_on_segment(c, u, v), detail::exact::position_on_segment(d, u, v), 4e-12);
+    }
+
+    // The second body is moved, so the shared face is not at the same place to the last digit.
+    TEST(geometry, moved_bodies_that_share_a_face)
+    {
+        std::array<std::vector<point3>, 2> v;
+        std::array<std::vector<std::array<std::size_t, 3>>, 2> f;
+        add_oblique_slab(0., 1., false, v[0], f[0]);
+        add_oblique_slab(1., 2., true, v[1], f[1]);
+        for (auto& x : v[0])
+        {
+            x = plus(x, {0.1, 1000.3, 0.7});
+        }
+        const auto joined = Geometry<3>(Surface<3>(v[0], f[0])) | Geometry<3>(Surface<3>(v[1], f[1])).translated({0.1, 1000.3, 0.7});
+
+        std::mt19937 random(5);
+        std::uniform_real_distribution<double> draw(0.05, 0.95);
+        // From segments across the face to segments almost parallel to it.
+        for (const double height : {0.5, 1e-3, 1e-6, 1e-9, 1e-11})
+        {
+            for (std::size_t n = 0; n < 5000; ++n)
+            {
+                Geometry<3>::point_t p{draw(random), draw(random), 0.};
+                Geometry<3>::point_t q{draw(random), draw(random), 0.};
+                p = {p[0] + 0.1, p[1] + 1000.3, p[0] + p[1] + 1.7 - height};
+                q = {q[0] + 0.1, q[1] + 1000.3, q[0] + q[1] + 1.7 + height};
+                ASSERT_TRUE(joined.crossings(p, q).empty()) << height;
+            }
+        }
+    }
+
+    // Only the gaps of the size of the roundings are ignored.
+    TEST(geometry, thin_gaps)
+    {
+        const auto left = Geometry<2>(make_square(0., 1.)).named("left");
+        auto count      = [&](double gap, double length)
+        {
+            const auto right = Geometry<2>(make_polygon({
+                                               {1. + gap, 0.},
+                                               {2.,       0.},
+                                               {2.,       1.},
+                                               {1. + gap, 1.}
+            }))
+                                   .named("right");
+            const auto both      = left | right;
+            const auto crossings = both.crossings({1. - length, 0.5}, {1. + length, 0.5});
+            if (crossings.size() == 2)
+            {
+                EXPECT_EQ(both.label_names(crossings[0].label), LabelNames{"left"});
+                EXPECT_EQ(crossings[0].normal[0], 1.);
+                EXPECT_EQ(both.label_names(crossings[1].label), LabelNames{"right"});
+                EXPECT_EQ(crossings[1].normal[0], -1.);
+            }
+            return crossings.size();
+        };
+        for (const double length : {0.5, 1e-3, 1e-6})
+        {
+            EXPECT_EQ(count(0., length), 0);
+            EXPECT_EQ(count(4e-15, length), 0);
+            EXPECT_EQ(count(1e-11, length), 2);
+            EXPECT_EQ(count(1e-9, length), 2);
+        }
+        EXPECT_EQ(count(4e-14, 1e-3), 2);
+
+        // Where the two boundaries count as one, the crossing of the difference has the name of the body it leaves.
+        const auto removed   = left - Geometry<2>(make_square(0., 1.)).translated({1. + 4e-15, 0.}).named("right");
+        const auto crossings = removed.crossings({0.5, 0.5}, {1.5, 0.5});
+        ASSERT_EQ(crossings.size(), 1);
+        EXPECT_EQ(removed.label_names(crossings[0].label), LabelNames{"left"});
+        EXPECT_EQ(crossings[0].normal[0], 1.);
+    }
+
+    TEST(geometry, range_of_the_coordinates)
+    {
+        const double low  = Surface<3>::min_coordinate;
+        const double high = Surface<3>::max_coordinate;
+        for (const double size : {10. * low, 1e-60, 1., 1e60, high})
+        {
+            const auto square = make_square(0., size);
+            EXPECT_TRUE(square.contains({0.5 * size, 0.25 * size}));
+            EXPECT_FALSE(square.contains({0.5 * size, -0.25 * size}));
+            const Surface<3> corner(
+                {
+                    point3{0.,   0.,   0.  },
+                    point3{size, 0.,   0.  },
+                    point3{0.,   size, 0.  },
+                    point3{0.,   0.,   size}
+            },
+                {{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}});
+            EXPECT_TRUE(corner.contains({0.2 * size, 0.2 * size, 0.2 * size}));
+            EXPECT_FALSE(corner.contains({0.4 * size, 0.4 * size, 0.4 * size}));
+            std::vector<Surface<3>::Hit> hits;
+            corner.hits({0.2 * size, 0.2 * size, 0.2 * size}, {0.2 * size, 0.2 * size, size}, hits);
+            ASSERT_EQ(hits.size(), 1);
+            EXPECT_NEAR(hits[0].t, 0.5, 1e-12);
+        }
+        EXPECT_NE(error_of(
+                      []
+                      {
+                          make_square(0., 1e-200);
+                      })
+                      .find("the coordinate 1e-200"),
+                  std::string::npos);
+        const auto cube = make_cube(0., 1.);
+        EXPECT_TRUE(cube.contains({1e-200, 0.5, 0.5})); // as 0
+        EXPECT_THROW(cube.contains({std::nan(""), 0.5, 0.5}), std::invalid_argument);
+        EXPECT_THROW(cube.contains({0.5, 1e200, 0.5}), std::invalid_argument);
+    }
+
+    TEST(geometry, motions_that_are_not_finite)
+    {
+        const double inf       = std::numeric_limits<double>::infinity();
+        const Geometry<2> flat = make_square(0., 1.);
+        const Geometry<3> cube = make_cube(0., 1.);
+        for (const double x : {inf, -inf, std::nan("")})
+        {
+            EXPECT_THROW(flat.rotated(x), std::invalid_argument);
+            EXPECT_THROW(cube.rotated(x, {0., 0., 1.}), std::invalid_argument);
+            EXPECT_THROW(cube.rotated(1., {0., x, 1.}), std::invalid_argument);
+            EXPECT_THROW(flat.translated({x, 0.}), std::invalid_argument);
+            EXPECT_THROW(cube.translated({0., 0., x}), std::invalid_argument);
+            EXPECT_THROW(flat.scaled(x), std::invalid_argument);
+        }
+        EXPECT_THROW(flat.scaled(1e300).scaled(1e300), std::invalid_argument);
+        EXPECT_NE(error_of(
+                      [&]
+                      {
+                          flat.translated({0.5, inf});
+                      })
+                      .find("(0.5, inf)"),
+                  std::string::npos);
+        EXPECT_THROW(Geometry<2>(
+                         [](const auto& p)
+                         {
+                             return p[0];
+        },
+                         {{-inf, 0.}, {0., 1.}}),
+                     std::invalid_argument);
     }
 
     TEST(geometry, slivers_have_a_normal)

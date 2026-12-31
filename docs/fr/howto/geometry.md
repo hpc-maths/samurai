@@ -210,9 +210,11 @@ disc.crossings({-1., 0.}, {1., 0.}).size(); // 0, although the segment goes in a
 ```
 
 Les normales viennent du gradient de la fonction.
-Sans le troisième argument, `crossings` le calcule par différences, et lève `std::runtime_error` là où elles sont nulles.
+Sans le troisième argument, `crossings` le calcule par différences, sur $10^{-5}$ de la longueur du segment ou de la boîte, et au moins $10^{-10}$ de la plus grande coordonnée.
+Elle lève `std::runtime_error` là où elles sont nulles.
 
-Deux parties du bord plus proches que $10^{-8}$ de la longueur d'un segment comptent comme une seule position pour ce segment : il ne voit pas de bord entre deux corps qui partagent une face.
+Aucun bord n'est vu entre deux corps qui partagent une face, même quand chacun la découpe en ses propres triangles.
+Seul un interstice de la taille des erreurs d'arrondi est ignoré pour cela, environ $10^{-14}$ fois la plus grande coordonnée ou $4 \times 10^{-12}$ fois la longueur du segment.
 
 `samurai::read_surface<dim>(path)`, dans `samurai/geometry/surface_io.hpp`, lit la surface d'un corps dans un fichier :
 

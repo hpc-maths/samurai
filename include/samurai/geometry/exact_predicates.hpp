@@ -21,9 +21,22 @@
  * A sign is computed in floating point first. The exact evaluation (sums of non-overlapping doubles, as in
  * Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates", 1997) only
  * runs when the rounding error could change the sign.
+ *
+ * The coordinates are 0 or have a magnitude between `min_coordinate` and `max_coordinate`: the products of three
+ * of them, and their rounding errors, are then doubles.
  */
 namespace samurai::detail::exact
 {
+    inline constexpr double min_coordinate = 1e-90;
+    inline constexpr double max_coordinate = 1e100;
+
+    /// Below it, a product of three differences of coordinates may have lost digits.
+    inline constexpr double smallest_product = 1e-300;
+
+    /// A sum below this fraction of its terms is computed again without rounding when its digits matter. The
+    /// others have a relative error below 16 epsilon / cancellation, about 4e-12.
+    inline constexpr double cancellation = 1e-3;
+
     inline int sign(double x)
     {
         return (x > 0.) - (x < 0.);
@@ -121,7 +134,8 @@ namespace samurai::detail::exact
         const double left  = (a1 - a0) * (b1 - b0);
         const double right = (c1 - c0) * (d1 - d0);
         const double value = left - right;
-        return std::abs(value) > 1e-4 * (std::abs(left) + std::abs(right)) ? value : exact_minor(a1, a0, b1, b0, c1, c0, d1, d0).value();
+        return std::abs(value) > cancellation * (std::abs(left) + std::abs(right)) ? value
+                                                                                   : exact_minor(a1, a0, b1, b0, c1, c0, d1, d0).value();
     }
 
     using vec2 = std::array<double, 2>;
@@ -135,25 +149,9 @@ namespace samurai::detail::exact
         return sign_of_minor(u1[i], u0[i], v1[j], v0[j], u1[j], u0[j], v1[i], v0[i]);
     }
 
-    /// Sign of det(b - a, c - a, d - a).
-    inline int sign_of_volume(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
+    /// det(b - a, c - a, d - a), without rounding.
+    inline ExactSum<96> exact_volume(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
     {
-        double value     = 0.;
-        double magnitude = 0.;
-        for (std::size_t k = 0; k < 3; ++k)
-        {
-            const std::size_t i = (k + 1) % 3;
-            const std::size_t j = (k + 2) % 3;
-            const double left   = (c[i] - a[i]) * (d[j] - a[j]);
-            const double right  = (c[j] - a[j]) * (d[i] - a[i]);
-            value += (b[k] - a[k]) * (left - right);
-            magnitude += std::abs(b[k] - a[k]) * (std::abs(left) + std::abs(right));
-        }
-        if (std::abs(value) > 16. * std::numeric_limits<double>::epsilon() * magnitude)
-        {
-            return sign(value);
-        }
-
         // det(b, c, d) - det(a, c, d) + det(a, b, d) - det(a, b, c)
         ExactSum<96> sum;
         auto add_determinant = [&](double factor, const vec3& u, const vec3& v, const vec3& w)
@@ -170,7 +168,48 @@ namespace samurai::detail::exact
         add_determinant(-1., a, c, d);
         add_determinant(1., a, b, d);
         add_determinant(-1., a, b, c);
-        return sum.sign();
+        return sum;
+    }
+
+    struct RoundedVolume
+    {
+        double value;
+        double magnitude;
+    };
+
+    /// det(b - a, c - a, d - a) in floating point, and the sum of the magnitudes of its terms.
+    inline RoundedVolume rounded_volume(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
+    {
+        double value     = 0.;
+        double magnitude = 0.;
+        for (std::size_t k = 0; k < 3; ++k)
+        {
+            const std::size_t i = (k + 1) % 3;
+            const std::size_t j = (k + 2) % 3;
+            const double left   = (c[i] - a[i]) * (d[j] - a[j]);
+            const double right  = (c[j] - a[j]) * (d[i] - a[i]);
+            value += (b[k] - a[k]) * (left - right);
+            magnitude += std::abs(b[k] - a[k]) * (std::abs(left) + std::abs(right));
+        }
+        return {value, magnitude};
+    }
+
+    /// Sign of det(b - a, c - a, d - a).
+    inline int sign_of_volume(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
+    {
+        const auto [value, magnitude] = rounded_volume(a, b, c, d);
+        if (std::abs(value) > 16. * std::numeric_limits<double>::epsilon() * magnitude + smallest_product)
+        {
+            return sign(value);
+        }
+        return exact_volume(a, b, c, d).sign();
+    }
+
+    /// det(b - a, c - a, d - a), with correct digits even when its terms nearly cancel.
+    inline double volume(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
+    {
+        const auto [value, magnitude] = rounded_volume(a, b, c, d);
+        return std::abs(value) > cancellation * magnitude + smallest_product ? value : exact_volume(a, b, c, d).value();
     }
 
     /// Side of the facet on which the shifted point p lies: 1 on the side of its normal, -1 on the other,
@@ -199,6 +238,23 @@ namespace samurai::detail::exact
             s = sign_of_cross(b, a, c, a, k);
         }
         return s;
+    }
+
+    /// Where the segment from p to q crosses the plane of a facet, from 0 at p to 1 at q. The points must be on
+    /// different sides. The error is below 2e-12, even when the segment is almost parallel to the facet.
+    inline double position_on_segment(const std::array<vec2, 2>& f, const vec2& p, const vec2& q)
+    {
+        const auto& [a, b] = f;
+        const double at_p  = minor(p[0], a[0], b[1], a[1], p[1], a[1], b[0], a[0]);
+        const double at_q  = minor(q[0], a[0], b[1], a[1], q[1], a[1], b[0], a[0]);
+        return at_p / (at_p - at_q);
+    }
+
+    inline double position_on_segment(const std::array<vec3, 3>& f, const vec3& p, const vec3& q)
+    {
+        const double at_p = volume(f[0], f[1], f[2], p);
+        const double at_q = volume(f[0], f[1], f[2], q);
+        return at_p / (at_p - at_q);
     }
 
     /// Whether the line through the shifted points p and q goes through the facet.
