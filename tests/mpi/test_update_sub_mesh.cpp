@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -379,6 +380,11 @@ namespace samurai
                 reference = reference_t(cells, reference);
             }
 
+            // The reach is no longer than the ghosts need: a longer one gives the same meshes, but skips
+            // fewer expressions. A uniform mesh has no prediction ghost.
+            const long long prediction_reach = c.min_level == c.max_level ? 0 : 4LL * prediction_radius;
+            EXPECT_EQ(mesh.ghost_reach(), (2LL * c.max_stencil_radius) + prediction_reach + 4);
+
             std::size_t meshes_with_neighbours = 0;
             for (std::size_t it = 0; it < c.iterations; ++it)
             {
@@ -425,7 +431,7 @@ namespace samurai
             }
         }
 
-        // A range of cells [start, end) of one level of a 1D mesh.
+        // A half-open interval [start, end) at one level of a 1D mesh.
         struct Cells1D
         {
             std::size_t level;
@@ -434,12 +440,12 @@ namespace samurai
         };
 
         // The cells of a 1D mesh of levels 3 and 4.
-        CellArray<1> cells_1d(const std::vector<Cells1D>& ranges)
+        CellArray<1> cells_1d(const std::vector<Cells1D>& intervals)
         {
             CellList<1> cl;
-            for (const auto& range : ranges)
+            for (const auto& interval : intervals)
             {
-                cl[range.level][{}].add_interval({range.start, range.end});
+                cl[interval.level][{}].add_interval({interval.start, interval.end});
             }
             return CellArray<1>{cl, false};
         }
