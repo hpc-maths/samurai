@@ -640,6 +640,93 @@ namespace
 
     INSTANTIATE_TEST_SUITE_P(all, adaptation_independence_3d, testing::ValuesIn(make_acases()), acase_name);
 
+    // The same on a periodic domain whose period is not a whole number of cells at the coarse levels:
+    // the adaptation keeps the cells near the periodic faces at a level where it is one, on every rank,
+    // so that no cell overruns the domain and the ghosts through the wrap hold the right values.
+    class adaptation_with_a_cut_period : public samurai_test::MpiTest,
+                                         public testing::WithParamInterface<Decomp>
+    {
+    };
+
+    TEST_P(adaptation_with_a_cut_period, same_cells_as_reference)
+    {
+        constexpr std::size_t min_level = 2;
+        constexpr std::size_t max_level = 6;
+        constexpr double length         = 3.0625; // whole cells from level 4 on
+        using mesh_id_t                 = config<2>::mesh_id_t;
+
+        // the averages of a sine wave on the cells
+        const auto average = [](const auto& cell)
+        {
+            const double k = 2. * M_PI / length;
+            const double x = cell.corner(0);
+            return (std::cos(k * x) - std::cos(k * (x + cell.length))) / (k * cell.length);
+        };
+
+        const auto run = [&](Decomp decomp)
+        {
+            const samurai::Box<double, 2> box({0., 0.}, {length, 1.});
+            auto mesh_config = samurai::mesh_config<2>()
+                                   .min_level(min_level)
+                                   .max_level(max_level)
+                                   .periodic(true)
+                                   .scaling_factor(1.)
+                                   .disable_args_parse();
+            auto mesh = samurai::mra::make_mesh(box, mesh_config);
+            auto u    = samurai::make_scalar_field<double>("u", mesh);
+            for (std::size_t k = 0; k < 2; ++k)
+            {
+                apply_decomposition<2>(decomp, u);
+                u.resize();
+                samurai::for_each_cell(u.mesh(),
+                                       [&](const auto& cell)
+                                       {
+                                           const double x = cell.center(0) - 0.5 * length;
+                                           u[cell]        = std::exp(-300. * x * x);
+                                       });
+                samurai::make_MRAdapt(u)(samurai::mra_config().epsilon(1e-3));
+            }
+
+            u.fill(std::nan(""));
+            double area = 0.;
+            samurai::for_each_cell(u.mesh(),
+                                   [&](const auto& cell)
+                                   {
+                                       area += cell.length * cell.length;
+                                       u[cell] = average(cell);
+                                   });
+            EXPECT_DOUBLE_EQ(mpi::all_reduce(mpi::communicator(), area, std::plus<double>()), length);
+
+            samurai::update_ghost_mr(u);
+            const std::size_t coarsest = mpi::all_reduce(mpi::communicator(),
+                                                         u.mesh()[mesh_id_t::cells].min_level(),
+                                                         mpi::minimum<std::size_t>());
+            bool accurate              = true;
+            for (std::size_t level = coarsest; level <= max_level; ++level)
+            {
+                samurai::for_each_cell(u.mesh()[mesh_id_t::cells_and_ghosts][level],
+                                       [&](const auto& cell)
+                                       {
+                                           // third order; false for NaN too
+                                           accurate = accurate
+                                                   && std::abs(u[cell] - average(cell)) < 20. * std::pow(2. * cell.length / length, 3);
+                                       });
+            }
+            EXPECT_TRUE_ALL_RANKS(accurate);
+            return gather_cells<2>(u);
+        };
+
+        expect_same_cells<2>(run(Decomp::None), run(GetParam()), std::string("cut period, ") + decomp_name(GetParam()));
+    }
+
+    INSTANTIATE_TEST_SUITE_P(all,
+                             adaptation_with_a_cut_period,
+                             testing::Values(Decomp::Hilbert, Decomp::FineCheckerboard, Decomp::RandomHash),
+                             [](const testing::TestParamInfo<Decomp>& info)
+                             {
+                                 return std::string(decomp_name(info.param));
+                             });
+
     // ---- (B) matrix: decomposition independence (2D + 3D, periodic) -------
 
     std::string icase_name(const testing::TestParamInfo<ICase>& info)

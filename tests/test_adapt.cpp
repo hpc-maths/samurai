@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -11,6 +12,7 @@
 #include <samurai/algorithm/graduation.hpp>
 #include <samurai/algorithm/update.hpp>
 #include <samurai/amr/mesh.hpp>
+#include <samurai/bc.hpp>
 #include <samurai/field.hpp>
 #include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>
@@ -115,6 +117,100 @@ namespace samurai
         adapt(mra_config);
         EXPECT_GT(nb_cells_at(0), 0);
         EXPECT_EQ(u.array().size(), mesh.nb_cells());
+    }
+
+    // A domain which is not a set of whole cells at the coarse levels: the adaptation creates no cell
+    // that overruns it. When it is periodic, the ghosts of the adapted mesh hold the right values: near
+    // the periodic faces, no cell is at a level where the period is not a whole number of cells.
+    //
+    // The field varies in the middle of the domain only, so that nothing else keeps fine cells at its faces.
+    TYPED_TEST(adapt_test, domain_that_is_not_a_set_of_whole_coarse_cells)
+    {
+        static constexpr std::size_t dim = TypeParam::value;
+        constexpr std::size_t min_level  = 1;
+        constexpr std::size_t max_level  = 5;
+
+        // The first level where the domain is a set of whole cells goes from min_level to max_level.
+        for (const double length : {4., 4.25, 4.125, 4.0625, 4.96875})
+        {
+            for (const bool periodic : {false, true})
+            {
+                SCOPED_TRACE("length " + std::to_string(length) + ", periodic " + std::to_string(periodic));
+                xt::xtensor_fixed<double, xt::xshape<dim>> min_corner;
+                xt::xtensor_fixed<double, xt::xshape<dim>> max_corner;
+                min_corner.fill(0.);
+                max_corner.fill(1.);
+                max_corner[0] = length;
+
+                auto config = mesh_config<dim>().min_level(min_level).max_level(max_level).periodic(periodic).scaling_factor(1.).disable_args_parse();
+                auto mesh = mra::make_mesh(Box<double, dim>(min_corner, max_corner), config);
+                auto u    = make_scalar_field<double>("u", mesh);
+                if (!periodic)
+                {
+                    make_bc<Neumann<1>>(u, 0.);
+                }
+                auto adapt = make_MRAdapt(u);
+                for (std::size_t k = 0; k < 2; ++k)
+                {
+                    u.resize();
+                    for_each_cell(mesh,
+                                  [&](const auto& cell)
+                                  {
+                                      const double x = cell.center(0) - 0.5 * length;
+                                      u[cell]        = std::exp(-300. * x * x);
+                                  });
+                    adapt(samurai::mra_config().epsilon(1e-3));
+                }
+
+                using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+                double volume   = 0.;
+                bool inside     = true;
+                for_each_cell(mesh,
+                              [&](const auto& cell)
+                              {
+                                  volume += std::pow(cell.length, dim);
+                                  inside = inside && cell.corner(0) >= 0. && cell.corner(0) + cell.length <= length;
+                              });
+                EXPECT_EQ(test::global_min(static_cast<int>(inside)), 1);
+                EXPECT_DOUBLE_EQ(test::global_sum(volume), length);
+                EXPECT_GT(test::global_sum(mesh[mesh_id_t::cells][min_level + 1].nb_cells()), 0); // the interior is coarse
+
+                if (periodic)
+                {
+                    // the averages of a sine wave on the cells: the ghosts are third order accurate
+                    const double k     = 2. * M_PI / length;
+                    const auto average = [k](const auto& cell)
+                    {
+                        const double x = cell.corner(0);
+                        return (std::cos(k * x) - std::cos(k * (x + cell.length))) / (k * cell.length);
+                    };
+                    u.resize();
+                    u.fill(std::nan(""));
+                    for_each_cell(mesh,
+                                  [&](const auto& cell)
+                                  {
+                                      u[cell] = average(cell);
+                                  });
+                    update_ghost_mr(u);
+                    bool accurate = true;
+                    for (std::size_t level = min_level; level <= max_level; ++level)
+                    {
+                        if (test::global_sum(mesh[mesh_id_t::cells][level].nb_cells()) == 0)
+                        {
+                            continue;
+                        }
+                        for_each_cell(mesh[mesh_id_t::cells_and_ghosts][level],
+                                      [&](const auto& cell)
+                                      {
+                                          // false for NaN too
+                                          accurate = accurate
+                                                  && std::abs(u[cell] - average(cell)) < 20. * std::pow(2. * cell.length / length, 3);
+                                      });
+                    }
+                    EXPECT_EQ(test::global_min(static_cast<int>(accurate)), 1);
+                }
+            }
+        }
     }
 
     // The AMR counterpart of level_0_cells: the mesh starts with all its cells at level 0 and the AMR
