@@ -523,9 +523,9 @@ namespace samurai
         const double norm = std::sqrt(std::inner_product(n.begin(), n.end(), n.begin(), 0.));
         if (norm > 0.)
         {
-            for (auto& x : n)
+            for (std::size_t d = 0; d < dim; ++d)
             {
-                x /= norm;
+                n[d] /= norm;
             }
         }
         return n;
@@ -725,19 +725,11 @@ namespace samurai
             {
                 return false;
             }
-            for (const auto& edge : edges)
+            auto separates_along = [&](const point_t& edge)
             {
-                for (std::size_t d = 0; d < 3; ++d)
-                {
-                    point_t axis{};
-                    axis[d] = 1.;
-                    if (separates(cross(axis, edge)))
-                    {
-                        return false;
-                    }
-                }
-            }
-            return true;
+                return separates(cross({1., 0., 0.}, edge)) || separates(cross({0., 1., 0.}, edge)) || separates(cross({0., 0., 1.}, edge));
+            };
+            return std::none_of(edges.begin(), edges.end(), separates_along);
         }
     }
 }

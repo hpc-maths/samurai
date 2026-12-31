@@ -20,7 +20,7 @@ void save_mesh(const fs::path& path, const std::string& filename, const Mesh& me
     }
 
     samurai::for_each_cell(mesh,
-                           [&](auto& cell)
+                           [&](const auto& cell)
                            {
                                level[cell] = cell.level;
                            });
