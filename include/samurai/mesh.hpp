@@ -28,6 +28,7 @@
 #include "mpi/neighbour_exchange.hpp"
 #include "mpi/neighbourhood_scope.hpp"
 #include "mpi/outer_ghost_owner.hpp"
+#include "periodic_directions.hpp"
 #include "petsc/cell_ownership.hpp"
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
@@ -51,48 +52,6 @@ namespace samurai
 
     template <class Config>
     using get_mesh_id_t = typename get_mesh_id<Config>::type;
-
-    namespace detail
-    {
-        template <std::size_t d, std::size_t dim>
-        void get_periodic_directions(std::array<bool, dim> is_periodic,
-                                     std::vector<DirectionVector<dim>>& directions,
-                                     DirectionVector<dim>& current)
-        {
-            auto next = [&]()
-            {
-                if constexpr (d == dim - 1)
-                {
-                    directions.push_back(current);
-                }
-                else
-                {
-                    get_periodic_directions<d + 1>(is_periodic, directions, current);
-                }
-            };
-
-            if (is_periodic[d])
-            {
-                current[d] = -1;
-                next();
-
-                current[d] = 1;
-                next();
-            }
-            current[d] = 0;
-            next();
-        }
-
-        template <std::size_t dim>
-        auto get_periodic_directions(const std::array<bool, dim>& is_periodic)
-        {
-            DirectionVector<dim> current{};
-            std::vector<DirectionVector<dim>> directions;
-            get_periodic_directions<0>(is_periodic, directions, current);
-            directions.pop_back();
-            return directions;
-        }
-    }
 
     template <class CellArray, class MeshID>
     struct MeshIDArray : private std::array<CellArray, static_cast<std::size_t>(MeshID::count)>
@@ -185,6 +144,9 @@ namespace samurai
         int ghost_width() const;
         int max_stencil_radius() const;
         long long ghost_reach() const;
+        // The value of ghost_reach(). A mesh whose ghost construction reaches farther than this bound
+        // defines its own: the search of the neighbours and neighbourhood_margin() follow it.
+        long long ghost_reach_impl() const;
         double ghost_physical_reach() const;
         auto& cfg() const;
         auto& cfg();
@@ -938,24 +900,35 @@ namespace samurai
      * Reach of the ghost construction, in cells of the level of the cells that
      * give the ghosts: cells of a level l give no ghost to a subdomain that is
      * this number of cells of level l away from them, or farther.
-     *
-     * The bound is derived from the ghost construction of update_sub_mesh():
-     *  - scheme ghosts: the cells and the subdomain are both expanded by
-     *    R = max_stencil_radius cells at level l, hence an interaction range of
-     *    up to 2R cells of level l between real cells;
-     *  - MRA prediction ghosts (only when min_level != max_level): expansion
-     *    by P = prediction_stencil_radius cells at levels l-1 and l-2 around
-     *    the already R-expanded cells, plus the outward rounding of the
-     *    .on(l-1)/.on(l-2) projections: R + 4P + 2 cells of level l one level
-     *    below (the ghosts outside the domain are kept up to P cells from the
-     *    subdomain) and 4P + 3 two levels below.
-     * Both are bounded by 2R + 4P + 4.
-     *
-     * This is the construction of MRMesh. Another one, such as that of amr::Mesh,
-     * needs its own bound to use detail::GhostReachFilter.
      */
     template <class D, class Config>
     SAMURAI_INLINE long long Mesh_base<D, Config>::ghost_reach() const
+    {
+        return derived_cast().ghost_reach_impl();
+    }
+
+    /**
+     * Bound of the reach for the ghost constructions of samurai, with
+     * R = max_stencil_radius and P = prediction_stencil_radius.
+     *
+     * MRMesh:
+     *  - scheme ghosts: the cells and the subdomain are both expanded by R
+     *    cells at level l, hence an interaction range of up to 2R cells of
+     *    level l between real cells;
+     *  - prediction ghosts (only when min_level != max_level): expansion by P
+     *    cells at levels l-1 and l-2 around the already R-expanded cells, plus
+     *    the outward rounding of the .on(l-1)/.on(l-2) projections: R + 4P + 2
+     *    cells of level l one level below (the ghosts outside the domain are
+     *    kept up to P cells from the subdomain) and 4P + 3 two levels below.
+     *
+     * amr::Mesh: its ghosts are those of its own cells, within
+     * W = max(R, P) cells at level l, and W + 2P + 1 cells of level l for the
+     * parents of the ghosts that are predicted.
+     *
+     * All are bounded by 2R + 4P + 4.
+     */
+    template <class D, class Config>
+    SAMURAI_INLINE long long Mesh_base<D, Config>::ghost_reach_impl() const
     {
         const int prediction_radius = (min_level() != max_level()) ? config_t::prediction_stencil_radius : 0;
         return (2LL * max_stencil_radius()) + (4LL * prediction_radius) + 4;
@@ -1132,7 +1105,8 @@ namespace samurai
     {
         const long long reach   = (2LL * max_stencil_radius()) + (4LL * config_t::prediction_stencil_radius) + 8;
         const long long grading = 2LL * (static_cast<long long>(graduation_width()) + 1);
-        return std::max(reach, grading);
+        // the first bound covers the default ghost_reach(), the last one that of a mesh that defines its own
+        return std::max({reach, grading, ghost_reach() + 4});
     }
 
     template <class D, class Config>

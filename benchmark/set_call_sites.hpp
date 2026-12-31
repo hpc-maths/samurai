@@ -38,7 +38,7 @@ namespace bench::sites
                              std::vector<samurai::DirectionVector<dim>>& directions,
                              samurai::DirectionVector<dim>& current)
     {
-        // start_shift_neg (algorithm/graduation.hpp:32-35)
+        // start_shift_neg (periodic_directions.hpp)
         const auto shifted = [delta](int value)
         {
             return delta >= 0 ? value >> delta : value << -delta;
@@ -66,12 +66,12 @@ namespace bench::sites
     }
 
     // detail::get_periodic_directions(translation, delta, is_periodic)
-    // (algorithm/graduation.hpp:68-76): the translations by -translation[d],
+    // (periodic_directions.hpp): the translations by -translation[d],
     // +translation[d] (shifted right by delta) or 0 along each periodic axis
     // d, and 0 along the others, but the zero vector, in the order of the
     // library. With a translation of 1 along every axis and delta = 0, these
     // are the directions of detail::get_periodic_directions(is_periodic)
-    // (mesh.hpp:45-79).
+    // (periodic_directions.hpp).
     template <std::size_t dim>
     std::vector<samurai::DirectionVector<dim>>
     periodic_directions(const std::array<int, dim>& translation, int delta, const std::array<bool, dim>& is_periodic)

@@ -13,8 +13,8 @@
 #include <xtensor/core/xeval.hpp>
 
 #include "algorithm.hpp"
-#include "algorithm/graduation.hpp"
 #include "mpi/level_bounding_boxes.hpp"
+#include "periodic_directions.hpp"
 #include "static_algorithm.hpp"
 #include "stencil.hpp"
 #include "subset/node.hpp"
@@ -86,7 +86,7 @@ namespace samurai::detail
     // level, translated, is within `reach` cells of the box of the subdomain at the level.
     //
     // `reach` is a number of cells of the level of the cells that give the ghosts. It has to bound the
-    // ghost construction the filter is used in: see Mesh_base::ghost_reach() for that of MRMesh.
+    // ghost construction the filter is used in: see Mesh_base::ghost_reach().
     template <class Mesh>
     class GhostReachFilter
     {

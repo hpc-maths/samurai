@@ -12,8 +12,7 @@
 #include <xtensor/containers/xtensor.hpp>
 #include <xtensor/views/xview.hpp>
 
-// #include "../algorithm/graduation.hpp"
-#include "../algorithm/graduation.hpp"
+#include "../algorithm.hpp"
 #include "../box.hpp"
 #include "../ghost_construction.hpp"
 #include "../mesh.hpp"

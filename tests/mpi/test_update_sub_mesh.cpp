@@ -101,6 +101,44 @@ namespace samurai
     template <class Config>
     using EveryExpressionMRMesh = FilteredMRMesh<Config, ConstantFilter<true>>;
 
+    template <class Config>
+    class FarReachMesh;
+
+    template <class Config>
+    struct get_mesh_id<FarReachMesh<Config>>
+    {
+        using type = MRMeshId;
+    };
+
+    // A multiresolution mesh that defines its own ghost reach, longer than the domains of the tests.
+    template <class Config>
+    class FarReachMesh : public Mesh_base<FarReachMesh<Config>, Config>
+    {
+      public:
+
+        using base_type = Mesh_base<FarReachMesh<Config>, Config>;
+
+        static constexpr std::size_t dim = Config::dim;
+        static constexpr long long reach = 1000;
+
+        FarReachMesh() = default;
+
+        FarReachMesh(const Box<double, dim>& b, const Config& config)
+            : base_type(b, config)
+        {
+        }
+
+        long long ghost_reach_impl() const
+        {
+            return reach;
+        }
+
+        void update_sub_mesh_impl()
+        {
+            detail::build_mr_sub_mesh(*this, detail::GhostReachFilter<FarReachMesh>(*this, this->ghost_reach()));
+        }
+    };
+
     // The cells of the neighbours and the periodic images are all ignored.
     template <class Config>
     using NoExpressionMRMesh = FilteredMRMesh<Config, ConstantFilter<false>>;
@@ -605,6 +643,24 @@ namespace samurai
         }
         EXPECT_TRUE_ALL_RANKS(fine_images_skipped);
         EXPECT_TRUE(mpi::all_reduce(world, coarse_image_kept, std::logical_or<bool>()));
+    }
+
+    // The search of the neighbours and the margin of the exchanges use the reach that the mesh defines.
+    TEST_F(update_sub_mesh, neighbours_are_found_within_the_reach_of_the_mesh)
+    {
+        const mpi::communicator world;
+        const auto config = detail::mr_mesh_config(mesh_config<1>().min_level(8).max_level(8).disable_args_parse());
+        const Box<double, 1> box({0.}, {1.});
+
+        const MRMesh<std::decay_t<decltype(config)>> mesh(box, config);
+        const FarReachMesh<std::decay_t<decltype(config)>> far_reach_mesh(box, config);
+
+        // each rank holds at least 64 cells: without the longer reach, only the next ranks are neighbours
+        EXPECT_TRUE_ALL_RANKS(mesh.mpi_neighbourhood().size() <= 2);
+        EXPECT_EQ(far_reach_mesh.mpi_neighbourhood().size(), static_cast<std::size_t>(world.size() - 1));
+        EXPECT_EQ(far_reach_mesh.ghost_reach(), far_reach_mesh.reach);
+        EXPECT_GE(far_reach_mesh.neighbourhood_margin(), far_reach_mesh.reach);
+        EXPECT_GT(far_reach_mesh.ghost_physical_reach(), mesh.ghost_physical_reach());
     }
 
     // The ghosts are built from what the filter keeps: with a filter that skips everything, the mesh of
