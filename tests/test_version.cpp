@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <regex>
 #include <sstream>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -66,6 +67,9 @@ namespace samurai
 #ifdef SAMURAI_FLUX_CONTAINER_ARRAY
         EXPECT_EQ(value_of("flux container"), "array");
 #endif
+
+        // The maximum level is the one the headers were compiled with (SAMURAI_MAX_LEVEL).
+        EXPECT_EQ(value_of("max level"), std::to_string(default_config::max_level));
     }
 
     TEST(version, git_sha)
