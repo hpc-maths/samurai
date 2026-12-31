@@ -2095,8 +2095,14 @@ namespace samurai
         // is thousands of cells of the max level when the levels are far apart, and both the
         // subdomain a rank sends and its expansion would grow with it. A subdomain seen at a coarser
         // level covers the subdomain (set projection rounds outwards), so that no neighbour is
-        // missed; a pair is kept in excess when it is less than two cells of that level beyond the
-        // reach, less than 1/16 of it.
+        // missed.
+        //
+        // With N = min_cells_in_reach, the level is the coarsest one where the reach is at least N
+        // cells (the max level when there is none). Rounding outwards brings two subdomains closer by
+        // less than one cell each, so that a pair is kept in excess only when it is beyond the reach
+        // by less than 2 / N of it. A larger N keeps fewer pairs in excess, but sends and expands finer
+        // subdomains. N = 32 bounds the excess by 1/16 of the reach: it is a chosen compromise, not the
+        // result of a comparison with other values.
         constexpr int min_cells_in_reach = 32;
         auto test_level                  = [&](const auto& other_bbox)
         {
