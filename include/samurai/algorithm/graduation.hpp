@@ -804,6 +804,8 @@ namespace samurai
         {
             difference(F[l], self(F[l + 1]).on(l))(collect(l));
         }
+        graded_ca.set_origin_point(ca.origin_point());
+        graded_ca.set_scaling_factor(ca.scaling_factor());
         std::swap(ca, graded_ca);
     }
 
