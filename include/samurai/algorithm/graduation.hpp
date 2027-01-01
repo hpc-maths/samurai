@@ -21,6 +21,7 @@ namespace mpi = boost::mpi;
 
 #include "../cell_flag.hpp"
 #include "../concepts.hpp"
+#include "../level_cell_list.hpp"
 #include "../mesh.hpp"
 #include "../mpi/neighbour_exchange.hpp"
 #include "../mpi/neighbourhood_scope.hpp"
@@ -272,6 +273,28 @@ namespace samurai
     // then clips the result to the local coverage to keep only the cells it owns). This is
     // the single-pass analogue of list_interval_to_refine_for_contiguous_boundary_cells.
 
+    namespace detail
+    {
+        // The union of the cells of `parts`, arrays of the level of `model`, with the level and the
+        // geometry of `model`. It is built in one go: uniting the arrays one after the other copies the
+        // cells united so far once per array, which is slow for a rank with hundreds of neighbours.
+        template <size_t dim, typename TInterval>
+        LevelCellArray<dim, TInterval>
+        merge_cells(const std::vector<LevelCellArray<dim, TInterval>>& parts, const LevelCellArray<dim, TInterval>& model)
+        {
+            LevelCellList<dim, TInterval> cells(model.level(), model.origin_point(), model.scaling_factor());
+            for (const auto& part : parts)
+            {
+                for_each_interval(part,
+                                  [&](std::size_t, const auto& interval, const auto& index)
+                                  {
+                                      cells[index].add_interval(interval);
+                                  });
+            }
+            return {cells};
+        }
+    }
+
     // Case 1 (jump l -> l-1): the level-l cells sitting on each non-periodic physical face,
     // thickened n_contig cells inward (fine-cell units) so a coarser cell's wide stencil
     // never reaches past the domain. Returns the level-l cells to add.
@@ -284,25 +307,23 @@ namespace samurai
     {
         using lca_t = LevelCellArray<dim, TInterval>;
         lca_t extra;
-        bool have = false;
-        for (const auto& fine_l : fine_sources)
-        {
-            for_each_cartesian_direction<dim>(
-                [&](const auto dir, const auto& t)
+        bool have          = false;
+        const lca_t fine_l = detail::merge_cells(fine_sources, domain[l]);
+        for_each_cartesian_direction<dim>(
+            [&](const auto dir, const auto& t)
+            {
+                if (is_periodic[dir])
                 {
-                    if (is_periodic[dir])
-                    {
-                        return;
-                    }
-                    const lca_t boundary_cells(difference(fine_l, translate(domain[l], -t)));
-                    for (int i = 2; i <= n_contig; i += 2)
-                    {
-                        lca_t inside(intersection(translate(boundary_cells, -i * t), domain[l]));
-                        extra = have ? lca_t(union_(extra, inside)) : std::move(inside);
-                        have  = true;
-                    }
-                });
-        }
+                    return;
+                }
+                const lca_t boundary_cells(difference(fine_l, translate(domain[l], -t)));
+                for (int i = 2; i <= n_contig; i += 2)
+                {
+                    lca_t inside(intersection(translate(boundary_cells, -i * t), domain[l]));
+                    extra = have ? lca_t(union_(extra, inside)) : std::move(inside);
+                    have  = true;
+                }
+            });
         return extra;
     }
 
@@ -326,25 +347,22 @@ namespace samurai
             return extra;
         }
         const size_t lc = l - 1;
-        for (const auto& fine_l : fine_sources)
-        {
-            const lca_t fine_on_c(self(fine_l).on(lc));
-            for_each_cartesian_direction<dim>(
-                [&](const auto dir, const auto& t)
+        const lca_t fine_on_c(self(detail::merge_cells(fine_sources, domain[l])).on(lc));
+        for_each_cartesian_direction<dim>(
+            [&](const auto dir, const auto& t)
+            {
+                if (is_periodic[dir])
                 {
-                    if (is_periodic[dir])
-                    {
-                        return;
-                    }
-                    const lca_t face_coarse(difference(domain[lc], translate(domain[lc], -t)));
-                    for (int i = 1; i < max_stencil_radius; ++i)
-                    {
-                        lca_t ref(self(lca_t(intersection(face_coarse, translate(fine_on_c, i * t)))).on(l));
-                        extra = have ? lca_t(union_(extra, ref)) : std::move(ref);
-                        have  = true;
-                    }
-                });
-        }
+                    return;
+                }
+                const lca_t face_coarse(difference(domain[lc], translate(domain[lc], -t)));
+                for (int i = 1; i < max_stencil_radius; ++i)
+                {
+                    lca_t ref(self(lca_t(intersection(face_coarse, translate(fine_on_c, i * t)))).on(l));
+                    extra = have ? lca_t(union_(extra, ref)) : std::move(ref);
+                    have  = true;
+                }
+            });
         return extra;
     }
 
@@ -699,14 +717,7 @@ namespace samurai
             // boundary cells.
             // What the neighbours require finer is united apart, as it is small when F[l + 1] is not,
             // and then once with F[l + 1]; most often they require nothing and F[l + 1] is not copied.
-            lca_t neighbours_finer;
-            for (const auto& nf : neighbour_F[l + 1])
-            {
-                if (!nf.empty())
-                {
-                    neighbours_finer = neighbours_finer.empty() ? nf : lca_t(union_(neighbours_finer, nf));
-                }
-            }
+            const lca_t neighbours_finer = detail::merge_cells(neighbour_F[l + 1], F[l + 1]);
             lca_t finer_with_neighbours;
             if (!neighbours_finer.empty())
             {
