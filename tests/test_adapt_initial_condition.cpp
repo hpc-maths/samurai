@@ -477,6 +477,74 @@ namespace samurai
               });
     }
 
+    // A random state for which coarsening a level until it stopped changing took 12 passes: a decision
+    // travelled along the side of the hole further than the halo, and the blocks gave another mesh than
+    // the uniform one. With one pass per level, they give the same.
+    TEST(adapt_initial_condition, decisions_do_not_travel_along_a_boundary)
+    {
+        SKIP_WITH_SEVERAL_PROCESSES();
+        static constexpr std::size_t dim = 2;
+        auto noise                       = [](std::uint64_t h)
+        {
+            h ^= h >> 31;
+            h *= 0x9E3779B97F4A7C15ULL;
+            h ^= h >> 29;
+            h *= 0xBF58476D1CE4E5B9ULL;
+            h ^= h >> 32;
+            return static_cast<double>(h >> 11) / 9007199254740992. - .5;
+        };
+        auto f = [&](const auto& x)
+        {
+            std::uint64_t h = 12545831869472016724ULL;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                h = h * 1000003U + static_cast<std::uint64_t>(std::floor(x[d] * 64)) + 17;
+            }
+            return 2. * x[1] + 0.21325372292252304 * (3.998476541972172e-05 * noise(h))
+                 + (std::abs(x[0] - 0.41887619248217484) < 0.0014175283271610276 ? 1. : 0.);
+        };
+        auto run = [&](const initial_condition_blocks& blocks)
+        {
+            DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+            domain.remove({0.25, 0.5}, {0.75, 1.});
+            auto config = mesh_config<dim>().min_level(4).max_level(8).scaling_factor(1.).max_stencil_radius(4).disable_args_parse();
+            auto mesh   = mra::make_mesh(domain, config);
+            auto u      = make_scalar_field<double>("u", mesh);
+            make_bc<Dirichlet<1>>(u, 1.);
+            auto mra_config = samurai::mra_config().epsilon(0.00026683736917544983).regularity(1);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f, blocks);
+            return cells_and_values(u);
+        };
+        const auto reference = run(uniform);
+        EXPECT_TRUE(run({}) == reference);
+        EXPECT_TRUE(run({.level = 1, .depth = 7}) == reference);
+        EXPECT_TRUE(run({.level = 2, .depth = 6}) == reference);
+    }
+
+    // The halo holds the graduation: half its width, rounded up. The automatic one follows it, a
+    // smaller one is refused.
+    TEST(adapt_initial_condition, halo_of_a_wide_graduation)
+    {
+        SKIP_WITH_SEVERAL_PROCESSES();
+        static constexpr std::size_t dim = 2;
+        for (std::size_t width : {3, 4})
+        {
+            auto run = [&](const initial_condition_blocks& blocks)
+            {
+                auto config     = mesh_config<dim>().min_level(2).max_level(8).graduation_width(width).periodic(true).disable_args_parse();
+                auto mesh       = unit_box_mesh<dim>(config);
+                auto u          = make_scalar_field<double>("u", mesh);
+                auto mra_config = samurai::mra_config().epsilon(1e-3);
+                make_MRAdapt(u).adapt_to_initial_condition(mra_config, initial_conditions<dim>()[1].second, blocks);
+                return cells_and_values(u);
+            };
+            const auto reference = run(uniform);
+            EXPECT_TRUE(run({}) == reference);
+            EXPECT_TRUE(run({.level = 2, .depth = 4, .halo = 2}) == reference);
+            EXPECT_THROW(run({.level = 2, .depth = 4, .halo = 1}), std::invalid_argument);
+        }
+    }
+
     // Periodic in some direction, a domain with a hole gets no boundary condition on the sides of the
     // hole in the periodic directions, which the mesh of a block, not periodic, would apply: the
     // automatic layout computes the uniform mesh, and a layout set by the caller is refused.

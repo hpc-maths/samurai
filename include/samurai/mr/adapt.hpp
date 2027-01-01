@@ -114,18 +114,18 @@ namespace samurai
     ///
     /// The halo carries the cells that the decisions of the block read: the details of the cells next
     /// to the block, through the prediction stencil, and the graduation. It must hold at least the
-    /// prediction stencil radius and half the ghost width, rounded up, a bound found by measurement:
-    /// with a ghost width of 3 or 4, a halo of 1 cell gives another mesh than the uniform one, still
-    /// graded. With the default ghost width, 2, and a prediction stencil radius of 1, the smallest halo
-    /// is 1 cell. The call checks this bound first. Once the blocks are assembled, a mesh that is not
-    /// graded means a halo too small and throws std::invalid_argument.
+    /// prediction stencil radius, half the ghost width and half the graduation width, rounded up. With
+    /// the default ghost width, 2, the default graduation width, 1, and a prediction stencil radius of
+    /// 1, the smallest halo is 1 cell. An automatic halo is the smallest one. The call checks this bound
+    /// first. Once the blocks are assembled, a mesh that is not graded means a halo too small and throws
+    /// std::invalid_argument.
     ///
     /// Near a boundary of the domain, a side that is not periodic or the side of a hole, the details
     /// also read the outer ghosts that the boundary conditions fill, and the decisions spread further.
-    /// A block whose halo of 2 ghost_width + 1 cells reaches such a boundary takes that halo when it is
-    /// wider than `halo`. This bound comes from measurements, not from a proof: it gives the result of
-    /// the uniform mesh for every layout tried, around boxes, holes, thin holes and re-entrant corners,
-    /// with Neumann and Dirichlet conditions of stencil radius up to 4.
+    /// A block whose halo of 2 ghost_width + 1 cells, or `halo` + ghost_width if it is wider, reaches such
+    /// a boundary takes that halo. One pass per level reads a bounded number of cells of that level, so
+    /// the halo does not depend on the depth of the block. The holes and the parts of the domain must be
+    /// wider than the stencils at level `level + depth - 2`.
     ///
     /// Two cases compute the uniform mesh at the max level instead of blocks, and throw
     /// std::invalid_argument for a layout set by the caller:
@@ -140,7 +140,7 @@ namespace samurai
 
         std::size_t level = automatic;
         std::size_t depth = automatic;
-        std::size_t halo  = 3;
+        std::size_t halo  = automatic;
     };
 
     namespace detail
@@ -150,8 +150,8 @@ namespace samurai
         /// the halo overhead 1 + 2 halo 2^(2 - depth) per direction low; an automatic level balances a
         /// block, 2^(dim (max_level - level)) cells, with the level level + depth - 1, 2^(dim (level +
         /// depth - 1)) cells.
-        /// @param min_halo the smallest halo: the prediction stencil radius and half the ghost width,
-        ///        rounded up
+        /// @param min_halo the smallest halo: the prediction stencil radius, half the ghost width and
+        ///        half the graduation width, rounded up
         /// @param refusal why blocks cannot be used, completing "blocks are not implemented ...", or
         ///        empty when they can
         /// @throws std::invalid_argument if the members set by the caller give no layout, if they ask for
@@ -177,11 +177,14 @@ namespace samurai
                                                         "depth automatic to compute the uniform mesh at the max level.",
                                                         refusal));
             }
-            if (blocks.halo < std::max(min_halo, std::size_t{1}))
+            const std::size_t smallest_halo = std::max(min_halo, std::size_t{1});
+            const std::size_t halo          = blocks.halo == automatic ? smallest_halo : blocks.halo;
+            if (halo < smallest_halo)
             {
                 throw std::invalid_argument(fmt::format("initial_condition_blocks: the halo of {} cells is smaller than {}, the "
-                                                        "largest of the prediction stencil radius and half the ghost width, rounded up",
-                                                        blocks.halo,
+                                                        "largest of the prediction stencil radius, half the ghost width and half the graduation "
+                                                        "width, rounded up",
+                                                        halo,
                                                         min_halo));
             }
             const std::vector<std::size_t> depths = blocks.depth == automatic ? std::vector<std::size_t>{7, 6, 5}
@@ -198,7 +201,7 @@ namespace samurai
                 // The blocks decide the levels level + depth to max_level, all above min_level + 1.
                 if (depth >= 2 && level >= 1 && level + depth <= max_level && level + depth - 2 >= min_level)
                 {
-                    return initial_condition_blocks{level, depth, blocks.halo};
+                    return initial_condition_blocks{level, depth, halo};
                 }
             }
             if (blocks.level == automatic && blocks.depth == automatic)
@@ -246,11 +249,14 @@ namespace samurai
         /// The result is defined on the mesh uniform at the max level: each of its cells holds the value
         /// of `initial_condition` at its centre, and each coarser cell the field projection of its
         /// children. From there, the levels are coarsened one at a time, from the max level down to
-        /// min_level + 1, with the criterion and the graduation of operator(), until each level stops
-        /// changing. A coarsened cell gets the field projection of its children, never a new value of
-        /// `initial_condition`. Every value read by the criterion is thus a function of the initial
-        /// condition and of the cell only, and the result does not depend on the order of the
-        /// computation.
+        /// min_level + 1, with the criterion and the graduation of operator(), in one pass per level. A
+        /// coarsened cell gets the field projection of its children, never a new value of
+        /// `initial_condition`.
+        ///
+        /// Away from the boundaries, a second pass over a level would change nothing: the values that the
+        /// criterion reads depend on the initial condition and on the cell only. Near a boundary, the
+        /// outer ghosts also depend on the cells already coarsened: each further pass could carry a
+        /// decision further along the boundary, out of the halo of a block.
         ///
         /// The current mesh gives the domain only: its cells, its start level in particular, do not
         /// change the result. The levels from `blocks.level + blocks.depth` to the max level are
@@ -276,9 +282,9 @@ namespace samurai
         /// @throws std::invalid_argument if `config` uses relative details, which depend on the mesh,
         ///         if `blocks` gives no layout, if it sets a layout with several MPI processes or on a
         ///         domain periodic in some direction and with a hole, or if its halo is too small:
-        ///         smaller than the prediction stencil radius or than half the ghost width, checked
-        ///         first, or giving an assembled mesh that is not graded, checked once all the blocks are
-        ///         computed
+        ///         smaller than the prediction stencil radius, half the ghost width or half the
+        ///         graduation width, checked first, or giving an assembled mesh that is not graded,
+        ///         checked once all the blocks are computed
         template <class InitialCondition>
         void
         adapt_to_initial_condition(mra_config& config, InitialCondition&& initial_condition, const initial_condition_blocks& blocks = {});
@@ -322,8 +328,8 @@ namespace samurai
         template <class... Fields>
         bool harten(const mra_config& cfg, const pass_t& pass, Fields&... other_fields);
 
-        /// Coarsens the levels one at a time, from `first_level` down to `last_level`, each until it stops
-        /// changing. The coarsened cells get the field projection of their children.
+        /// Coarsens the levels one at a time, from `first_level` down to `last_level`, in one pass each.
+        /// The coarsened cells get the field projection of their children.
         void coarsen_level_by_level(const mra_config& cfg, std::size_t first_level, std::size_t last_level);
 
         /// The adaptation of both overloads of adapt_to_initial_condition: `cell_value` gives the value of
@@ -364,8 +370,9 @@ namespace samurai
         /// periodic boundary brought back next to the domain by `shifts`, and returns their number.
         std::size_t add_domain_cells(const Box<coord_index_t, dim>& box, const std::vector<shift_t>& shifts, cl_type& list) const;
 
-        /// The halo of the block `block`: that of `blocks`, or 2 ghost_width + 1 cells when this wider
-        /// halo reaches a boundary of the domain, a side that is not periodic or the side of a hole.
+        /// The halo of the block `block`: that of `blocks`, or the largest of 2 ghost_width + 1 cells and
+        /// of that halo plus ghost_width when this wider halo reaches a boundary of the domain, a side
+        /// that is not periodic or the side of a hole.
         std::size_t block_halo(const indices_t& block, const initial_condition_blocks& blocks, const std::vector<shift_t>& shifts) const;
 
         /// The mesh of the block `block`, a cell of level blocks.level: the cells of the max level of the
@@ -456,10 +463,8 @@ namespace samurai
         for (std::size_t level = std::min(first_level, mesh.max_level()); level >= last_level && level > mesh.min_level(); --level)
         {
             const pass_t coarsening{.first_level = level, .last_level = level, .refine = false};
-            do
-            {
-                reset_detail_and_tag();
-            } while (!harten(cfg, coarsening));
+            reset_detail_and_tag();
+            harten(cfg, coarsening);
         }
     }
 
@@ -531,8 +536,9 @@ namespace samurai
                       "the periodic directions";
         }
         constexpr auto prediction_radius = static_cast<std::size_t>(mesh_t::config_t::prediction_stencil_radius);
-        const auto min_halo              = std::max(prediction_radius, static_cast<std::size_t>(mesh.ghost_width() + 1) / 2);
-        std::size_t first_coarsened      = max_level;
+        const auto min_halo              = std::max(
+            {prediction_radius, static_cast<std::size_t>(mesh.ghost_width() + 1) / 2, (mesh.graduation_width() + 1) / 2});
+        std::size_t first_coarsened = max_level;
         if (const auto layout = detail::resolve_initial_condition_blocks(blocks, min_level, max_level, min_halo, refusal))
         {
             assemble_blocks(cfg, cell_value, *layout);
@@ -716,12 +722,10 @@ namespace samurai
     {
         // At a boundary, the details read the outer ghosts, which the boundary conditions fill from the
         // cells within ghost_width of the boundary and from the coarser levels. 2 ghost_width + 1 cells
-        // is the halo measured to hold what these decisions read, see initial_condition_blocks.
-        const auto boundary_halo = static_cast<std::size_t>(2 * m_fields.mesh().ghost_width() + 1);
-        if (boundary_halo <= blocks.halo)
-        {
-            return blocks.halo;
-        }
+        // hold what one pass per level reads, whatever the depth, see initial_condition_blocks; a wide
+        // graduation adds ghost_width cells to the halo it takes inside.
+        const auto ghost_width   = static_cast<std::size_t>(m_fields.mesh().ghost_width());
+        const auto boundary_halo = std::max(2 * ghost_width + 1, blocks.halo + ghost_width);
         // The wider box reaches a boundary when the domain and its periodic images do not cover it.
         const auto box    = block_box(block, blocks, boundary_halo);
         std::size_t cells = 1;
