@@ -533,6 +533,51 @@ namespace samurai
         expect_overlaps_of(wider);
     }
 
+    // Without a ghost width, a Domain has no outer layer; a negative one is refused and changes nothing.
+    TEST(domain, ghost_width_of_a_domain_built_alone)
+    {
+        const auto mesh = make_cut_mesh<2>({
+            Box<double, 2>{{0.25, 0.25}, {0.75, 0.75}}
+        });
+        const DirectionVector<2> right{1, 0};
+        using domain_t = Domain<std::decay_t<decltype(mesh.domain_pyramid())>>;
+
+        domain_t domain(mesh.domain_pyramid(), mesh.max_level());
+        EXPECT_EQ(domain.ghost_width(), 0);
+        EXPECT_FALSE(domain.has_direction_overlaps());
+        EXPECT_EQ(domain.face(5, right), mesh.domain_face(5, right));
+
+        domain.set_ghost_width(mesh.ghost_width());
+        EXPECT_THROW(domain.set_ghost_width(-1), std::invalid_argument);
+        EXPECT_EQ(domain.ghost_width(), mesh.ghost_width());
+        EXPECT_EQ(domain.direction_overlap(5, right), mesh.direction_overlap(5, right));
+        EXPECT_TRUE(domain.has_direction_overlaps());
+
+        EXPECT_THROW(domain_t(mesh.domain_pyramid(), mesh.max_level(), -1), std::invalid_argument);
+    }
+
+    TEST(domain, sparse_cells_do_not_fill_their_bounding_box)
+    {
+        constexpr int far = 1 << 30;
+
+        // the extent 2^31 does not fit in int
+        LevelCellList<1> ends(30);
+        ends[{}].add_interval({-far, -far + 1});
+        ends[{}].add_interval({far - 1, far});
+        EXPECT_FALSE(detail::fills_its_bounding_box(LevelCellArray<1>(ends)));
+
+        // 2^30 cells in a box of 2^30 * 25080101 * 685 = 2^64 + 2^30 cells
+        LevelCellList<3> corners(30);
+        corners[{0, 0}].add_interval({0, far / 2});
+        corners[{25080100, 684}].add_interval({far / 2, far});
+        EXPECT_FALSE(detail::fills_its_bounding_box(LevelCellArray<3>(corners)));
+
+        LevelCellList<2> box(30);
+        box[{-1}].add_interval({0, far});
+        box[{0}].add_interval({0, far});
+        EXPECT_TRUE(detail::fills_its_bounding_box(LevelCellArray<2>(box)));
+    }
+
     TEST(domain, a_direction_that_is_not_cartesian_is_refused_by_the_function_called)
     {
         const auto mesh    = make_test_mesh();

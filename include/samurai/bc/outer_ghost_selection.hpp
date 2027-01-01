@@ -108,8 +108,9 @@ namespace samurai::detail
     }
 
     /**
-     * The union of with_direction_overlap over the cartesian directions that come after `direction` in
-     * for_each_cartesian_direction, periodic directions left out. At a re-entrant corner of the domain,
+     * The union of the overlaps (see Domain::direction_overlap), within `width` cells of the faces, of the
+     * cartesian directions that come after `direction` in for_each_cartesian_direction, periodic
+     * directions left out. At a re-entrant corner of the domain,
      * a ghost lies beyond the faces of several directions: predict_bc leaves the ghosts of this set to
      * the later directions (see bc_prediction_table and outer_layers_delegated_to_other_directions).
      */
@@ -511,8 +512,8 @@ namespace samurai::detail
      * For each cartesian direction, in the order of for_each_cartesian_direction (see
      * cartesian_direction_index), the ghosts of `level` outside the domain, within `width` cells of its
      * faces in that direction, whose value another direction gives at the end of update_outer_ghosts.
-     * They lie in the overlaps of the directions (see with_direction_overlap): elsewhere, a ghost lies beyond
-     * the faces of a single direction, which gives its value. The cells of the mesh are those of the
+     * They lie in the overlaps of the directions (see Domain::direction_overlap): elsewhere, a ghost lies
+     * beyond the faces of a single direction, which gives its value. The cells of the mesh are those of the
      * meshes that `for_each_mesh` gives (under MPI, the mesh of the rank and those of its neighbours):
      * their cells, the union of their finer cells and their reference. Empty on a box and for a periodic
      * direction.

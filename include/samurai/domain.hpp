@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
@@ -31,12 +32,20 @@ namespace samurai
             {
                 return true;
             }
+            const std::size_t n_cells      = cells.nb_cells();
             std::size_t n_cells_of_the_box = 1;
             for (const auto& [min, max] : cells.minmax_indices())
             {
-                n_cells_of_the_box *= static_cast<std::size_t>(max - min);
+                // the extent of sparse cells may not fit in the type of the indices
+                const auto extent = static_cast<std::size_t>(static_cast<std::int64_t>(max) - static_cast<std::int64_t>(min));
+                // stops before the product exceeds n_cells: it cannot overflow
+                if (extent > n_cells / n_cells_of_the_box)
+                {
+                    return false;
+                }
+                n_cells_of_the_box *= extent;
             }
-            return cells.nb_cells() == n_cells_of_the_box;
+            return n_cells == n_cells_of_the_box;
         }
     }
 
@@ -81,9 +90,11 @@ namespace samurai
          * @param max_level the finest level of the mesh, at which the corners
          * are computed.
          * @param ghost_width the width of the outer layers whose overlaps
-         * direction_overlap gives.
+         * direction_overlap gives. With 0, the default, there is no outer layer
+         * and every overlap is empty until set_ghost_width.
+         * @throws std::invalid_argument if `ghost_width` is negative.
          */
-        Domain(ca_type cells, std::size_t max_level, int ghost_width);
+        Domain(ca_type cells, std::size_t max_level, int ghost_width = 0);
 
         // The domain at every level.
         const ca_type& cells() const;
@@ -146,13 +157,16 @@ namespace samurai
 
         /**
          * The width of the outer layers whose overlaps direction_overlap
-         * gives: 0 for a default constructed domain, which is empty.
+         * gives: 0 unless the constructor or set_ghost_width was given one.
          */
         int ghost_width() const;
 
         /**
          * Changes the ghost width, and replaces the overlaps of the directions
          * by those of the new one. The cells, corners and faces are kept.
+         *
+         * @throws std::invalid_argument if `ghost_width` is negative: the
+         * domain is then left as it was.
          */
         void set_ghost_width(int ghost_width);
 
@@ -181,6 +195,8 @@ namespace samurai
         static std::size_t corner_index(const DirectionVector<dim>& direction);
         // `function` is the one the message of the error names.
         static std::size_t face_index(const DirectionVector<dim>& direction, const char* function);
+        // `ghost_width`, if it is not negative.
+        static int checked_ghost_width(int ghost_width, const char* function);
 
         ca_type m_cells;
         indices_t m_min_indices{};
@@ -196,7 +212,7 @@ namespace samurai
     template <class CellArray>
     Domain<CellArray>::Domain(ca_type cells, std::size_t max_level, int ghost_width)
         : m_cells(std::move(cells))
-        , m_ghost_width(ghost_width)
+        , m_ghost_width(checked_ghost_width(ghost_width, "Domain"))
     {
         const auto& finest = m_cells[max_level];
         if (!finest.empty())
@@ -274,6 +290,16 @@ namespace samurai
     }
 
     template <class CellArray>
+    int Domain<CellArray>::checked_ghost_width(int ghost_width, const char* function)
+    {
+        if (ghost_width < 0)
+        {
+            throw std::invalid_argument(fmt::format("Domain::{}: the ghost width {} must not be negative", function, ghost_width));
+        }
+        return ghost_width;
+    }
+
+    template <class CellArray>
     auto Domain<CellArray>::corner(const DirectionVector<dim>& direction) const -> const lca_type&
     {
         return m_corners[corner_index(direction)];
@@ -306,7 +332,7 @@ namespace samurai
     template <class CellArray>
     void Domain<CellArray>::set_ghost_width(int ghost_width)
     {
-        m_ghost_width = ghost_width;
+        m_ghost_width = checked_ghost_width(ghost_width, "set_ghost_width");
         construct_direction_overlaps();
     }
 
