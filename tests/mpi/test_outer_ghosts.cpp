@@ -470,12 +470,12 @@ namespace samurai
             return mesh_t::lca_type(lcl);
         };
 
-        const auto given = outer_layers_given(mesh, level);
+        const auto left  = outer_layers_left(mesh, level);
         const auto& held = mesh[mesh_id_t::reference][level];
         const auto with  = collect(
             [&](auto&& f)
             {
-                for_each_owned_outer_ghosts(mesh, level, given, mesh.subdomain(level), held, f);
+                for_each_owned_outer_ghosts(mesh, level, left, mesh.subdomain(level), held, f);
             });
         const auto without = collect(
             [&](auto&& f)
@@ -506,19 +506,47 @@ namespace samurai
         EXPECT_THROW(directional_bc_ghosts_received_from(level, dim, mesh, neighbour), std::invalid_argument);
     }
 
-    // The ghosts a direction gives are asked for a cartesian direction only.
-    TEST_F(outer_ghosts, the_ghosts_given_by_a_direction_that_is_not_cartesian_are_refused)
+    // A box built from its cells is not flagged a box: no ghost lies beyond several of its faces, and
+    // the ranks exchange the same cells as on the flagged box.
+    TEST_F(outer_ghosts, a_box_built_from_its_cells_has_the_plan_of_a_box)
+    {
+        for (const bool periodic : {false, true})
+        {
+            auto config = mesh_config<dim>().min_level(level - 2).max_level(level).max_stencil_radius(2).disable_args_parse();
+            config.periodic({periodic, false});
+            const auto box  = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), config);
+            const auto mesh = mra::make_mesh(box[mesh_id_t::cells], config);
+
+            EXPECT_TRUE_ALL_RANKS(!mesh.domain().is_box());
+            EXPECT_TRUE_ALL_RANKS(!mesh.has_direction_overlaps());
+            EXPECT_TRUE_ALL_RANKS(mesh.exchange_plan() == box.exchange_plan());
+        }
+    }
+
+    // The ranks far from a re-entrant corner know that there is one: every rank takes part in the
+    // exchange of the directional B.C. ghosts.
+    TEST_F(outer_ghosts, every_rank_knows_the_overlaps_of_the_directions)
+    {
+        DomainBuilder<dim> domain({0., 0.}, {1., 1.});
+        domain.remove({0.25, 0.25}, {0.75, 0.75});
+        auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).scaling_factor(1.).disable_args_parse();
+        const auto mesh = mra::make_mesh(domain, config);
+        EXPECT_TRUE_ALL_RANKS(mesh.has_direction_overlaps());
+    }
+
+    // The ghosts a direction leaves to another one are asked for a cartesian direction only.
+    TEST_F(outer_ghosts, the_ghosts_left_by_a_direction_that_is_not_cartesian_are_refused)
     {
         DomainBuilder<dim> domain({0., 0.}, {1., 1.});
         domain.remove({0.25, 0.25}, {0.75, 0.75});
         auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).scaling_factor(1.).disable_args_parse();
         auto mesh   = mra::make_mesh(domain, config);
-        const auto given = outer_layers_given(mesh, level);
+        const auto left = outer_layers_left(mesh, level);
 
-        EXPECT_NO_THROW(given.given_by({0, -1}));
-        EXPECT_THROW(given.given_by({0, 0}), std::invalid_argument);
-        EXPECT_THROW(given.given_by({1, 1}), std::invalid_argument);
-        EXPECT_THROW(given.given_by({2, 0}), std::invalid_argument);
+        EXPECT_NO_THROW(left.left_by({0, -1}));
+        EXPECT_THROW(left.left_by({0, 0}), std::invalid_argument);
+        EXPECT_THROW(left.left_by({1, 1}), std::invalid_argument);
+        EXPECT_THROW(left.left_by({2, 0}), std::invalid_argument);
     }
 
     // The cells (10, 7) to (15, 7) of level 3 below the hole are split into cells of level 7 on rank 1,

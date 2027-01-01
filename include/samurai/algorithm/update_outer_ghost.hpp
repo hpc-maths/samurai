@@ -223,7 +223,7 @@ namespace samurai
         // At a re-entrant corner, where the outer layers of several directions
         // overlap, the direction that writes the ghost last gives its value
         // whatever the B.C.: it is the rule that tells which rank fills such a
-        // ghost under MPI (see detail::outer_layers_given_by_directions). Each
+        // ghost under MPI (see detail::outer_layers_left_to_other_directions). Each
         // step runs at the levels its predicate gives (detail::projects_bc_at,
         // applies_bc_at, predicts_bc_from), which the owner computation reads
         // too.
