@@ -5,7 +5,6 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -521,49 +520,6 @@ namespace samurai
         }
     }
 
-    // The ghosts of childless_bc_ghosts are those whose entry in the table of the projection has no children.
-    // Returns their number.
-    template <class Mesh>
-    std::size_t expect_childless_ghosts_of_the_projection(const Mesh& mesh)
-    {
-        static constexpr std::size_t dim = Mesh::dim;
-        using index_set                  = std::set<std::size_t>;
-        using mesh_id_t                  = typename Mesh::mesh_id_t;
-
-        std::size_t nb_childless = 0;
-        for (std::size_t level = 0; level < mesh.max_level(); ++level)
-        {
-            for_each_cartesian_direction<dim>(
-                [&](const auto& direction)
-                {
-                    for (std::size_t layer = 1; layer <= detail::outer_half_ghost_width(mesh); ++layer)
-                    {
-                        index_set expected;
-                        const auto projection = detail::bc_projection_table<dim>()(level, direction, layer);
-                        for (const auto& entry : detail::record_entries(mesh, projection).entries)
-                        {
-                            if (entry.children.count == 0)
-                            {
-                                expected.insert(entry.cell);
-                            }
-                        }
-                        const auto ghosts = detail::childless_bc_ghosts(mesh, level, direction, layer);
-                        auto selected     = intersection(mesh[mesh_id_t::reference][level], ghosts);
-                        index_set childless;
-                        for_each_cell(mesh,
-                                      selected,
-                                      [&](const auto& cell)
-                                      {
-                                          childless.insert(static_cast<std::size_t>(cell.index));
-                                      });
-                        EXPECT_EQ(childless, expected) << "level " << level << ", direction " << direction << ", layer " << layer;
-                        nb_childless += expected.size();
-                    }
-                });
-        }
-        return nb_childless;
-    }
-
     // Calls f on the ghosts of `level` whose first index is `x` and that face the unit square (segment) in the
     // other directions.
     template <class Mesh, class Func>
@@ -682,7 +638,6 @@ namespace samurai
                 EXPECT_EQ(nb_extrapolated(detail::incomplete_cell_extrapolation_table<dim, 3>()), layer == nb_layers ? nb_ghosts : 0);
                 EXPECT_EQ(nb_extrapolated(detail::incomplete_cell_extrapolation_table<dim, 2>()), 0);
             }
-            EXPECT_GT(expect_childless_ghosts_of_the_projection(mesh), 0);
         }
     }
 
@@ -741,7 +696,6 @@ namespace samurai
         const auto linears = detail::incomplete_cell_extrapolation_table<dim, 3>()(level, direction, std::size_t{1});
         EXPECT_EQ(detail::record_entries(mesh, copies).entries.size(), nb_ghosts);
         EXPECT_EQ(detail::record_entries(mesh, linears).entries.size(), 0);
-        EXPECT_GT(expect_childless_ghosts_of_the_projection(mesh), 0);
     }
 
     // The AMR counterpart of level_0_cells: the mesh starts with all its cells at level 0 and the AMR

@@ -13,6 +13,7 @@
 #include <map>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -650,6 +651,9 @@ namespace samurai
                     const WithEntryTables with(tables);
                     EXPECT_THROW(for_each_entry(mesh, beyond(mesh.max_level()), [](const auto&) {}), std::out_of_range);
                 }
+                const auto shifted = translate(mesh[std::decay_t<decltype(mesh)>::mesh_id_t::reference][mesh.min_level()],
+                                               direction_t{1000, 0});
+                EXPECT_THROW(std::ignore = detail::cells_without_children(mesh, mesh.min_level(), shifted, 1), std::out_of_range);
             });
     }
 
