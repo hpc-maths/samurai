@@ -7,6 +7,7 @@
 // not be the cells on its other side: the exchange would then write a ghost value into a cell of
 // the neighbour.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -16,6 +17,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <boost/mpi.hpp>
@@ -470,12 +472,12 @@ namespace samurai
             return mesh_t::lca_type(lcl);
         };
 
-        const auto left  = outer_layers_left(mesh, level);
-        const auto& held = mesh[mesh_id_t::reference][level];
-        const auto with  = collect(
+        const auto delegated = outer_layers_delegated(mesh, level);
+        const auto& held     = mesh[mesh_id_t::reference][level];
+        const auto with      = collect(
             [&](auto&& f)
             {
-                for_each_owned_outer_ghosts(mesh, level, left, mesh.subdomain(level), held, f);
+                for_each_owned_outer_ghosts(mesh, level, delegated, mesh.subdomain(level), held, f);
             });
         const auto without = collect(
             [&](auto&& f)
@@ -534,19 +536,87 @@ namespace samurai
         EXPECT_TRUE_ALL_RANKS(mesh.has_direction_overlaps());
     }
 
-    // The ghosts a direction leaves to another one are asked for a cartesian direction only.
-    TEST_F(outer_ghosts, the_ghosts_left_by_a_direction_that_is_not_cartesian_are_refused)
+    // for_each_owned_outer_ghosts takes any cells: each ghost of the overlaps of the directions has a
+    // single owner, at the level of the cells, where the ranks hold some of these ghosts, and at a
+    // finer level, where none of them holds any.
+    TEST_F(outer_ghosts, a_ghost_that_no_rank_holds_has_a_single_owner)
+    {
+        // the square [0, 16)^2 without the hole [4, 12)^2, cut into bands of rows
+        mpi::communicator world;
+        mesh_t::cl_type cl;
+        for (int y = 16 * world.rank() / world.size(); y < 16 * (world.rank() + 1) / world.size(); ++y)
+        {
+            if (y < 4 || y >= 12)
+            {
+                cl[level][{y}].add_interval({0, 16});
+            }
+            else
+            {
+                cl[level][{y}].add_interval({0, 4});
+                cl[level][{y}].add_interval({12, 16});
+            }
+        }
+        const auto config = mesh_config<dim>().min_level(level).max_level(level + 2).max_stencil_radius(2).disable_args_parse();
+        const auto mesh   = mra::make_mesh(mesh_t::ca_type(cl, false), config);
+
+        for (const std::size_t l : {level, level + 2})
+        {
+            mesh_t::lcl_type overlaps_lcl(l);
+            for_each_cartesian_direction<dim>(
+                [&](const auto& direction)
+                {
+                    for_each_interval(mesh.direction_overlap(l, direction),
+                                      [&](std::size_t, const auto& i, const auto& index)
+                                      {
+                                          overlaps_lcl[index].add_interval(i);
+                                      });
+                });
+            const mesh_t::lca_type overlaps(overlaps_lcl);
+            EXPECT_TRUE_ALL_RANKS(!overlaps.empty());
+
+            const bool held_by_this_rank = !intersection(mesh[mesh_id_t::reference][l], overlaps).empty();
+            EXPECT_TRUE_ALL_RANKS(l == level || !held_by_this_rank);
+
+            // the subdomains cover the domain: the ghosts of all the owners are those of the domain
+            std::map<std::pair<int, int>, int> nb_owners;
+            for_each_owned_outer_ghosts(mesh,
+                                        l,
+                                        mesh.domain(l),
+                                        overlaps,
+                                        [&](auto&& owned_ghosts)
+                                        {
+                                            owned_ghosts(
+                                                [&](const auto& i, const auto& index)
+                                                {
+                                                    for (int x = i.start; x < i.end; ++x)
+                                                    {
+                                                        ++nb_owners[{x, index[0]}];
+                                                    }
+                                                });
+                                        });
+            EXPECT_TRUE_ALL_RANKS(nb_owners.size() == overlaps.nb_cells());
+            EXPECT_TRUE_ALL_RANKS(std::all_of(nb_owners.begin(),
+                                              nb_owners.end(),
+                                              [](const auto& ghost)
+                                              {
+                                                  return ghost.second == 1;
+                                              }));
+        }
+    }
+
+    // The ghosts a direction delegates to another one are asked for a cartesian direction only.
+    TEST_F(outer_ghosts, the_ghosts_delegated_by_a_direction_that_is_not_cartesian_are_refused)
     {
         DomainBuilder<dim> domain({0., 0.}, {1., 1.});
         domain.remove({0.25, 0.25}, {0.75, 0.75});
         auto config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(2).scaling_factor(1.).disable_args_parse();
         auto mesh   = mra::make_mesh(domain, config);
-        const auto left = outer_layers_left(mesh, level);
+        const auto delegated = outer_layers_delegated(mesh, level);
 
-        EXPECT_NO_THROW(left.left_by({0, -1}));
-        EXPECT_THROW(left.left_by({0, 0}), std::invalid_argument);
-        EXPECT_THROW(left.left_by({1, 1}), std::invalid_argument);
-        EXPECT_THROW(left.left_by({2, 0}), std::invalid_argument);
+        EXPECT_NO_THROW(delegated.delegated_by({0, -1}));
+        EXPECT_THROW(delegated.delegated_by({0, 0}), std::invalid_argument);
+        EXPECT_THROW(delegated.delegated_by({1, 1}), std::invalid_argument);
+        EXPECT_THROW(delegated.delegated_by({2, 0}), std::invalid_argument);
     }
 
     // The cells (10, 7) to (15, 7) of level 3 below the hole are split into cells of level 7 on rank 1,

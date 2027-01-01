@@ -278,8 +278,14 @@ namespace samurai
 
         const lca_type& corner(const DirectionVector<dim>& direction) const;
         const lca_type& domain_face(std::size_t level, const DirectionVector<dim>& direction) const;
-        // See Domain::direction_overlap, for the ghost width of this mesh.
+        /// The ghosts of `level` outside the domain that lie within the ghost width of its faces in
+        /// `direction` and in another direction, for the ghost width this mesh was built with (see
+        /// Domain::direction_overlap). The reference is into the domain that this mesh shares: valid
+        /// as long as the mesh is neither modified nor destroyed.
+        /// @throws std::invalid_argument unless `direction` is cartesian
         const lca_type& direction_overlap(std::size_t level, const DirectionVector<dim>& direction) const;
+        /// Whether direction_overlap is not empty for some level and direction: false on a box. The
+        /// same on every rank.
         bool has_direction_overlaps() const;
 
         CellOwnership& cell_ownership();
@@ -517,12 +523,13 @@ namespace samurai
         m_cells[mesh_id_t::cells] = ca;
 
         // The configuration of ref_mesh may have changed since its domain was built (see cfg()).
-        if (m_domain->overlap_width() != ghost_width())
+        // ref_mesh keeps its domain: this mesh takes a copy, with the overlaps of its ghost width.
+        if (m_domain->ghost_width() != ghost_width())
         {
             modify_domain(
                 [&](domain_t& copy)
                 {
-                    copy.construct_direction_overlaps(ghost_width());
+                    copy.set_ghost_width(ghost_width());
                 });
         }
         construct_subdomain(ref_mesh);
@@ -682,12 +689,12 @@ namespace samurai
             bool added_owned = false;
             for (std::size_t level = ref.min_level(); level <= max_level(); ++level)
             {
-                const auto left = outer_layers_left(*this, level);
+                const auto delegated = outer_layers_delegated(*this, level);
                 for (const auto& neighbour : m_mpi_neighbourhood)
                 {
                     for_each_owned_outer_ghosts(*this,
                                                 level,
-                                                left,
+                                                delegated,
                                                 subdomain(level),
                                                 neighbour.mesh[mesh_id_t::reference][level],
                                                 [&](auto&& owned_ghosts)
@@ -1821,9 +1828,7 @@ namespace samurai
     {
         cells.set_origin_point(origin_point);
         cells.set_scaling_factor(scaling_factor);
-        auto published = std::make_shared<domain_t>(std::move(cells), max_level());
-        published->construct_direction_overlaps(ghost_width());
-        m_domain = std::move(published);
+        m_domain = std::make_shared<const domain_t>(std::move(cells), max_level(), ghost_width());
     }
 
     // The domain may be shared with other meshes: it is copied, the copy is

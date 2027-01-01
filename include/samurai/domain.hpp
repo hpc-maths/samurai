@@ -19,6 +19,27 @@
 
 namespace samurai
 {
+    namespace detail
+    {
+        // Whether `cells` covers its bounding box, read from its intervals:
+        // LevelCellArray::is_box() only tells a flag, which box_like() sets on
+        // any cells and which a box rebuilt from its cells does not have.
+        template <class LCA>
+        bool fills_its_bounding_box(const LCA& cells)
+        {
+            if (cells.empty())
+            {
+                return true;
+            }
+            std::size_t n_cells_of_the_box = 1;
+            for (const auto& [min, max] : cells.minmax_indices())
+            {
+                n_cells_of_the_box *= static_cast<std::size_t>(max - min);
+            }
+            return cells.nb_cells() == n_cells_of_the_box;
+        }
+    }
+
     /**
      * The domain of a mesh in cells, at every level, with the sets that
      * depend on it alone: its corners, its faces, and the cells outside it
@@ -29,6 +50,14 @@ namespace samurai
      * meshes built from it (adaptation, load balancing, neighbour meshes)
      * instead of copying it. To change it, copy it, change the copy and share
      * the copy.
+     *
+     * The overlaps of the outer layers (direction_overlap) also depend on the
+     * ghost width, which belongs to the domain: they always match
+     * ghost_width(). Meshes of the same ghost width share the domain; a mesh
+     * of another one holds a copy whose overlaps are computed again.
+     *
+     * The references that the accessors return are valid as long as the
+     * Domain is neither modified nor destroyed.
      *
      * @tparam CellArray the cell array type of the mesh.
      */
@@ -51,8 +80,10 @@ namespace samurai
          * `max_level`.
          * @param max_level the finest level of the mesh, at which the corners
          * are computed.
+         * @param ghost_width the width of the outer layers whose overlaps
+         * direction_overlap gives.
          */
-        Domain(ca_type cells, std::size_t max_level);
+        Domain(ca_type cells, std::size_t max_level, int ghost_width);
 
         // The domain at every level.
         const ca_type& cells() const;
@@ -94,14 +125,14 @@ namespace samurai
         const lca_type& face(std::size_t level, const DirectionVector<dim>& direction) const;
 
         /**
-         * The cells of `level` outside the domain, within the ghost width of
-         * its faces in `direction` and within the ghost width of its faces in
-         * another direction: at a re-entrant corner, or across a slit thinner
+         * The cells of `level` outside the domain, within ghost_width() cells
+         * of its faces in `direction` and of its faces in another direction: at a re-entrant corner, or across a slit thinner
          * than two ghost widths. The directions that share a ghost must agree
          * on the one that gives its value (see
-         * detail::outer_layers_left_to_other_directions).
+         * detail::outer_layers_delegated_to_other_directions).
          *
-         * Read from the cells: empty on a box, however it was built.
+         * Read from the cells: empty on a box, however it was built, and at a
+         * level where the domain is.
          *
          * @throws std::invalid_argument unless `direction` is cartesian.
          */
@@ -113,14 +144,17 @@ namespace samurai
          */
         bool has_direction_overlaps() const;
 
-        // The ghost width that the overlaps were computed for, 0 before construct_direction_overlaps.
-        int overlap_width() const;
+        /**
+         * The width of the outer layers whose overlaps direction_overlap
+         * gives: 0 for a default constructed domain, which is empty.
+         */
+        int ghost_width() const;
 
         /**
-         * Computes the overlaps of the directions for a ghost width. The
-         * domain holds none before.
+         * Changes the ghost width, and replaces the overlaps of the directions
+         * by those of the new one. The cells, corners and faces are kept.
          */
-        void construct_direction_overlaps(int ghost_width);
+        void set_ghost_width(int ghost_width);
 
         void set_origin_point(const coords_t& origin_point);
         void set_scaling_factor(double scaling_factor);
@@ -130,6 +164,7 @@ namespace samurai
 
         void construct_corners(std::size_t max_level);
         void construct_faces();
+        void construct_direction_overlaps();
 
         // A direction with components in {-1, 0, 1} read as a number in base 3.
         static constexpr std::size_t n_direction_codes = []
@@ -144,7 +179,8 @@ namespace samurai
 
         static std::size_t n_unit_components(const DirectionVector<dim>& direction);
         static std::size_t corner_index(const DirectionVector<dim>& direction);
-        static std::size_t face_index(const DirectionVector<dim>& direction);
+        // `function` is the one the message of the error names.
+        static std::size_t face_index(const DirectionVector<dim>& direction, const char* function);
 
         ca_type m_cells;
         indices_t m_min_indices{};
@@ -153,13 +189,14 @@ namespace samurai
         std::array<lca_type, n_direction_codes> m_corners;
         std::array<ca_type, 2 * dim> m_faces;
         std::array<ca_type, 2 * dim> m_direction_overlaps; // indexed as the faces
-        int m_overlap_width           = 0;
+        int m_ghost_width             = 0;
         bool m_has_direction_overlaps = false;
     };
 
     template <class CellArray>
-    Domain<CellArray>::Domain(ca_type cells, std::size_t max_level)
+    Domain<CellArray>::Domain(ca_type cells, std::size_t max_level, int ghost_width)
         : m_cells(std::move(cells))
+        , m_ghost_width(ghost_width)
     {
         const auto& finest = m_cells[max_level];
         if (!finest.empty())
@@ -169,6 +206,7 @@ namespace samurai
         }
         construct_corners(max_level);
         construct_faces();
+        construct_direction_overlaps();
     }
 
     template <class CellArray>
@@ -224,11 +262,12 @@ namespace samurai
     }
 
     template <class CellArray>
-    std::size_t Domain<CellArray>::face_index(const DirectionVector<dim>& direction)
+    std::size_t Domain<CellArray>::face_index(const DirectionVector<dim>& direction, const char* function)
     {
         if (n_unit_components(direction) != 1)
         {
-            throw std::invalid_argument(fmt::format("Domain::face: the direction {{{}}} must be cartesian", fmt::join(direction, ", ")));
+            throw std::invalid_argument(
+                fmt::format("Domain::{}: the direction {{{}}} must be cartesian", function, fmt::join(direction, ", ")));
         }
         const std::size_t d = find_direction_index(direction);
         return 2 * d + (direction[d] > 0 ? 0 : 1);
@@ -243,13 +282,13 @@ namespace samurai
     template <class CellArray>
     auto Domain<CellArray>::face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
     {
-        return m_faces[face_index(direction)][level];
+        return m_faces[face_index(direction, "face")][level];
     }
 
     template <class CellArray>
     auto Domain<CellArray>::direction_overlap(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
     {
-        return m_direction_overlaps[face_index(direction)][level];
+        return m_direction_overlaps[face_index(direction, "direction_overlap")][level];
     }
 
     template <class CellArray>
@@ -259,9 +298,16 @@ namespace samurai
     }
 
     template <class CellArray>
-    int Domain<CellArray>::overlap_width() const
+    int Domain<CellArray>::ghost_width() const
     {
-        return m_overlap_width;
+        return m_ghost_width;
+    }
+
+    template <class CellArray>
+    void Domain<CellArray>::set_ghost_width(int ghost_width)
+    {
+        m_ghost_width = ghost_width;
+        construct_direction_overlaps();
     }
 
     template <class CellArray>
@@ -370,7 +416,7 @@ namespace samurai
         for_each_cartesian_direction<dim>(
             [&](const auto& direction)
             {
-                auto& faces = m_faces[face_index(direction)];
+                auto& faces = m_faces[face_index(direction, "construct_faces")];
                 faces.set_origin_point(m_cells.origin_point());
                 faces.set_scaling_factor(m_cells.scaling_factor());
                 for (std::size_t level = 0; level <= ca_type::max_size; ++level)
@@ -387,18 +433,21 @@ namespace samurai
     }
 
     template <class CellArray>
-    void Domain<CellArray>::construct_direction_overlaps(int ghost_width)
+    void Domain<CellArray>::construct_direction_overlaps()
     {
         ScopedTimer timer("construct_direction_overlaps");
         using lcl_type = LevelCellList<dim, typename ca_type::interval_t>;
 
-        m_direction_overlaps.fill({});
-        m_overlap_width          = ghost_width;
+        ca_type no_overlap;
+        no_overlap.set_origin_point(m_cells.origin_point());
+        no_overlap.set_scaling_factor(m_cells.scaling_factor());
+        m_direction_overlaps.fill(no_overlap);
         m_has_direction_overlaps = false;
         for (std::size_t level = 0; level <= ca_type::max_size; ++level)
         {
             const auto& domain = m_cells[level];
-            if (domain.empty())
+            // beyond a box, each ghost lies beyond the faces of a single direction
+            if (detail::fills_its_bounding_box(domain))
             {
                 continue;
             }
@@ -410,7 +459,7 @@ namespace samurai
                 [&](const auto& direction)
                 {
                     auto cells = no_cells;
-                    for (int layer = 1; layer <= ghost_width; ++layer)
+                    for (int layer = 1; layer <= m_ghost_width; ++layer)
                     {
                         difference(translate(face(level, direction), layer * direction), domain)(
                             [&](const auto& i, const auto& index)
@@ -418,7 +467,7 @@ namespace samurai
                                 cells[index].add_interval(i);
                             });
                     }
-                    layers[face_index(direction)] = lca_type(cells);
+                    layers[face_index(direction, "construct_direction_overlaps")] = lca_type(cells);
                 });
 
             std::array<lcl_type, 2 * dim> overlaps;

@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -487,6 +488,79 @@ namespace samurai
         ASSERT_NE(other_width.ghost_width(), mesh.ghost_width());
         EXPECT_EQ(other_width.direction_overlap(5, right), wider.direction_overlap(5, right));
         EXPECT_NE(other_width.direction_overlap(5, right), mesh.direction_overlap(5, right));
+    }
+
+    // The overlaps of a Domain always match its ghost width, and carry its geometry at every level.
+    TEST(domain, direction_overlaps_of_a_domain_built_alone)
+    {
+        const std::vector<Box<double, 2>> hole{
+            Box<double, 2>{{0.25, 0.25}, {0.75, 0.75}}
+        };
+        const auto mesh  = make_cut_mesh<2>(hole, 2);
+        const auto wider = make_cut_mesh<2>(hole, 3);
+        ASSERT_NE(mesh.ghost_width(), wider.ghost_width());
+        using domain_t = Domain<std::decay_t<decltype(mesh.domain_pyramid())>>;
+
+        auto cells = mesh.domain_pyramid();
+        cells.set_origin_point({1., 2.});
+        cells.set_scaling_factor(3.);
+        domain_t domain(cells, mesh.max_level(), mesh.ghost_width());
+
+        auto expect_overlaps_of = [&](const auto& expected)
+        {
+            EXPECT_EQ(domain.ghost_width(), expected.ghost_width());
+            EXPECT_TRUE(domain.has_direction_overlaps());
+            for (std::size_t level = 0; level <= domain_t::ca_type::max_size; ++level)
+            {
+                for_each_cartesian_direction<2>(
+                    [&](const auto& direction)
+                    {
+                        const auto& overlap = domain.direction_overlap(level, direction);
+                        EXPECT_TRUE(std::equal(overlap.cbegin(),
+                                               overlap.cend(),
+                                               expected.direction_overlap(level, direction).cbegin(),
+                                               expected.direction_overlap(level, direction).cend()));
+                        EXPECT_EQ(overlap.level(), level);
+                        EXPECT_EQ(overlap.origin_point(), cells.origin_point());
+                        EXPECT_EQ(overlap.scaling_factor(), cells.scaling_factor());
+                    });
+            }
+        };
+        expect_overlaps_of(mesh);
+        // box_like() flags a box without looking at the cells: the overlaps do not read the flag
+        domain.box_like(0, mesh.max_level());
+        domain.set_ghost_width(wider.ghost_width());
+        expect_overlaps_of(wider);
+    }
+
+    TEST(domain, a_direction_that_is_not_cartesian_is_refused_by_the_function_called)
+    {
+        const auto mesh    = make_test_mesh();
+        const auto message = [](auto&& call) -> std::string
+        {
+            try
+            {
+                call();
+            }
+            catch (const std::invalid_argument& e)
+            {
+                return e.what();
+            }
+            return "";
+        };
+        const DirectionVector<2> none{0, 0};
+        EXPECT_EQ(message(
+                      [&]
+                      {
+                          std::ignore = mesh.direction_overlap(2, none);
+                      }),
+                  "Domain::direction_overlap: the direction {0, 0} must be cartesian");
+        EXPECT_EQ(message(
+                      [&]
+                      {
+                          std::ignore = mesh.domain_face(2, none);
+                      }),
+                  "Domain::face: the direction {0, 0} must be cartesian");
     }
 
     // The indices of the domain must fit in int at the max level. A domain of

@@ -76,12 +76,14 @@ namespace samurai::detail
     }
 
     /**
-     * The ghosts of `level` outside the domain within `width` cells of its faces in `direction` that
-     * another direction can write too (see Domain::direction_overlap). Requires width <= ghost width.
-     * It depends on the domain alone: it is the same on every rank. Empty on a box.
+     * Calls f on the ghosts of `level` outside the domain within `width` cells of its faces in
+     * `direction` that another direction can write too (see Domain::direction_overlap), a const
+     * lca_type& valid during the call only: the overlap that the domain holds, without a copy, except
+     * for a width smaller than the ghost width. Requires width <= ghost width. It depends on the domain
+     * alone: it is the same on every rank. Empty on a box.
      */
-    template <class Mesh>
-    auto direction_overlap(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& direction, int width)
+    template <class Mesh, class Func>
+    void with_direction_overlap(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& direction, int width, Func&& f)
     {
         using lca_t = typename Mesh::lca_type;
         using lcl_t = typename Mesh::lcl_type;
@@ -89,7 +91,8 @@ namespace samurai::detail
         const auto& overlap = mesh.direction_overlap(level, direction);
         if (overlap.empty() || width == mesh.ghost_width())
         {
-            return overlap;
+            f(overlap);
+            return;
         }
         lcl_t within_width(level, mesh.origin_point(), mesh.scaling_factor());
         for (int layer = 1; layer <= width; ++layer)
@@ -100,14 +103,15 @@ namespace samurai::detail
                     within_width[index].add_interval(i);
                 });
         }
-        return lca_t(within_width);
+        const lca_t narrower_overlap(within_width);
+        f(narrower_overlap);
     }
 
     /**
-     * The union of direction_overlap over the cartesian directions that come after `direction` in
+     * The union of with_direction_overlap over the cartesian directions that come after `direction` in
      * for_each_cartesian_direction, periodic directions left out. At a re-entrant corner of the domain,
      * a ghost lies beyond the faces of several directions: predict_bc leaves the ghosts of this set to
-     * the later directions (see bc_prediction_table and outer_layers_left_to_other_directions).
+     * the later directions (see bc_prediction_table and outer_layers_delegated_to_other_directions).
      */
     template <class Mesh>
     auto overlap_of_later_directions(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& direction, int width)
@@ -122,11 +126,18 @@ namespace samurai::detail
             {
                 if (later && !mesh.is_periodic(direction_index))
                 {
-                    for_each_interval(direction_overlap(mesh, level, other, width),
-                                      [&](std::size_t, const auto& i, const auto& index)
-                                      {
-                                          later_lcl[index].add_interval(i);
-                                      });
+                    with_direction_overlap(mesh,
+                                           level,
+                                           other,
+                                           width,
+                                           [&](const lca_t& overlap)
+                                           {
+                                               for_each_interval(overlap,
+                                                                 [&](std::size_t, const auto& i, const auto& index)
+                                                                 {
+                                                                     later_lcl[index].add_interval(i);
+                                                                 });
+                                           });
                 }
                 if (other == direction)
                 {
@@ -233,7 +244,7 @@ namespace samurai::detail
     //////////////////////////////////////////////////////////////////////
     // The ghosts outside the domain that update_outer_ghosts writes in a direction, read from the
     // cells of `sets`. The write tables (bc/outer_ghost_tables.hpp) lay their stencils on them, with
-    // the cells of the mesh; outer_layers_left_to_other_directions reads them to tell which direction
+    // the cells of the mesh; outer_layers_delegated_to_other_directions reads them to tell which direction
     // writes a ghost last, with the cells of a rank and of its neighbours.
     //////////////////////////////////////////////////////////////////////
 
@@ -432,7 +443,7 @@ namespace samurai::detail
     };
 
     // The ghosts of `level` outside the domain in `direction` that update_outer_ghosts writes in that
-    // direction, from the cells of `sets` (see outer_layers_left_to_other_directions): the same selections
+    // direction, from the cells of `sets` (see outer_layers_delegated_to_other_directions): the same selections
     // as its write tables, at the same levels.
     template <class Mesh, class Sets>
     auto outer_layer_written_in_direction(const Mesh& mesh, const Sets& sets, std::size_t level, const DirectionVector<Mesh::dim>& direction)
@@ -500,12 +511,11 @@ namespace samurai::detail
      * For each cartesian direction, in the order of for_each_cartesian_direction (see
      * cartesian_direction_index), the ghosts of `level` outside the domain, within `width` cells of its
      * faces in that direction, whose value another direction gives at the end of update_outer_ghosts.
-     * They lie in the overlaps of the directions (see direction_overlap): elsewhere, a ghost lies beyond
+     * They lie in the overlaps of the directions (see with_direction_overlap): elsewhere, a ghost lies beyond
      * the faces of a single direction, which gives its value. The cells of the mesh are those of the
      * meshes that `for_each_mesh` gives (under MPI, the mesh of the rank and those of its neighbours):
-     * their cells, the union of their finer cells and their reference. Only the ghosts that one of these
-     * meshes holds are told: all are empty when none of them holds a ghost of an overlap, as on a box,
-     * and for a periodic direction.
+     * their cells, the union of their finer cells and their reference. Empty on a box and for a periodic
+     * direction.
      *
      * Direction after direction, the update writes a ghost of `level` at the iteration of `level`
      * (projection of the B.C., B.C., polynomial extrapolation), then predicts it from its parent at the
@@ -520,17 +530,26 @@ namespace samurai::detail
      * keeps the value it had; the last direction whose layers hold it gives it then.
      *
      * It is the rule that tells which rank fills a ghost outside the domain under MPI (see
-     * for_each_owned_outer_ghosts): each ghost is left by every direction but one.
+     * for_each_owned_outer_ghosts): every direction but one delegates each ghost, whether one of the
+     * meshes holds it or not. No direction writes a ghost that none of them holds (the selections read
+     * the reference), so it goes to the last direction whose layers hold it: when they hold no ghost of
+     * an overlap, this alone gives the answer, without gathering their cells.
      */
     template <class Mesh, class ForEachMesh>
-    auto outer_layers_left_to_other_directions(const Mesh& mesh, std::size_t level, int width, ForEachMesh&& for_each_mesh)
+    auto outer_layers_delegated_to_other_directions(const Mesh& mesh, std::size_t level, int width, ForEachMesh&& for_each_mesh)
     {
         using lca_t                        = typename Mesh::lca_type;
         using lcl_t                        = typename Mesh::lcl_type;
         using mesh_id_t                    = typename Mesh::mesh_id_t;
         constexpr std::size_t n_directions = 2 * Mesh::dim;
 
-        std::array<lca_t, n_directions> left;
+        std::array<lca_t, n_directions> delegated;
+        delegated.fill(lca_t(level, mesh.origin_point(), mesh.scaling_factor()));
+        if (!mesh.has_direction_overlaps())
+        {
+            return delegated;
+        }
+
         bool holds_an_overlap = false;
         for_each_mesh(
             [&](const auto& m)
@@ -545,7 +564,25 @@ namespace samurai::detail
             });
         if (!holds_an_overlap)
         {
-            return left;
+            for_each_cartesian_direction<Mesh::dim>(
+                [&](auto axis, const auto& direction)
+                {
+                    if (!mesh.is_periodic(axis))
+                    {
+                        with_direction_overlap(mesh,
+                                               level,
+                                               direction,
+                                               width,
+                                               [&](const lca_t& overlap)
+                                               {
+                                                   const auto later = overlap_of_later_directions(mesh, level, direction, width);
+                                                   delegated[cartesian_direction_index(axis, direction)] = lca_t(intersection(overlap, later),
+                                                                                                                 mesh.origin_point(),
+                                                                                                                 mesh.scaling_factor());
+                                               });
+                    }
+                });
+            return delegated;
         }
 
         const detail::GatheredCellSets<Mesh> sets(mesh, level, std::forward<ForEachMesh>(for_each_mesh));
@@ -584,13 +621,20 @@ namespace samurai::detail
                 const std::size_t k = cartesian_direction_index(axis, direction);
                 const auto before   = union_of(0, k);
                 const auto after    = union_of(k + 1, n_directions);
-                const auto overlap  = direction_overlap(mesh, level, direction, width);
                 const auto later    = overlap_of_later_directions(mesh, level, direction, width);
-                // This direction gives the ghosts it writes, and those of its layers that neither an
-                // earlier direction writes nor a later one holds, unless a later direction writes them.
-                const lca_t given(difference(intersection(overlap, union_(written[k], difference(overlap, later, before))), after));
-                left[k] = lca_t(difference(overlap, given));
+                with_direction_overlap(
+                    mesh,
+                    level,
+                    direction,
+                    width,
+                    [&](const lca_t& overlap)
+                    {
+                        // This direction gives the ghosts it writes, and those of its layers that neither an
+                        // earlier direction writes nor a later one holds, unless a later direction writes them.
+                        const lca_t given(difference(intersection(overlap, union_(written[k], difference(overlap, later, before))), after));
+                        delegated[k] = lca_t(difference(overlap, given), mesh.origin_point(), mesh.scaling_factor());
+                    });
             });
-        return left;
+        return delegated;
     }
 }
