@@ -4,6 +4,7 @@
 // The exchanges restricted to the neighbourhood: the boxes the ranks decide from, the meshes they
 // send each other, the plan of the ghost exchanges, and load balancing on top of them.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -35,6 +36,7 @@
 #include <samurai/stencil_field.hpp>
 #include <samurai/tables.hpp>
 
+#include "lambda_strategy.hpp"
 #include "mpi_test_utils.hpp"
 
 namespace mpi = boost::mpi;
@@ -167,6 +169,205 @@ namespace samurai
                 adapt(mra_config().epsilon(1e-2));
             }
             return mesh;
+        }
+
+        // A mesh of the unit square, whose cells in each column of cells of `min_level` are at the level
+        // that `level_of(column)` gives
+        template <class LevelOf>
+        mesh_t mesh_with_levels_by_column(std::size_t min_level, std::size_t max_level, bool periodic, const LevelOf& level_of)
+        {
+            const Box<double, dim> box({0., 0.}, {1., 1.});
+            auto coarse = mra::make_mesh(box, mesh_config<dim>().min_level(min_level).max_level(min_level).disable_args_parse());
+
+            cl_t cells;
+            for_each_cell(coarse[mesh_id_t::cells],
+                          [&](const auto& cell)
+                          {
+                              const std::size_t level = level_of(cell.indices[0]);
+                              const int children      = 1 << (level - min_level);
+                              const int i             = cell.indices[0] * children;
+                              const int j             = cell.indices[1] * children;
+                              for (int row = j; row < j + children; ++row)
+                              {
+                                  cells[level][{row}].add_interval({i, i + children});
+                              }
+                          });
+            auto config = mesh_config<dim>().min_level(min_level).max_level(max_level).periodic(periodic).disable_args_parse();
+            return mra::make_mesh(cells, config);
+        }
+
+        // Gives each cell to the rank `rank_of(cell, size)`
+        template <class RankOf>
+        void distribute(mesh_t& mesh, const RankOf& rank_of)
+        {
+            auto u        = make_scalar_field<double>("u", mesh, 0.);
+            auto balancer = load_balancing::make_load_balancer(load_balancing::LoadBalanceConfig{},
+                                                               samurai_test::LambdaStrategy{[&](const auto& cell, int, int size)
+                                                                                            {
+                                                                                                return rank_of(cell, size);
+                                                                                            }});
+            balancer.load_balance(load_balancing::weight::uniform(), u);
+        }
+
+        std::vector<int> neighbour_ranks(const mesh_t& mesh)
+        {
+            std::vector<int> ranks;
+            for (const auto& neighbour : mesh.mpi_neighbourhood())
+            {
+                ranks.push_back(neighbour.rank);
+            }
+            std::sort(ranks.begin(), ranks.end());
+            return ranks;
+        }
+
+        // The neighbourhood misses no rank within the reach, keeps none beyond the reach by more than
+        // two cells of the coarsest level (the reach is 12 of them here), and two ranks agree on whether they are neighbours.
+        void expect_neighbours_are_the_ranks_within_reach(const mesh_t& mesh)
+        {
+            mpi::communicator world;
+            std::vector<mesh_t::lca_type> subdomains;
+            std::vector<double> reaches;
+            mpi::all_gather(world, mesh.subdomain(), subdomains);
+            mpi::all_gather(world, mesh.ghost_physical_reach(), reaches);
+
+            const auto domain_min = mesh.domain_min_indices();
+            const auto domain_max = mesh.domain_max_indices();
+            const int images      = mesh.is_periodic() ? 1 : 0;
+            const auto me         = static_cast<std::size_t>(world.rank());
+
+            // The ranks whose subdomain is less than `factor` times the largest of the two ghost reaches
+            // away, directly or through the wrap of the domain when the mesh is periodic.
+            // Everything is compared at the max level.
+            const auto ranks_within = [&](double factor)
+            {
+                std::vector<int> ranks;
+                for (std::size_t other = 0; other < subdomains.size(); ++other)
+                {
+                    const double reach = factor * std::max(reaches[me], reaches[other]);
+                    const int width    = static_cast<int>(std::ceil(reach / mesh.cell_length(mesh.max_level())));
+                    bool within        = false;
+                    for (int i = -images; i <= images; ++i)
+                    {
+                        for (int j = -images; j <= images; ++j)
+                        {
+                            const xt::xtensor_fixed<int, xt::xshape<dim>> shift{i * (domain_max[0] - domain_min[0]),
+                                                                                j * (domain_max[1] - domain_min[1])};
+                            within = within
+                                  || !intersection(nestedExpand(subdomains[me], width), translate(subdomains[other], shift)).empty();
+                        }
+                    }
+                    if (within && other != me)
+                    {
+                        ranks.push_back(static_cast<int>(other));
+                    }
+                }
+                return ranks;
+            };
+            const auto found                 = neighbour_ranks(mesh);
+            const auto within_reach          = ranks_within(1.);
+            const auto within_allowed_excess = ranks_within(1. + 2. / 12);
+            EXPECT_TRUE_ALL_RANKS(std::includes(found.begin(), found.end(), within_reach.begin(), within_reach.end()));
+            EXPECT_TRUE_ALL_RANKS(std::includes(within_allowed_excess.begin(), within_allowed_excess.end(), found.begin(), found.end()));
+
+            std::vector<std::vector<int>> all_found;
+            mpi::all_gather(world, found, all_found);
+            EXPECT_TRUE_ALL_RANKS(std::all_of(found.begin(),
+                                              found.end(),
+                                              [&](int other)
+                                              {
+                                                  const auto& theirs = all_found[static_cast<std::size_t>(other)];
+                                                  return std::binary_search(theirs.begin(), theirs.end(), world.rank());
+                                              }));
+        }
+
+        // The mesh of the same cells and the same subdomains, whose ghosts are built with every other rank
+        // as a neighbour: no ghost reach is involved. A mesh keeps the neighbourhood of the mesh it is
+        // built from when its subdomain is the same: it is given one with every rank.
+        mesh_t mesh_with_every_rank_as_neighbour(const mesh_t& mesh)
+        {
+            mpi::communicator world;
+            std::vector<mesh_t> meshes;
+            mpi::all_gather(world, mesh, meshes);
+
+            mesh_t reference = mesh;
+            reference.mpi_neighbourhood().clear();
+            for (int rank = 0; rank < world.size(); ++rank)
+            {
+                if (rank != world.rank())
+                {
+                    auto& neighbour = reference.mpi_neighbourhood().emplace_back(rank);
+                    neighbour.mesh  = meshes[static_cast<std::size_t>(rank)];
+                    ca_t subdomains;
+                    for (std::size_t level = 0; level <= mesh.max_level(); ++level)
+                    {
+                        subdomains[level] = neighbour.mesh.subdomain(level);
+                    }
+                    neighbour.boxes = level_bounding_boxes(subdomains);
+                }
+            }
+            return {mesh[mesh_id_t::cells], reference};
+        }
+
+        // Whether two meshes hold the same cells and the same ghosts
+        bool same_cells_at_every_level(const mesh_t& a, const mesh_t& b)
+        {
+            for (std::size_t level = 0; level <= a.max_level(); ++level)
+            {
+                if (!same_cells(a[mesh_id_t::reference][level], b[mesh_id_t::reference][level]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The number of cells that this rank exchanges with `rank`, of every kind and at every level
+        std::size_t nb_cells_exchanged_with(const mesh_t& mesh, int rank)
+        {
+            std::size_t nb_cells = 0;
+            for (std::size_t level = 0; level <= mesh.max_level(); ++level)
+            {
+                for (const auto& exchange : mesh.exchange_plan().at(level))
+                {
+                    if (exchange.rank == rank)
+                    {
+                        nb_cells += exchange.received_interface.cells + exchange.received_out_of_domain_ghosts.cells
+                                  + exchange.sent_interface.cells + exchange.sent_out_of_domain_ghosts.cells;
+                        for (std::size_t d = 0; d < dim; ++d)
+                        {
+                            nb_cells += exchange.received_periodic_ghosts[d].cells + exchange.sent_periodic_images[d].cells;
+                        }
+                    }
+                }
+            }
+            return nb_cells;
+        }
+
+        // Whether the first and the last ranks are neighbours; the same answer on every rank
+        bool first_and_last_ranks_are_neighbours(const mesh_t& mesh)
+        {
+            mpi::communicator world;
+            const auto found = neighbour_ranks(mesh);
+            bool neighbours  = std::binary_search(found.begin(), found.end(), world.size() - 1);
+            mpi::broadcast(world, neighbours, 0);
+            return neighbours;
+        }
+
+        // The levels of the tests of the neighbourhood with levels far apart, and the ghost reach of a
+        // rank that owns cells of the coarsest one, for the default stencil radii. Lengths are counted in
+        // cells of the max level.
+        constexpr std::size_t far_min_level     = 5;
+        constexpr std::size_t far_max_level     = 9;
+        constexpr int max_cells_per_coarse_cell = 1 << (far_max_level - far_min_level);
+        constexpr int coarse_columns            = 1 << far_min_level;
+        constexpr int coarse_reach              = 12 * max_cells_per_coarse_cell;
+        constexpr int largest_excess            = 2 * max_cells_per_coarse_cell;
+
+        // The centre of a cell along the direction d, in cells of the max level
+        template <class Cell>
+        double fine_center(const Cell& cell, std::size_t d)
+        {
+            return cell.center(d) * (1 << far_max_level);
         }
 
         mesh_t refined_mesh()
@@ -438,6 +639,274 @@ namespace samurai
         auto wide_config = mesh_config<dim>().min_level(level).max_level(level).max_stencil_radius(radius).disable_args_parse();
         auto wide_mesh   = mra::make_mesh(Box<double, dim>({0., 0.}, {1., 1.}), wide_config);
         EXPECT_TRUE_ALL_RANKS(neighbourhood_summary(mesh) == neighbourhood_summary(wide_mesh));
+    }
+
+    // The neighbours are the ranks whose subdomain is closer than the largest of the two ghost reaches.
+    // With levels far apart the reach, counted in cells of the coarsest level of a rank, is many cells
+    // of the max level, and the neighbourhood is found on the subdomains seen at a coarser level.
+    //
+    // The mesh is at the max level along a vertical band and coarsens away from it down to the min
+    // level, so that every rank owns coarse cells. The first rank holds the rows at the bottom and the
+    // last one the right half of the rows at the top, too far apart to be neighbours. In the band their
+    // boundaries are not aligned with the coarse cells, and rounding them outwards is not enough to
+    // bring the two ranks within the reach. The first rank also holds a strip along the left side, far from the last rank,
+    // which brings the boxes of the two ranks within the reach: the decision is left to the subdomains.
+    TEST_F(neighbourhood_exchanges, neighbours_are_the_ranks_within_the_ghost_reach_when_the_levels_are_far_apart)
+    {
+        constexpr int bottom_end = 97;  // the first rank holds the rows below
+        constexpr int strip_end  = 200; // and the first coarse column up to this row
+        constexpr int top_begin  = 322; // the last rank holds the rows from this one on
+        constexpr int middle     = 1 << (far_max_level - 1);
+
+        static_assert(top_begin - bottom_end > coarse_reach + largest_excess, "the first and the last ranks are not neighbours");
+        static_assert(top_begin - strip_end < coarse_reach, "their boxes are within the reach");
+        static_assert(middle - max_cells_per_coarse_cell > coarse_reach + largest_excess, "the strip is beyond the reach of the last rank");
+
+        const auto level_of = [](int column)
+        {
+            const int from_band = column < coarse_columns / 2 ? coarse_columns / 2 - 1 - column : column - coarse_columns / 2;
+            return far_max_level - static_cast<std::size_t>(std::min(from_band, static_cast<int>(far_max_level - far_min_level)));
+        };
+        auto mesh = mesh_with_levels_by_column(far_min_level, far_max_level, false, level_of);
+        distribute(mesh,
+                   [](const auto& cell, int size)
+                   {
+                       const double x   = fine_center(cell, 0);
+                       const double row = fine_center(cell, 1);
+                       if (row < bottom_end || (x < max_cells_per_coarse_cell && row < strip_end))
+                       {
+                           return 0;
+                       }
+                       if ((row > top_begin && x > middle) || size == 2)
+                       {
+                           return size - 1;
+                       }
+                       // the ranks in between share the rest, in columns
+                       return 1 + static_cast<int>(cell.center(0) * (size - 2));
+                   });
+
+        EXPECT_TRUE_ALL_RANKS(mesh.ghost_physical_reach() == coarse_reach * mesh.cell_length(far_max_level));
+        expect_neighbours_are_the_ranks_within_reach(mesh);
+        if (mpi::communicator().size() >= 3)
+        {
+            EXPECT_FALSE(first_and_last_ranks_are_neighbours(mesh));
+        }
+    }
+
+    // Two ranks compare their subdomains with the largest of their two reaches, so that they take the
+    // same decision. The first rank owns coarse cells only and the last one fine cells only, with the
+    // columns of the levels in between separating them: the last rank is within the reach of the first,
+    // but the first is far beyond the own reach of the last.
+    TEST_F(neighbourhood_exchanges, ranks_with_different_ghost_reaches_agree_on_being_neighbours)
+    {
+        constexpr int coarse_end = 20; // the columns below are at the min level
+        constexpr int fine_begin = 26; // the columns from this one on are at the max level
+        constexpr int fine_reach = coarse_reach / max_cells_per_coarse_cell;
+        constexpr int gap        = (fine_begin - coarse_end) * max_cells_per_coarse_cell;
+        static_assert(fine_reach < gap && gap < coarse_reach);
+
+        const auto level_of = [](int column)
+        {
+            // two columns for each level in between
+            const int level = static_cast<int>(far_min_level) + (column < coarse_end ? 0 : 1 + (column - coarse_end) / 2);
+            return std::min(static_cast<std::size_t>(level), far_max_level);
+        };
+        auto mesh = mesh_with_levels_by_column(far_min_level, far_max_level, false, level_of);
+        distribute(mesh,
+                   [](const auto& cell, int size)
+                   {
+                       const double x = fine_center(cell, 0);
+                       if (x < coarse_end * max_cells_per_coarse_cell)
+                       {
+                           return 0;
+                       }
+                       if (x > fine_begin * max_cells_per_coarse_cell || size == 2)
+                       {
+                           return size - 1;
+                       }
+                       // the ranks in between share the columns in between, in rows
+                       return 1 + static_cast<int>(cell.center(1) * (size - 2));
+                   });
+
+        mpi::communicator world;
+        const double dx = mesh.cell_length(far_max_level);
+        if (world.size() >= 3)
+        {
+            EXPECT_TRUE_ALL_RANKS(world.rank() != 0 || mesh.ghost_physical_reach() == coarse_reach * dx);
+            EXPECT_TRUE_ALL_RANKS(world.rank() != world.size() - 1 || mesh.ghost_physical_reach() == fine_reach * dx);
+        }
+        expect_neighbours_are_the_ranks_within_reach(mesh);
+        EXPECT_TRUE(first_and_last_ranks_are_neighbours(mesh));
+    }
+
+    // On a periodic domain, the images are translated by the extent of the domain counted at the level
+    // where the subdomains are compared, here coarser than the max level. The first and the last ranks
+    // hold a few columns each, beyond the reach of each other directly and within it through the wrap.
+    TEST_F(neighbourhood_exchanges, neighbours_through_the_wrap_are_found_when_the_levels_are_far_apart)
+    {
+        constexpr int first_begin = 6;
+        constexpr int first_end   = 9;
+        constexpr int last_begin  = 24;
+        constexpr int last_end    = 27;
+        static_assert((last_begin - first_end) * max_cells_per_coarse_cell > coarse_reach + largest_excess, "too far apart directly");
+        static_assert((first_begin + coarse_columns - last_end) * max_cells_per_coarse_cell < coarse_reach,
+                      "within the reach through the wrap");
+
+        auto mesh = mesh_with_levels_by_column(far_min_level,
+                                               far_max_level,
+                                               true,
+                                               [](int)
+                                               {
+                                                   return far_min_level;
+                                               });
+        distribute(mesh,
+                   [](const auto& cell, int size)
+                   {
+                       const int column = cell.indices[0];
+                       if (column >= first_begin && column < first_end)
+                       {
+                           return 0;
+                       }
+                       if ((column >= last_begin && column < last_end) || size == 2)
+                       {
+                           return size - 1;
+                       }
+                       // the ranks in between share the other columns, in rows
+                       return 1 + static_cast<int>(cell.center(1) * (size - 2));
+                   });
+
+        EXPECT_TRUE_ALL_RANKS(mesh.ghost_physical_reach() == coarse_reach * mesh.cell_length(far_max_level));
+        expect_neighbours_are_the_ranks_within_reach(mesh);
+        EXPECT_TRUE(first_and_last_ranks_are_neighbours(mesh));
+    }
+
+    // The same when the period is not a whole number of cells of the level where the subdomains are
+    // compared: the domain ends with half a coarse column, and the columns next to the wrap are at the
+    // level where the period is whole. The first and the last ranks are within the reach through the wrap
+    // by less than this half column: they are missed when the period is rounded up.
+    TEST_F(neighbourhood_exchanges, neighbours_through_the_wrap_are_found_when_the_period_is_not_a_whole_number_of_coarse_cells)
+    {
+        constexpr int first_begin = 6;
+        constexpr int first_end   = 9;
+        constexpr int last_begin  = 24;
+        constexpr int last_end    = 27;
+        constexpr int half_column = max_cells_per_coarse_cell / 2;
+        constexpr int period      = coarse_columns * max_cells_per_coarse_cell + half_column;
+        constexpr int gap         = period - (last_end - first_begin) * max_cells_per_coarse_cell;
+        static_assert((last_begin - first_end) * max_cells_per_coarse_cell > coarse_reach + largest_excess, "too far apart directly");
+        static_assert(gap < coarse_reach && gap + half_column >= coarse_reach, "within the reach by less than half a coarse column");
+
+        // each rank builds some of the rows
+        mpi::communicator world;
+        cl_t cells;
+        for (int row = 0; row < 2 * coarse_columns; ++row)
+        {
+            if (row / 2 * world.size() / coarse_columns == world.rank())
+            {
+                cells[far_min_level + 1][{row}].add_interval({0, 4});
+                cells[far_min_level + 1][{row}].add_interval({2 * coarse_columns - 4, 2 * coarse_columns + 1});
+                if (row % 2 == 0)
+                {
+                    cells[far_min_level][{row / 2}].add_interval({2, coarse_columns - 2});
+                }
+            }
+        }
+        auto config = mesh_config<dim>().min_level(far_min_level).max_level(far_max_level).periodic(true).disable_args_parse();
+        auto mesh   = mra::make_mesh(cells, config);
+        ASSERT_EQ(mesh.domain_max_indices()[0] - mesh.domain_min_indices()[0], period);
+        distribute(mesh,
+                   [](const auto& cell, int size)
+                   {
+                       const double x = fine_center(cell, 0);
+                       if (x > first_begin * max_cells_per_coarse_cell && x < first_end * max_cells_per_coarse_cell)
+                       {
+                           return 0;
+                       }
+                       if ((x > last_begin * max_cells_per_coarse_cell && x < last_end * max_cells_per_coarse_cell) || size == 2)
+                       {
+                           return size - 1;
+                       }
+                       // the ranks in between share the other columns, in rows
+                       return 1 + static_cast<int>(cell.center(1) * (size - 2));
+                   });
+
+        EXPECT_TRUE_ALL_RANKS(mesh.ghost_physical_reach() == coarse_reach * mesh.cell_length(far_max_level));
+        expect_neighbours_are_the_ranks_within_reach(mesh);
+        EXPECT_TRUE(first_and_last_ranks_are_neighbours(mesh));
+    }
+
+    // The ghost reach is a bound worked out by hand from the construction of the ghosts: a wider
+    // construction that does not update it would miss neighbours, and the tests above, which read the
+    // reach, would not see it. Here the ghosts are built again with every rank as a neighbour: nothing
+    // changes, and the ranks that are not in the neighbourhood have nothing to exchange.
+    //
+    // The first and the last ranks hold a strip of one coarse cell each, separated by a strip of the
+    // other ranks whose thickness goes from one coarse cell to more than the reach. Every level is on each side.
+    TEST_F(neighbourhood_exchanges, a_rank_outside_the_neighbourhood_contributes_to_no_ghost)
+    {
+        constexpr std::size_t min_level = 5;
+        constexpr std::size_t max_level = 7;
+        constexpr int cells_per_coarse  = 1 << (max_level - min_level);
+        constexpr int held              = cells_per_coarse; // rows of the first and of the last rank
+        constexpr int max_gap           = 16;               // in coarse cells
+
+        mpi::communicator world;
+        for (const bool periodic : {false, true})
+        {
+            for (const int radius : {1, 2, 3})
+            {
+                bool is_outside = false; // the first and the last ranks are not always neighbours
+                for (int gap = 1; gap <= max_gap; ++gap)
+                {
+                    SCOPED_TRACE("periodic " + std::to_string(periodic) + ", radius " + std::to_string(radius) + ", gap "
+                                 + std::to_string(gap));
+                    // the rows of the last rank, which are not aligned with the coarse cells
+                    const int last_begin = held + gap * cells_per_coarse + 1;
+
+                    auto mesh = mesh_with_levels_by_column(min_level,
+                                                           max_level,
+                                                           periodic,
+                                                           [&](int column)
+                                                           {
+                                                               return std::min(min_level + static_cast<std::size_t>(column) / 10, max_level);
+                                                           });
+                    distribute(mesh,
+                               [&](const auto& cell, int size)
+                               {
+                                   const double row = cell.center(1) * (1 << max_level);
+                                   if (row < held)
+                                   {
+                                       return 0;
+                                   }
+                                   if ((row > last_begin && row < last_begin + held) || size == 2)
+                                   {
+                                       return size - 1;
+                                   }
+                                   // the ranks in between share the other rows, in columns
+                                   return 1 + static_cast<int>(cell.center(0) * (size - 2));
+                               });
+                    mesh.cfg().max_stencil_radius(radius);
+                    mesh = {mesh[mesh_id_t::cells], mesh};
+
+                    const auto with_every_rank = mesh_with_every_rank_as_neighbour(mesh);
+                    ASSERT_EQ(neighbour_ranks(with_every_rank).size(), static_cast<std::size_t>(world.size() - 1));
+
+                    EXPECT_TRUE_ALL_RANKS(same_cells_at_every_level(mesh, with_every_rank));
+                    const auto neighbours = neighbour_ranks(mesh);
+                    bool exchanges        = false;
+                    for (int rank = 0; rank < world.size(); ++rank)
+                    {
+                        if (rank != world.rank() && !std::binary_search(neighbours.begin(), neighbours.end(), rank))
+                        {
+                            exchanges = exchanges || nb_cells_exchanged_with(with_every_rank, rank) != 0;
+                        }
+                    }
+                    EXPECT_TRUE_ALL_RANKS(!exchanges);
+                    is_outside = is_outside || !first_and_last_ranks_are_neighbours(mesh);
+                }
+                EXPECT_TRUE(is_outside || world.size() < 3);
+            }
+        }
     }
 
     // The boxes, the plan and what the rank holds of its neighbours follow the mesh through a swap

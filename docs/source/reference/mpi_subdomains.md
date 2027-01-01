@@ -219,11 +219,16 @@ Every pair of ranks is therefore a neighbour, although restricted exchanges late
 `find_neighbourhood` proceeds in three stages:
 
 1. **Global compact exchange.** One `all_gather` collects a `mpi_neighbor::SubdomainBoundingBox` per rank: the maximum-level subdomain box in physical coordinates, its cell length, and its ghost reach.
+   A second one collects the coarsest level that each rank owns.
 2. **Bounding-box screening.** Two ranks are candidates if their boxes overlap after expansion by the larger ghost reach, with a minimum of one maximum-level cell.
    `SubdomainBoundingBox::could_be_neighbor` evaluates integer cell gaps so that both ranks obtain exactly the same result.
    Periodic shifts by the domain extent are also tested.
-3. **Cell-based confirmation.** Each rank sends its maximum-level subdomain to its candidates.
+3. **Cell-based confirmation.** Each rank sends its subdomain to its candidates.
    A candidate remains a neighbour only if this subdomain intersects the locally expanded subdomain, or one of its periodic images.
+   The two subdomains are taken at the coarsest level that either rank owns.
+   The larger reach is a number of cells of this coarsest level, which is thousands of maximum-level cells when the levels are far apart: at the maximum level, the subdomain sent and its expansion would grow with it.
+   Outward projection makes a subdomain at a coarser level cover the subdomain, so no neighbour is missed, and a pair is kept in excess only when it lies beyond the reach by less than two cells of the comparison level.
+   An extra neighbour costs exchanges and does not change the result.
 
 Finally, `update_neighbour_subdomain()` exchanges complete subdomain pyramids, from which each rank computes its neighbours' level boxes.
 
