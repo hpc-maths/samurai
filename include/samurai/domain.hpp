@@ -92,9 +92,10 @@ namespace samurai
         const lca_type& face(std::size_t level, const DirectionVector<dim>& direction) const;
 
         /**
-         * The cells of the domain at `level` that are not entirely inside the
-         * domain at the finest level of the mesh: the faces of the domain cut
-         * them. Empty when the domain is a set of whole cells of `level`.
+         * The cells of the domain at `level` that its faces cut: those that
+         * the domain at the finest level of the mesh covers only in part.
+         * Empty when the domain is a set of whole cells of `level`. Computed
+         * once for every level.
          *
          * @param level from 0 to `CellArray::max_size`.
          */

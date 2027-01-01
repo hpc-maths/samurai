@@ -278,8 +278,11 @@ namespace samurai
 
         const lca_type& corner(const DirectionVector<dim>& direction) const;
         const lca_type& domain_face(std::size_t level, const DirectionVector<dim>& direction) const;
-        /// The cells of the domain at `level` that are not entirely inside the domain: empty when the
-        /// domain is a set of whole cells of `level`.
+        /// The cells of domain(level) that the faces of the domain cut: those that the domain at max_level()
+        /// covers only in part. Empty when the domain is a set of whole cells of `level`, and always at
+        /// max_level(). They are cells of the domain, whether or not the mesh has cells there, and under MPI
+        /// the same on every rank. The domain computes them once for every level, and the meshes built from
+        /// this one share them. Requires level <= max_level().
         const lca_type& incomplete_domain_cells(std::size_t level) const;
 
         CellOwnership& cell_ownership();

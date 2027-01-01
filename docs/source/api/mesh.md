@@ -87,9 +87,10 @@ The cells start at the start level of the configuration, which is the max level 
 
 `samurai::MRMesh` and `samurai::amr::Mesh` derive from `samurai::Mesh_base`, which holds the cell arrays of every mesh id and the levels, the domain and the periodicity of the mesh.
 `mesh[id]` returns the cell array of the mesh id `id`; `nb_cells()` counts the cells of the `reference` id.
+`domain(level)` covers the domain with the cells of `level`, which overrun it where a face cuts a cell: `incomplete_domain_cells(level)` returns those cells.
 
 ```{doxygenclass} samurai::Mesh_base
-:members: nb_cells, operator[], min_level, max_level, graduation_width, ghost_width, max_stencil_radius, cfg, origin_point, scaling_factor, cell_length, min_cell_length, domain, domain_min_indices, domain_max_indices, subdomain, get_union, is_periodic, periodicity, periodic_shift, get_interval, get_index, get_cell, to_stream
+:members: nb_cells, operator[], min_level, max_level, graduation_width, ghost_width, max_stencil_radius, cfg, origin_point, scaling_factor, cell_length, min_cell_length, domain, domain_min_indices, domain_max_indices, incomplete_domain_cells, subdomain, get_union, is_periodic, periodicity, periodic_shift, get_interval, get_index, get_cell, to_stream
 :undoc-members:
 ```
 
