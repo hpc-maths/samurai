@@ -283,6 +283,8 @@ namespace samurai
     ///
     ///  - is not entirely inside the domain: its other children do not exist, although the criterion
     ///    tags them with the cells of the domain. The mesh would overrun the domain.
+    ///  - is within the ghost width of such a cell: the cells of the parent level next to the face could
+    ///    make a layer too thin for the ghosts of the finer cells to be predicted.
     ///  - is within the ghost width of a periodic face, when the period is not a whole number of cells of
     ///    its level: the ghosts it needs are not the translates of cells of this level.
     ///
@@ -300,7 +302,7 @@ namespace samurai
         const auto min_indices      = mesh.domain_min_indices();
         const auto max_indices      = mesh.domain_max_indices();
 
-        lca_type partial; // the cells of the level that are not entirely inside the domain
+        lca_type incomplete_parents; // the cells of parent_level that are not entirely inside the domain
         for (std::size_t level = max_level; level > mesh.min_level(); --level)
         {
             const std::size_t parent_level = level - 1;
@@ -310,18 +312,27 @@ namespace samurai
                 continue;
             }
 
-            const lca_type outside(difference(self(domain[parent_level]).on(level), domain[level]));
-            partial = partial.empty() ? lca_type(self(outside).on(parent_level)) : lca_type(union_(partial, outside).on(parent_level));
+            // A parent is incomplete when one of its children is outside the domain, or is itself incomplete.
+            const lca_type children_outside_domain(difference(self(domain[parent_level]).on(level), domain[level]));
+            if (incomplete_parents.empty())
+            {
+                incomplete_parents = lca_type(self(children_outside_domain).on(parent_level));
+            }
+            else
+            {
+                incomplete_parents = lca_type(union_(incomplete_parents, children_outside_domain).on(parent_level));
+            }
 
             std::array<bool, dim> is_cut_period;
             for (std::size_t d = 0; d < dim; ++d)
             {
                 is_cut_period[d] = mesh.is_periodic(d) && (max_indices[d] - min_indices[d]) % (1 << delta) != 0;
             }
-            const lca_type inside(difference(domain[parent_level], partial));
-            const lca_type valid(contract(inside, static_cast<std::size_t>(mesh.ghost_width()), is_cut_period));
+            const lca_type parents_away_from_cut_faces(difference(domain[parent_level], nestedExpand(incomplete_parents, mesh.ghost_width())));
+            const lca_type coarsenable_parents(
+                contract(parents_away_from_cut_faces, static_cast<std::size_t>(mesh.ghost_width()), is_cut_period));
 
-            auto kept = difference(mesh[mesh_id_t::cells][level], self(valid).on(level));
+            auto kept = difference(mesh[mesh_id_t::cells][level], self(coarsenable_parents).on(level));
             for_each_cell(mesh,
                           kept,
                           [&](const auto& cell)

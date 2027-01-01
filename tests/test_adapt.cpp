@@ -1,10 +1,13 @@
 // Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -119,6 +122,56 @@ namespace samurai
         EXPECT_EQ(u.array().size(), mesh.nb_cells());
     }
 
+    // Fills the ghosts of a constant field with homogeneous Neumann conditions, and checks that they hold the
+    // constant: all those inside the domain and, outside, those next to a face with a boundary condition.
+    // The corner ghosts that no scheme reads may be left unfilled.
+    template <class Field>
+    void expect_ghosts_of_a_constant(Field& u)
+    {
+        static constexpr std::size_t dim = Field::dim;
+        auto& mesh                       = u.mesh();
+        using mesh_id_t                  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+
+        u.resize();
+        u.fill(std::nan(""));
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          u[cell] = 2.;
+                      });
+        update_ghost_mr(u);
+
+        for (std::size_t level = mesh[mesh_id_t::cells].min_level(); level <= mesh.max_level(); ++level)
+        {
+            std::size_t nb_wrong = 0;
+            auto check           = [&](auto&& ghosts)
+            {
+                for_each_cell(mesh,
+                              ghosts,
+                              [&](const auto& cell)
+                              {
+                                  nb_wrong += std::abs(u[cell] - 2.) < 1e-12 ? 0 : 1; // NaN is wrong too
+                              });
+            };
+            const auto& ghosts = mesh[mesh_id_t::cells_and_ghosts][level];
+            const auto& domain = mesh.domain(level);
+            check(intersection(ghosts, domain));
+            for_each_cartesian_direction<dim>(
+                [&](auto d, const auto& direction)
+                {
+                    if (!mesh.is_periodic(d))
+                    {
+                        check(difference(intersection(ghosts, translate(mesh[mesh_id_t::cells][level], direction)), domain));
+                        // next to the ghosts that are projected from finer cells
+                        check(difference(intersection(mesh[mesh_id_t::reference][level],
+                                                      translate(intersection(mesh.get_union()[level], domain), direction)),
+                                         domain));
+                    }
+                });
+            EXPECT_EQ(nb_wrong, 0) << "ghosts of level " << level;
+        }
+    }
+
     // A domain which is not a set of whole cells at the coarse levels: the adaptation creates no cell
     // that overruns it. When it is periodic, the ghosts of the adapted mesh hold the right values: near
     // the periodic faces, no cell is at a level where the period is not a whole number of cells.
@@ -175,6 +228,7 @@ namespace samurai
                 EXPECT_DOUBLE_EQ(test::global_sum(volume), length);
                 EXPECT_GT(test::global_sum(mesh[mesh_id_t::cells][min_level + 1].nb_cells()), 0); // the interior is coarse
 
+                expect_ghosts_of_a_constant(u);
                 if (periodic)
                 {
                     // the averages of a sine wave on the cells: the ghosts are third order accurate
@@ -208,6 +262,144 @@ namespace samurai
                                       });
                     }
                     EXPECT_EQ(test::global_min(static_cast<int>(accurate)), 1);
+                }
+            }
+        }
+    }
+
+    // The same on a domain built from cells, with incomplete parents at every level along its faces, around a
+    // hole and inside a corner, whatever the directions that are periodic.
+    TYPED_TEST(adapt_test, domain_from_cells_that_is_not_a_set_of_whole_coarse_cells)
+    {
+        static constexpr std::size_t dim = TypeParam::value;
+        using mesh_t                     = MRMesh<mesh_config<dim>>;
+        using mesh_id_t                  = typename mesh_t::mesh_id_t;
+        constexpr std::size_t min_level  = 1;
+        constexpr std::size_t max_level  = dim == 3 ? 4 : 5;
+        const std::array<int, 3> nb_cells{133, dim == 3 ? 21 : 75, 19};
+
+        for (const bool hole : {false, true})
+        {
+            for (std::size_t nb_periodic = 0; nb_periodic <= dim; ++nb_periodic) // the first directions
+            {
+                SCOPED_TRACE("hole " + std::to_string(hole) + ", periodic directions " + std::to_string(nb_periodic));
+                typename mesh_t::cl_type cells;
+                auto add_row = [&](const xt::xtensor_fixed<int, xt::xshape<dim - 1>>& yz)
+                {
+                    bool in_hole = hole;
+                    bool in_cut  = hole && nb_periodic == 0;
+                    for (std::size_t d = 1; d < dim; ++d)
+                    {
+                        in_hole = in_hole && yz[d - 1] >= 7 && yz[d - 1] < 12;
+                        in_cut  = in_cut && yz[d - 1] >= 15;
+                    }
+                    const int end = in_cut ? 99 : nb_cells[0];
+                    if (in_hole)
+                    {
+                        cells[max_level][yz].add_interval({0, 45});
+                        cells[max_level][yz].add_interval({62, end});
+                    }
+                    else
+                    {
+                        cells[max_level][yz].add_interval({0, end});
+                    }
+                };
+                xt::xtensor_fixed<int, xt::xshape<dim - 1>> yz;
+                if constexpr (dim == 1)
+                {
+                    add_row(yz);
+                }
+                else
+                {
+                    for (yz[0] = 0; yz[0] < nb_cells[1]; ++yz[0])
+                    {
+                        if constexpr (dim == 2)
+                        {
+                            add_row(yz);
+                        }
+                        else
+                        {
+                            for (yz[1] = 0; yz[1] < nb_cells[2]; ++yz[1])
+                            {
+                                add_row(yz);
+                            }
+                        }
+                    }
+                }
+
+                std::array<bool, dim> periodic{};
+                std::fill_n(periodic.begin(), nb_periodic, true);
+                auto config = mesh_config<dim>().min_level(min_level).max_level(max_level).periodic(periodic).scaling_factor(1.).disable_args_parse();
+                auto mesh           = mra::make_mesh(cells, config);
+                const auto expected = mesh.nb_cells(mesh_id_t::cells);
+                auto u              = make_scalar_field<double>("u", mesh);
+                if (nb_periodic < dim)
+                {
+                    make_bc<Neumann<1>>(u, 0.);
+                }
+                auto adapt = make_MRAdapt(u);
+                for (std::size_t k = 0; k < 2; ++k)
+                {
+                    u.resize();
+                    for_each_cell(mesh,
+                                  [&](const auto& cell)
+                                  {
+                                      const double x = cell.center(0) - 20. / (1 << max_level);
+                                      u[cell]        = std::exp(-300. * x * x);
+                                  });
+                    adapt(samurai::mra_config().epsilon(1e-3));
+                }
+                EXPECT_LT(mesh.nb_cells(mesh_id_t::cells), expected);
+
+                // as many finest cells as the domain, and none outside: the cells are those of the domain
+                std::size_t volume = 0;
+                for (std::size_t level = min_level; level <= max_level; ++level)
+                {
+                    const auto& level_cells = mesh[mesh_id_t::cells][level];
+                    volume += level_cells.nb_cells() << (dim * (max_level - level));
+                    EXPECT_TRUE(difference(self(level_cells).on(max_level), mesh.domain()).empty()) << "level " << level;
+                }
+                EXPECT_EQ(volume, mesh.domain().nb_cells());
+
+                expect_ghosts_of_a_constant(u);
+
+                if (!hole && nb_periodic > 0)
+                {
+                    // The ghosts through the wrap of x, away from the other faces, hold the averages of a sine
+                    // wave at the third order.
+                    const double length = static_cast<double>(nb_cells[0]) / (1 << max_level);
+                    const double k      = 2. * M_PI / length;
+                    const auto average  = [k](const auto& cell)
+                    {
+                        const double x = cell.corner(0);
+                        return (std::cos(k * x) - std::cos(k * (x + cell.length))) / (k * cell.length);
+                    };
+                    for_each_cell(mesh,
+                                  [&](const auto& cell)
+                                  {
+                                      u[cell] = average(cell);
+                                  });
+                    update_ghost_mr(u);
+                    std::size_t nb_checked = 0;
+                    std::size_t nb_wrong   = 0;
+                    for_each_cell(mesh[mesh_id_t::cells_and_ghosts],
+                                  [&](const auto& cell)
+                                  {
+                                      bool checked = cell.center(0) < 0. || cell.center(0) > length;
+                                      for (std::size_t d = 1; d < dim; ++d)
+                                      {
+                                          const double extent = static_cast<double>(nb_cells[d]) / (1 << max_level);
+                                          checked             = checked && std::abs(cell.center(d) - 0.5 * extent) < 0.15 * extent;
+                                      }
+                                      if (checked)
+                                      {
+                                          ++nb_checked;
+                                          nb_wrong += std::abs(u[cell] - average(cell)) < 20. * std::pow(2. * cell.length / length, 3) ? 0
+                                                                                                                                       : 1;
+                                      }
+                                  });
+                    EXPECT_GT(nb_checked, 0);
+                    EXPECT_EQ(nb_wrong, 0);
                 }
             }
         }

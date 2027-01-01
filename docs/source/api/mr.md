@@ -38,7 +38,7 @@ The overloads with a `bool` template argument set the `enlarge_` argument of `sa
 
 `keep_boundary_refined` tags the cells of the maximum level along the domain boundary as kept.
 The adaptation calls it when the program runs with `--refine-boundary`.
-`keep_cells_without_valid_parent` tags as kept the cells whose parent overruns the domain, or lies within the ghost width of a periodic face at a level where the period is not a whole number of cells.
+`keep_cells_without_valid_parent` tags as kept the cells whose parent overruns the domain, lies within the ghost width of a cell that does, or lies within the ghost width of a periodic face at a level where the period is not a whole number of cells.
 The adaptation always calls it.
 
 ## Run the adaptation

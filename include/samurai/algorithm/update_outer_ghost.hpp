@@ -12,10 +12,6 @@
 #include "../bc/outer_ghost_tables.hpp"
 #include "../tables.hpp"
 
-#ifndef NDEBUG
-#include "../io/hdf5.hpp"
-#endif
-
 namespace samurai
 {
     namespace detail
@@ -30,17 +26,14 @@ namespace samurai
                            bc_projection_table<Field::dim>()(proj_level, direction, layer),
                            [&](const ChildrenEntry& e)
                            {
-#if !defined(NDEBUG) && !defined(SAMURAI_WITH_MPI)
-                               // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
-                               if (e.children.empty() && mesh.domain().is_box())
-                               {
-                                   std::cerr << "No children found for the ghost of " << describe_cell(mesh, e.cell.index)
-                                             << " during the projection of the B.C. into level " << proj_level << std::endl;
-                                   save(fs::current_path(), "update_ghosts", {true, true}, mesh, field);
-                                   assert(false);
-                               }
-#endif
                                project_children(field, e);
+                           });
+            // Without children to average, the ghost takes the value of the layer before.
+            for_each_entry(mesh,
+                           childless_bc_ghost_table<Field::dim>()(proj_level, direction, layer),
+                           [&](const auto& cell_and_ghost)
+                           {
+                               copy_entry(field, cell_and_ghost);
                            });
         }
 
@@ -204,6 +197,15 @@ namespace samurai
                         }
                         if (!any_periodic)
                         {
+                            if (level < mesh.max_level())
+                            {
+                                for_each_entry(mesh,
+                                               detail::corner_ghost_of_cut_domain_table<dim>()(level, direction),
+                                               [&](const auto& corner_and_ghost)
+                                               {
+                                                   detail::copy_entry(field, corner_and_ghost);
+                                               });
+                            }
                             update_outer_corners_by_polynomial_extrapolation(level, direction, field);
                             // A boundary condition that owns the diagonal directions overwrites the
                             // extrapolation just applied (no FV condition does; an LBM reflection with
