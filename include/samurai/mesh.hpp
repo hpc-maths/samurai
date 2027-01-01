@@ -1821,9 +1821,9 @@ namespace samurai
     {
         cells.set_origin_point(origin_point);
         cells.set_scaling_factor(scaling_factor);
-        auto domain = std::make_shared<domain_t>(std::move(cells), max_level());
-        domain->construct_direction_overlaps(ghost_width());
-        m_domain = std::move(domain);
+        auto published = std::make_shared<domain_t>(std::move(cells), max_level());
+        published->construct_direction_overlaps(ghost_width());
+        m_domain = std::move(published);
     }
 
     // The domain may be shared with other meshes: it is copied, the copy is
