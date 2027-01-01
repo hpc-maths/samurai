@@ -36,7 +36,7 @@ Ajouter une stratégie revient à ajouter un en-tête contenant une classe qui i
 Une stratégie qui peut ne pas réussir à céder la charge qu'elle a calculée peut aussi exposer `double last_unmet_flux() const` : le pilote en recopie la valeur dans les statistiques.
 
 Sans direction périodique ni PETSc, un rang ne détient, du maillage de chaque voisin MPI, que les cellules proches de son propre sous-domaine (`Mesh_base::neighbour_meshes_extent()` renvoie `NeighbourMeshExtent::halo`).
-Une stratégie qui partitionne avec ces maillages réduits déclare `static constexpr bool supports_neighbour_halos = true;`, comme le font `SFC` et `Void`.
+Une stratégie qui partitionne avec ces maillages réduits déclare `static constexpr bool supports_neighbour_halos = true;`, comme le font `SFC`, `RCB` et `Void`.
 Pour toute autre stratégie, `Metis`, `Scotch` et `Diffusion` compris, le pilote appelle `mesh.ensure_full_neighbour_meshes()` avant `partition()`, qui reçoit ainsi les maillages complets des voisins, puis les ramène à leur partie réduite avec `mesh.release_full_neighbour_meshes()` lorsqu'aucune cellule n'a bougé : une stratégie n'a donc rien à changer pour lire les maillages de ses voisins.
 La {doc}`référence sur les sous-domaines MPI <mpi_subdomains>` décrit les maillages réduits et les maillages complets.
 `build_cell_graph` et `Diffusion::partition` récupèrent eux-mêmes les maillages complets lorsqu'ils sont appelés sans le pilote.
@@ -58,7 +58,7 @@ Un appel au pilote exécute les étapes suivantes sur chaque rang :
 
 ### Partitions de forme quelconque
 
-Les courbes de remplissage, la diffusion et les partitionneurs de graphe produisent des sous-domaines qui ne sont pas des bandes : ils peuvent ne se toucher que par un coin, ou avoir des frontières en escalier.
+Les courbes de remplissage, la bissection de coordonnées, la diffusion et les partitionneurs de graphe produisent des sous-domaines qui ne sont pas des bandes : ils peuvent ne se toucher que par un coin, ou avoir des frontières en escalier.
 La couche MPI de {{ project }} prend en charge de tels sous-domaines depuis l'ajout du module d'équilibrage de charge dans [#443](https://github.com/hpc-maths/samurai/pull/443).
 La détection du voisinage déduit sa portée de l'empreinte des cellules fantômes du maillage (`Mesh_base::ghost_physical_reach()`), si bien que deux rangs échangent des cellules fantômes dès que les cellules fantômes de l'un atteignent les cellules de l'autre, y compris lorsque leurs sous-domaines ne se touchent que par un coin.
 `tests/mpi/test_lb_ghosts.cpp` vérifie les valeurs des cellules fantômes après un rééquilibrage sur de telles décompositions.
@@ -322,6 +322,7 @@ Cette section décrit le comportement de chaque stratégie.
 | --- | --- | --- | --- |
 | `lb::Void` | `void.hpp` | `void` | MPI |
 | `lb::SFC<lb::Morton>`, `lb::SFC<lb::Hilbert>` | `sfc.hpp` | `sfc-morton-cell`, `sfc-hilbert-cell` | MPI |
+| `lb::RCB` | `rcb.hpp` | `rcb` | MPI |
 | `lb::Diffusion` | `diffusion.hpp` | `diffusion` | MPI |
 | `lb::Metis` | `metis.hpp` | `metis`, `metis-adaptive` | MPI, ParMETIS |
 | `lb::Scotch` | `scotch.hpp` | `scotch` | MPI, PT-Scotch |
@@ -394,6 +395,32 @@ Sur un domaine large d'une cellule au niveau 0, `max_level` peut donc atteindre 
 Une coordonnée hors de cet intervalle déclenche une assertion en Debug.
 
 Références : J. Skilling, *Programming the Hilbert curve*, AIP Conference Proceedings 707, 381 (2004).
+
+### Bissection récursive de coordonnées
+
+`RCB` coupe les cellules en deux par un plan perpendiculaire à un axe, puis coupe chaque moitié de la même façon, jusqu'à obtenir une partie par rang :
+
+1. Chaque cellule est un point, son coin inférieur au `max_level` configuré, qui porte le poids de la cellule.
+   Un plan ne divise donc jamais une cellule : une cellule grossière qui le traverse reste en dessous.
+2. Le plan est perpendiculaire au plus long côté de la boîte englobante des points à couper.
+3. Pour {math}`P` rangs, le plan laisse en dessous de lui un poids aussi proche que possible de {math}`\lfloor P/2 \rfloor / P` du total.
+   Les cellules du dessous vont aux {math}`\lfloor P/2 \rfloor` premiers rangs et les autres aux rangs restants : {math}`P` n'a pas besoin d'être une puissance de deux.
+
+Chaque sous-domaine est l'ensemble des cellules dont le coin inférieur se trouve dans une boîte.
+La boîte englobante est celle des cellules, pas celle du domaine : un trou ou un coin manquant ne demande aucun traitement particulier.
+
+L'équilibre est limité par le poids d'un plan de cellules, car toutes les cellules d'un même plan vont du même côté.
+Chaque coupe manque son objectif d'au plus la moitié de ce poids : le déséquilibre augmente donc quand le nombre de cellules par rang diminue, surtout en 3D.
+`SFC`, qui peut couper entre deux cellules quelconques, équilibre mieux.
+
+Le résultat ne dépend ni de la décomposition initiale ni de la partition précédente : un second appel ne fait migrer aucune cellule, aux arrondis près lorsque les sommes des poids ne sont pas exactes.
+
+Toutes les coupes d'une même profondeur de la récursion partagent leurs communications collectives.
+Chacune des {math}`\lceil \log_2 P \rceil` profondeurs demande un `all_reduce` pour les boîtes englobantes, puis un `all_reduce` d'au plus {math}`P/2` doubles par étape d'une bissection sur la position des plans.
+Le nombre d'étapes est au plus le logarithme en base 2 du plus long côté, en cellules du `max_level`, arrondi à l'entier supérieur.
+En plus de ses propres cellules, un rang stocke {math}`O(P)` nombres, quels que soient les niveaux du maillage.
+
+Référence : M. J. Berger et S. H. Bokhari, *A partitioning strategy for nonuniform problems on multiprocessors*, IEEE Transactions on Computers C-36 (1987) 570-580.
 
 ### Diffusion
 
@@ -521,6 +548,7 @@ Les recommandations découlent de la conception de chaque stratégie ; les chiff
 | Situation | Stratégie | Raison |
 | --- | --- | --- |
 | Par défaut, sans bibliothèque externe | `SFC<Hilbert>` | Équilibre en un appel avec quelques `all_reduce` ; sous-domaines compacts. |
+| Moins de faces entre sous-domaines, sans bibliothèque externe | `RCB` | Équilibre en un appel ; sous-domaines en forme de boîtes, au prix d'un équilibre moins fin que celui de `SFC`. |
 | Volume de cellules fantômes minimal | `Metis`, avec `adaptive = true` dans un calcul adaptatif | Minimise la coupe d'arêtes ; le mode adaptatif part de la partition courante pour limiter la migration. Construit le graphe des cellules et nécessite ParMETIS. |
 | Rééquilibrage incrémental, communication avec les seuls voisins | `Diffusion` | Ne déplace des cellules que vers les voisins MPI ; équilibre en plusieurs appels. |
 | Clés les moins coûteuses, localité secondaire | `SFC<Morton>` | Même algorithme que Hilbert, clés plus simples, sous-domaines moins compacts. |
@@ -581,7 +609,7 @@ mpiexec -n 4 ./mpi-load-balancing-3d --lb-strategy diffusion
 
 | Option | Défaut | Signification |
 | --- | --- | --- |
-| `--lb-strategy` | `sfc-hilbert` | `void`, `sfc-morton`, `sfc-hilbert`, `diffusion`, et `metis` ou `scotch` si la compilation les inclut. |
+| `--lb-strategy` | `sfc-hilbert` | `void`, `sfc-morton`, `sfc-hilbert`, `rcb`, `diffusion`, et `metis` ou `scotch` si la compilation les inclut. |
 | `--lb-weight` | `uniform` | `uniform`, ou `level` pour `2^(l - min_level)`. |
 | `--nt-loadbalance` | 10 | Rééquilibre (ou vérifie, avec `--lb-threshold`) au pas de temps 1, puis à chaque multiple de N. |
 | `--lb-threshold` | 0 | S'il est supérieur à 0, ne rééquilibre que si `required()` vaut `true` avec ce seuil. |
@@ -594,7 +622,7 @@ mpiexec -n 4 ./mpi-load-balancing-3d --lb-strategy diffusion
 
 `benchmark/benchmark_load_balancing.cpp` produit `bench_load_balancing` (`-DBUILD_BENCHMARKS=ON -DWITH_MPI=ON`).
 Pour chaque stratégie, il chronomètre `partition()` seule, en 2D et en 3D sur des maillages périodiques uniformes (128 x 128 et 16 x 16 x 16), 10 itérations chacun.
-Pour `SFC` et `Diffusion`, il chronomètre aussi un `load_balance()` complet à partir d'un état où le rang 0 détient toutes les cellules ; `Metis` et `Scotch` sont exclus de ce cas, car elles ne peuvent pas s'exécuter avec des rangs vides.
+Pour `SFC`, `RCB` et `Diffusion`, il chronomètre aussi un `load_balance()` complet à partir d'un état où le rang 0 détient toutes les cellules ; `Metis` et `Scotch` sont exclus de ce cas, car elles ne peuvent pas s'exécuter avec des rangs vides.
 `Diffusion` ne déplace aucune cellule depuis cet état : son temps de passe complète mesure donc le coût d'une passe qui ne migre rien.
 
 ```bash

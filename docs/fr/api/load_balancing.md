@@ -2,7 +2,7 @@
 
 Cette page documente le module d'équilibrage de charge de {{ project }}, dans l'espace de noms `samurai::load_balancing`.
 Le pilote `samurai::load_balancing::LoadBalancer` demande à une stratégie le rang de destination de chaque cellule locale, puis déplace les cellules et les valeurs des champs fournis vers leur nouveau rang.
-La stratégie décide où vont les cellules : une courbe de remplissage (`SFC<Morton>` ou `SFC<Hilbert>`), une diffusion entre rangs voisins (`Diffusion`) ou un partitionneur de graphe (`Metis`, `Scotch`).
+La stratégie décide où vont les cellules : une courbe de remplissage (`SFC<Morton>` ou `SFC<Hilbert>`), une bissection récursive de coordonnées (`RCB`), une diffusion entre rangs voisins (`Diffusion`) ou un partitionneur de graphe (`Metis`, `Scotch`).
 Une politique de poids donne le coût de chaque cellule, de sorte que les stratégies équilibrent le travail plutôt que le nombre de cellules.
 Chaque brique a son propre en-tête dans `include/samurai/load_balancing/` ; chaque section indique les en-têtes concernés.
 Pour la conception, le comportement de chaque stratégie et leur comparaison, consultez la {doc}`référence sur l'équilibrage de charge <../reference/load_balancing>`.
@@ -54,6 +54,7 @@ Une stratégie susceptible de ne pas réussir à transférer la charge qu'elle a
 | --- | --- | --- |
 | `Void` | `strategies/void.hpp` | `void` |
 | `SFC<Morton>`, `SFC<Hilbert>` | `strategies/sfc.hpp` | `sfc-morton-cell`, `sfc-hilbert-cell`, ou `-interval` au lieu de `-cell` avec des atomes intervalles |
+| `RCB` | `strategies/rcb.hpp` | `rcb` |
 | `Diffusion` | `strategies/diffusion.hpp` | `diffusion` |
 | `Metis` | `strategies/metis.hpp` | `metis`, ou `metis-adaptive` lorsque `MetisOptions::adaptive` vaut `true` |
 | `Scotch` | `strategies/scotch.hpp` | `scotch` |
@@ -89,6 +90,16 @@ Par défaut, chaque cellule est un atome de partition.
 ```
 
 ```{doxygenclass} samurai::load_balancing::SFCCurve
+:members:
+:undoc-members:
+```
+
+### Bissection récursive de coordonnées
+
+`RCB` coupe les cellules en deux par un plan, puis chaque moitié en deux, jusqu'à obtenir une partie de même poids par rang.
+Un plan ne divise jamais une cellule, et les cellules d'un même plan vont du même côté : l'équilibre est exact au poids d'un plan de cellules près.
+
+```{doxygenclass} samurai::load_balancing::RCB
 :members:
 :undoc-members:
 ```

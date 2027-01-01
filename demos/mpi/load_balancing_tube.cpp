@@ -20,7 +20,7 @@
 //   --ncircles N    number of circles scattered along the tube (default 4)
 //   --radius r      circle radius (default 0.15)
 //   --length L      tube length along y (width is fixed to 1; default 10)
-//   --lb-strategy   void | sfc-morton | sfc-hilbert | diffusion | metis | scotch
+//   --lb-strategy   void | sfc-morton | sfc-hilbert | rcb | diffusion | metis | scotch
 //   --lb-weight     uniform | level   (level = 2^(l - min_level))
 //   --lb-iterations N   number of balancing passes (default 1; raised to 30 for
 //                       diffusion, which is incremental). Stops early once the
@@ -44,6 +44,7 @@
 
 #include <samurai/load_balancing/load_balancer.hpp>
 #include <samurai/load_balancing/strategies/diffusion.hpp>
+#include <samurai/load_balancing/strategies/rcb.hpp>
 #include <samurai/load_balancing/strategies/sfc.hpp>
 #include <samurai/load_balancing/strategies/void.hpp>
 #ifdef SAMURAI_WITH_PARMETIS
@@ -294,7 +295,7 @@ int main(int argc, char* argv[])
     // note: --min-level / --max-level / --mr-eps are registered by samurai
     // itself and flow into the mesh / adaptation config (see make_mesh).
     app.add_option("--mr-epsilon", opt.epsilon, "Multiresolution threshold")->capture_default_str()->group("Refinement");
-    app.add_option("--lb-strategy", opt.strategy, "Load balancing strategy: void | sfc-morton | sfc-hilbert | diffusion | metis | scotch")
+    app.add_option("--lb-strategy", opt.strategy, "Load balancing strategy: void | sfc-morton | sfc-hilbert | rcb | diffusion | metis | scotch")
         ->capture_default_str()
         ->group("Load balancing");
     app.add_option("--lb-weight", opt.weight, "Cell weight: uniform | level")->capture_default_str()->group("Load balancing");
@@ -339,6 +340,10 @@ int main(int argc, char* argv[])
     {
         ret = run<lb::SFC<lb::Hilbert>>(opt);
     }
+    else if (opt.strategy == "rcb")
+    {
+        ret = run<lb::RCB>(opt);
+    }
     else if (opt.strategy == "diffusion")
     {
         ret = run<lb::Diffusion>(opt, lb::Diffusion{opt.diffusion});
@@ -357,7 +362,7 @@ int main(int argc, char* argv[])
 #endif
     else
     {
-        std::string available = "void | sfc-morton | sfc-hilbert | diffusion";
+        std::string available = "void | sfc-morton | sfc-hilbert | rcb | diffusion";
 #ifdef SAMURAI_WITH_PARMETIS
         available += " | metis";
 #endif

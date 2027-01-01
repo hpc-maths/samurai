@@ -21,6 +21,7 @@
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
 #include <samurai/load_balancing/load_balancer.hpp>
+#include <samurai/load_balancing/strategies/rcb.hpp>
 #include <samurai/load_balancing/strategies/sfc.hpp>
 #include <samurai/load_balancing/weight.hpp>
 #include <samurai/mr/adapt.hpp>
@@ -312,6 +313,11 @@ namespace
     TEST_F(load_balancing_ghosts, adapt_independence_hilbert)
     {
         check_adapt_independence(lb::SFC<lb::Hilbert>{}, "adapt independence (hilbert)");
+    }
+
+    TEST_F(load_balancing_ghosts, adapt_independence_rcb)
+    {
+        check_adapt_independence(lb::RCB{}, "adapt independence (rcb)");
     }
 
     TEST_F(load_balancing_ghosts, adapt_independence_checkerboard)

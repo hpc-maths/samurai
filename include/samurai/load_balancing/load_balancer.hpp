@@ -41,7 +41,7 @@ namespace samurai::load_balancing
      * A rank holds, of the meshes of its MPI neighbours, only the cells near
      * its subdomain (see `Mesh_base::neighbour_meshes_extent()`). A strategy
      * that partitions with them declares `static constexpr bool
-     * supports_neighbour_halos = true;`, as `SFC` and `Void` do. For any other
+     * supports_neighbour_halos = true;`, as `SFC`, `RCB` and `Void` do. For any other
      * strategy the driver receives the full meshes of the neighbours before
      * `partition()`, and cuts them back to their halo when no cell moved.
      *
