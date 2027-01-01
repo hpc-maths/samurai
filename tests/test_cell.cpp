@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 #include <gtest/gtest.h>
 #include <xtensor/containers/xarray.hpp>
 #include <xtensor/containers/xfixed.hpp>

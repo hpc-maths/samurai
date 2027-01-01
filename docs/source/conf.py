@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Configuration file for the Sphinx documentation builder."""
 #
 # This file does only contain a selection of the most common options. For a

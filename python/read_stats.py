@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Plot the mesh statistics written by samurai::statistics.
 
 samurai records mesh statistics when it is configured with the CMake option

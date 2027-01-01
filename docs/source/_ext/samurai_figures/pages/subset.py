@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``reference/subset.md``: set operations and the set projection."""
 
 from ..draw import (

@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/interval.md``: from cells to intervals, and how a level is stored.
 
 The 1D mesh is the one of ``snippet/interval/interval_1d.cpp`` and the 2D mesh the one

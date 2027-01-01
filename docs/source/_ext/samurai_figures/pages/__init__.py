@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of the documentation, one module per page.
 
 ``pages/<page>.py`` holds the figures of the page ``<page>.md`` and imports its

@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 from conan import ConanFile
 from conan.tools.cmake import CMake, cmake_layout
 

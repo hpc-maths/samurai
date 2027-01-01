@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 #include <boost/mpi.hpp>
 #ifdef SAMURAI_WITH_PETSC
 #include <petsc.h>

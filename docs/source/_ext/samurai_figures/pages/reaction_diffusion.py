@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figure of ``tutorial/reaction_diffusion.md``: the traveling wave and its mesh.
 
 The plate draws two states of the demo ``demos/FiniteVolume/nagumo.cpp``, run with

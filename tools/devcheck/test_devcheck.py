@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Tests of devcheck.py that need neither a compiler nor a build.
 
 Run them from the root of the repository:

@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/graduation_case_2.md``: overlaps removed, then the graduation.
 
 The three meshes are the ones ``tutorial-graduation-case-2 --with-corner`` saves,

@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The ghosts update_ghost_mr fills through the entry tables hold the same bits

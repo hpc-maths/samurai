@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/graduation_case_1.md``: the random mesh and its graduation.
 
 The meshes of the plate are the two files the demo saves with ``--with-corner``

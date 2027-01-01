@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The 3D part of test_flux_based_nonlin_prediction.cpp, compiled apart to bound the memory a

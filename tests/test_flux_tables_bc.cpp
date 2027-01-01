@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // End to end: the schemes evaluated from the flux tables, with a std::function flux that opts in and with a flux kernel, against

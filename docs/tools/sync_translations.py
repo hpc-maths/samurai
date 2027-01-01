@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Keep the English (docs/source) and the French (docs/fr) documentation in step.
 
 Commands:

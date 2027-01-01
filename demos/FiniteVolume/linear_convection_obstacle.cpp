@@ -1,4 +1,4 @@
-// Copyright 2018-2024 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // Linear convection (WENO5 fluxes, SSPRK3 time stepping) of a square around a square hole, on an

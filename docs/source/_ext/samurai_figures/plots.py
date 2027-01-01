@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Plots of 1D fields: values over cells, as samurai computes them.
 
 ``draw.py`` draws cells; this module draws what a field holds in them. A ``Frame``

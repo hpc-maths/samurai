@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """What a translation must leave untouched in a block.
 
 The invariants of a block are read from the token stream of the MyST parser

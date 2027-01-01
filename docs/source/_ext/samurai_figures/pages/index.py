@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figure of ``index.md``: the adaptive mesh and the intervals that store it."""
 
 from math import cos, sin

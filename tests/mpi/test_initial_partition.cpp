@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The partition of a mesh built from a box or a DomainBuilder (Mesh_base::partition_mesh): every cell

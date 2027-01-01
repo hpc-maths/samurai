@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 //
 // D2Q9 MRT Navier-Stokes on a Taylor-Green vortex, validating the D2Q9 physics of the

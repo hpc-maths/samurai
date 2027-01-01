@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 #include <samurai/box.hpp>
 #include <samurai/io/hdf5.hpp>
 #include <samurai/mr/mesh.hpp>

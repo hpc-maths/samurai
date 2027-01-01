@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figure of ``tutorial/graduation.md``: what a graded mesh allows.
 
 The three meshes of the figure share one layout on the unit square: a cell of

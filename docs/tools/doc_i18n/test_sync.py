@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Tests of the translation sync, without a language model.
 
 Run from docs/tools: ``python -m unittest discover -s doc_i18n``.

@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Hand-written SVG figures, for the schematics that depend on no program data.
 
 The ``plate`` and ``diagram`` directives take ``:svg: <file>`` instead of

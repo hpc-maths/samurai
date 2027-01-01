@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``philosophy.md``: intervals, a set expression, a flux, a detail.
 
 The first three figures share one graded 1D mesh of [0, 1) with levels 3 to 5,

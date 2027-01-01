@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 #pragma once
 #include "../../../field/concepts.hpp"
 #include "../flux_based/flux_based_scheme__lin_het.hpp"

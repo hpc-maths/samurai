@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 #pragma once
 #include "../explicit_FV_scheme.hpp"
 #include "cell_based_scheme__lin_hom.hpp"

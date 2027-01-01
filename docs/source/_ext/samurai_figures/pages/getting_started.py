@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/getting_started.md``: the levels, the disc and the time loop."""
 
 from math import cos, sin

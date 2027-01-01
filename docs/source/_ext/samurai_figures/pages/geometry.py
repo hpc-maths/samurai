@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figure of ``howto/geometry.md``: the mesh adapted around the disc obstacle.
 
 The mesh is the one ``docs/source/howto/snippet/geometry/disc_obstacle.cpp`` saves

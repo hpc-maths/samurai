@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Build a translated site from docs/source, reading the translated pages instead.
 
 The translated pages live in their own folder (docs/fr), with the same paths as

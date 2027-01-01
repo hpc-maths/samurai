@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 const CwiseBinaryOp<internal::scalar_bitwise_or_op<Scalar>, const Derived, const ConstantReturnType> operator|(const Scalar& scalar) const
 {
     return CwiseBinaryOp<internal::scalar_bitwise_or_op<Scalar>, const Derived, const ConstantReturnType>(

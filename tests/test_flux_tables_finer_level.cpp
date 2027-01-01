@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The flux tables with the fluxes at finer levels (finer_level_flux() != 0, schemes/fv/flux_based/flux_rows.hpp):

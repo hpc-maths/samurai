@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The outward rounding of a set projection, a figure of ``reference/subset.md``.
 
 The interval [3, 6) of level 2 is brought to levels 1 and 0 with ``on``.

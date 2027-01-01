@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``howto/bc.md``: the ghost values the boundary conditions write.
 
 Both programs of the page build 4 by 4 cells of length h = 0.25 on the unit square,

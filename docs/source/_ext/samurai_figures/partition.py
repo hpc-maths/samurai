@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The Hilbert and Morton orders of the leaves of a mesh, and their cut between ranks.
 
 samurai shares a mesh between MPI processes with a space-filling curve

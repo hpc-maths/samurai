@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``LBM/schemes.md``: velocity set, time step, stream, walls and blocks.
 
 The figures follow ``include/samurai/schemes/lbm/``. ``LBMScheme::operator()`` fills

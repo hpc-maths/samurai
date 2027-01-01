@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 r"""The figure of ``howto/petsc.md``: the PETSc numbering of a 4 by 4 mesh on two ranks.
 
 The numbering is the one ``petsc_linear_heat`` writes to ``petsc_indices.h5`` when it

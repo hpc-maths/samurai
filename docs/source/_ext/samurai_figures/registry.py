@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The registry of the figures, and the drawing a figure function returns.
 
 A figure function takes the prefix of the ids of its SVG elements and returns a
