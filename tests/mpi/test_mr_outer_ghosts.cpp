@@ -56,6 +56,7 @@ namespace
         bool rebalance;
         std::array<bool, dim> periodic{false, false};
         std::array<double, dim> centre{0.35, 0.4};
+        double radius = 0.2;
     };
 
     /// The mesh adapted around a disk, near the bottom-left corner by default, as the multiresolution demos
@@ -74,7 +75,7 @@ namespace
                                        const auto x  = cell.center();
                                        const auto r2 = (x[0] - c.centre[0]) * (x[0] - c.centre[0])
                                                      + (x[1] - c.centre[1]) * (x[1] - c.centre[1]);
-                                       u[cell] = r2 < 0.2 * 0.2 ? 1. : 0.;
+                                       u[cell] = r2 < c.radius * c.radius ? 1. : 0.;
                                    });
         };
         disk();
@@ -226,6 +227,34 @@ namespace
                 .periodic  = {true, false},
                 .centre    = {0.05, y    }
             });
+        }
+    }
+
+    // The coarse ghosts beyond a corner, away from the disk: the ghost beyond the periodic face and the other
+    // face is the image of a ghost beyond the other face only, which no detail of its own side reads.
+    TEST_F(mr_outer_ghosts, details_read_filled_ghosts_beyond_a_periodic_corner)
+    {
+        for (const bool rebalance : {false, true})
+        {
+            for (const double along_the_period : {0.2, 0.3})
+            {
+                expect_no_nan_detail({
+                    .min_level = 1,
+                    .max_level = 6,
+                    .rebalance = rebalance,
+                    .periodic  = {false, true            },
+                    .centre    = {0.05,  along_the_period},
+                    .radius    = 0.15
+                });
+                expect_no_nan_detail({
+                    .min_level = 1,
+                    .max_level = 6,
+                    .rebalance = rebalance,
+                    .periodic  = {true,             false},
+                    .centre    = {along_the_period, 0.05 },
+                    .radius    = 0.15
+                });
+            }
         }
     }
 }

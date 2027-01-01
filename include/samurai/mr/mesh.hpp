@@ -315,29 +315,37 @@ namespace samurai
             using mesh_id_t            = typename Mesh::mesh_id_t;
             constexpr auto pred_radius = Mesh::config_t::prediction_stencil_radius;
 
-            for_each_reaching_periodic_image(mesh,
-                                             filter,
-                                             directions,
-                                             [&](std::size_t level, const auto& source, const auto& shift)
-                                             {
-                                                 // the ghosts of the image of `cells` that lie in the subdomain
-                                                 auto ghosts_of = [&](const auto& cells, std::size_t coarse_level)
-                                                 {
-                                                     return intersection(nestedExpand(translate(cells, shift).on(coarse_level), pred_radius),
-                                                                         mesh.subdomain(coarse_level));
-                                                 };
-                                                 add_ghosts_below(
-                                                     cell_list,
-                                                     level,
-                                                     [&](std::size_t coarse_level)
-                                                     {
-                                                         return ghosts_of(source[mesh_id_t::cells][level], coarse_level);
-                                                     },
-                                                     [&](std::size_t coarse_level)
-                                                     {
-                                                         return ghosts_of(source[mesh_id_t::cells_and_ghosts][level], coarse_level);
-                                                     });
-                                             });
+            for_each_reaching_periodic_image(
+                mesh,
+                filter,
+                directions,
+                [&](std::size_t level, const auto& source, const auto& shift)
+                {
+                    // The ghosts of the image of `cells` that lie in the subdomain, or
+                    // outside the domain within the prediction radius of the subdomain.
+                    // The latter carry a value to the ghosts beyond a corner: the periodic
+                    // directions are copied one after the other, and a ghost beyond a
+                    // periodic face and another face is the image of a ghost beyond the
+                    // other face only.
+                    auto ghosts_of = [&](const auto& cells, std::size_t coarse_level)
+                    {
+                        return intersection(
+                            nestedExpand(translate(cells, shift).on(coarse_level), pred_radius),
+                            union_(mesh.subdomain(coarse_level),
+                                   difference(nestedExpand(mesh.subdomain(coarse_level), pred_radius), mesh.domain(coarse_level))));
+                    };
+                    add_ghosts_below(
+                        cell_list,
+                        level,
+                        [&](std::size_t coarse_level)
+                        {
+                            return ghosts_of(source[mesh_id_t::cells][level], coarse_level);
+                        },
+                        [&](std::size_t coarse_level)
+                        {
+                            return ghosts_of(source[mesh_id_t::cells_and_ghosts][level], coarse_level);
+                        });
+                });
         }
 
         // Adds the ghosts needed to compute the details at one and two levels below each cell. Reads

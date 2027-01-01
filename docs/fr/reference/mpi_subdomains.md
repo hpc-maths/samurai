@@ -350,6 +350,7 @@ Chaque message de sous-domaine contient les valeurs de tous les champs et n'est 
 
 Les échanges de sous-domaines utilisent `detail::exchange_subdomains_merged` et le plan enregistré.
 Les échanges périodiques utilisent `update_ghost_periodic` et le même plan, une direction périodique après l'autre, car une direction lit dans les coins les cellules fantômes remplies par les directions précédentes.
+Une cellule fantôme située au-delà d'une face périodique et d'une autre face est donc l'image d'une cellule fantôme située au-delà de l'autre face seulement : la référence d'un maillage adapté contient aussi cette dernière, même si aucun détail de son côté ne la lit.
 Les cellules d'interface se trouvent à l'intérieur du domaine global et appartiennent à un rang voisin. Les cellules fantômes hors domaine se trouvent à l'extérieur du domaine global et sont remplies par les conditions aux limites. Toutes ces cellules peuvent se trouver hors du sous-domaine local ; « hors domaine » se rapporte toujours au domaine global, jamais au sous-domaine. Une cellule réelle a un propriétaire, le rang qui la détient ; une cellule fantôme hors domaine n'en a pas, mais elle a un rang de calcul, celui qui évalue sa condition aux limites : le rang dont le sous-domaine contient la cellule de bord à partir de laquelle la condition la remplit, couche par couche (`out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`).
 Le rang de calcul calcule la valeur et l'envoie aux rangs qui stockent la cellule fantôme.
 
