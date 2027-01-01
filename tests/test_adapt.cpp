@@ -405,6 +405,121 @@ namespace samurai
         }
     }
 
+    // An affine field with the matching Dirichlet condition, on a domain cut along x: the ghosts inside the
+    // domain, those next to a cell, and those behind the cells that overrun the domain hold the exact
+    // values, whatever the directions that are periodic (the field does not vary along them).
+    TYPED_TEST(adapt_test, affine_field_on_a_domain_that_is_not_a_set_of_whole_coarse_cells)
+    {
+        static constexpr std::size_t dim = TypeParam::value;
+        constexpr std::size_t min_level  = 1;
+        constexpr std::size_t max_level  = 5;
+        constexpr double length          = 4.0625; // whole cells from level 4 on
+
+        for (std::size_t nb_periodic = 0; nb_periodic < dim; ++nb_periodic) // the last directions
+        {
+            SCOPED_TRACE("periodic directions " + std::to_string(nb_periodic));
+            xt::xtensor_fixed<double, xt::xshape<dim>> min_corner;
+            xt::xtensor_fixed<double, xt::xshape<dim>> max_corner;
+            min_corner.fill(0.);
+            max_corner.fill(1.);
+            max_corner[0] = length;
+            std::array<bool, dim> periodic{};
+            std::fill_n(periodic.rbegin(), nb_periodic, true);
+
+            const auto affine = [&](const auto& x)
+            {
+                double value = 1.;
+                for (std::size_t d = 0; d < dim - nb_periodic; ++d)
+                {
+                    value += static_cast<double>(d + 2) * x[d];
+                }
+                return value;
+            };
+
+            auto config = mesh_config<dim>().min_level(min_level).max_level(max_level).periodic(periodic).scaling_factor(1.).disable_args_parse();
+            auto mesh = mra::make_mesh(Box<double, dim>(min_corner, max_corner), config);
+            auto u    = make_scalar_field<double>("u", mesh);
+            make_bc<Dirichlet<1>>(u,
+                                  [&](const auto&, const auto&, const auto& x)
+                                  {
+                                      return affine(x);
+                                  });
+            using mesh_id_t = typename decltype(mesh)::mesh_id_t;
+
+            for (const bool adapted : {false, true})
+            {
+                SCOPED_TRACE(adapted ? "adapted" : "uniform");
+                if (adapted)
+                {
+                    auto adapt = make_MRAdapt(u);
+                    for (std::size_t k = 0; k < 2; ++k)
+                    {
+                        u.resize();
+                        for_each_cell(mesh,
+                                      [&](const auto& cell)
+                                      {
+                                          const double x = cell.center(0) - 0.5 * length;
+                                          u[cell]        = affine(cell.center()) + std::exp(-300. * x * x);
+                                      });
+                        adapt(samurai::mra_config().epsilon(1e-3));
+                    }
+                }
+                u.resize();
+                u.fill(std::nan(""));
+                for_each_cell(mesh,
+                              [&](const auto& cell)
+                              {
+                                  u[cell] = affine(cell.center());
+                              });
+                update_ghost_mr(u);
+
+                std::size_t nb_behind = 0;
+                for (std::size_t level = min_level; level <= max_level; ++level)
+                {
+                    std::size_t nb_wrong = 0;
+                    const auto check     = [&](const auto& cell)
+                    {
+                        nb_wrong += std::abs(u[cell] - affine(cell.center())) < 1e-11 ? 0 : 1; // NaN is wrong too
+                    };
+                    const auto& domain = mesh.domain(level);
+                    auto inside        = intersection(mesh[mesh_id_t::cells_and_ghosts][level], domain);
+                    for_each_cell(mesh, inside, check);
+                    for_each_cartesian_direction<dim>(
+                        [&](auto d, const auto& direction)
+                        {
+                            if (!mesh.is_periodic(d))
+                            {
+                                auto next_to_a_cell = difference(
+                                    intersection(mesh[mesh_id_t::reference][level], translate(mesh[mesh_id_t::cells][level], direction)),
+                                    domain);
+                                for_each_cell(mesh, next_to_a_cell, check);
+                            }
+                        });
+                    EXPECT_EQ(nb_wrong, 0) << "level " << level;
+
+                    // the first ghost that lies entirely beyond the end of the domain
+                    const auto behind = static_cast<int>(std::ceil(length * (1 << level)));
+                    for_each_cell(mesh[mesh_id_t::reference][level],
+                                  [&](const auto& cell)
+                                  {
+                                      bool checked = level < 4 && cell.indices[0] == behind;
+                                      for (std::size_t d = 1; d < dim; ++d)
+                                      {
+                                          checked = checked && cell.center(d) > 0. && cell.center(d) < 1.;
+                                      }
+                                      if (checked)
+                                      {
+                                          ++nb_behind;
+                                          check(cell);
+                                      }
+                                  });
+                    EXPECT_EQ(nb_wrong, 0) << "level " << level << ", behind the cells that overrun the domain";
+                }
+                EXPECT_GT(nb_behind, 0);
+            }
+        }
+    }
+
     // The AMR counterpart of level_0_cells: the mesh starts with all its cells at level 0 and the AMR
     // adaptation refines them around a narrow bump, so that cells at level 0 sit next to finer ones.
     // Building an AMR mesh with cells at level 0, and filling its ghosts, used to read level 0 - 1. The

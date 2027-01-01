@@ -138,7 +138,7 @@ namespace samurai
             field[s[1]] = field[s[0]];
         }
 
-        // The cell of `e` gets the mean of its children, 0 without any (see childless_bc_ghost_table).
+        // The cell of `e` gets the mean of its children, 0 without any (see ghosts_behind_incomplete_cells).
         template <class Field>
         SAMURAI_INLINE void project_children(Field& field, const ChildrenEntry& e)
         {
@@ -222,37 +222,6 @@ namespace samurai
                     return bc_projection_ghosts(mesh, MeshCellSets{mesh}, level, direction, static_cast<int>(layer));
                 },
                 2);
-        }
-
-        // Those of bc_projection_table that have no children: past the face of a domain that is not a set
-        // of whole cells of `level`, the cell that overruns the domain covers some of the finer ghost
-        // layers, and the ghost next to it lies beyond the last one. The cell of the layer before, towards
-        // the domain, then the ghost.
-        template <std::size_t dim>
-        auto childless_bc_ghost_table()
-        {
-            return stencil_table(
-                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
-                {
-                    using mesh_id_t       = typename std::decay_t<decltype(mesh)>::mesh_id_t;
-                    const auto& reference = mesh[mesh_id_t::reference];
-                    const MeshCellSets sets{mesh};
-                    const std::size_t finer = std::min(level + 2, mesh.max_level());
-                    return difference(intersection(bc_projection_ghosts(mesh, sets, level, direction, static_cast<int>(layer)),
-                                                   translate(reference[level], direction)),
-                                      union_(self(reference[level + 1]).on(level), self(reference[finer]).on(level)))
-                        .on(level);
-                },
-                [](std::size_t, const DirectionVector<dim>& direction, std::size_t)
-                {
-                    Stencil<2, dim> stencil;
-                    for (std::size_t d = 0; d < dim; ++d)
-                    {
-                        stencil(0, d) = -direction[d];
-                        stencil(1, d) = 0;
-                    }
-                    return stencil;
-                });
         }
 
         // The ghosts of `level` below the B.C. ghosts of level - 1 outside the
@@ -567,36 +536,92 @@ namespace samurai
                 MissingCells::skip);
         }
 
-        // The corner ghosts of `level` in the diagonal `direction` that corner_below_table does not fill: the
-        // corner of a domain that is not a set of whole cells of `level` is a cell that overruns it, and the
-        // finer corner ghosts lie in this cell instead of the corner ghost next to it. The corner, a ghost
-        // projected from finer cells, then the corner ghost.
-        template <std::size_t dim>
-        auto corner_ghost_of_cut_domain_table()
+        //////////////////////////////////////////////////////////////////////
+        // Ghosts next to the incomplete cells of the domain
+        //////////////////////////////////////////////////////////////////////
+
+        // The ghosts of bc_projection_table that have no children.
+        template <class Mesh>
+        auto childless_bc_ghosts(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& direction, std::size_t layer)
         {
+            using mesh_id_t         = typename Mesh::mesh_id_t;
+            const auto& reference   = mesh[mesh_id_t::reference];
+            const std::size_t finer = std::min(level + 2, mesh.max_level());
+            return difference(bc_projection_ghosts(mesh, MeshCellSets{mesh}, level, direction, static_cast<int>(layer)),
+                              union_(self(reference[level + 1]).on(level), self(reference[finer]).on(level)))
+                .on(level);
+        }
+
+        // The ghosts of `level`, in the layer `layer` outside the domain in `direction`, cartesian or
+        // diagonal, that no finer ghost fills because they face an incomplete cell of the domain (see
+        // Domain::incomplete_cells): this cell covers the finer ghost layers, in whole or in part, and the
+        // ghosts behind it can lie beyond the last one. Empty when the domain is a set of whole cells of
+        // `level`. Only the first layer has corner ghosts.
+        template <class Mesh>
+        auto
+        ghosts_behind_incomplete_cells(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& direction, std::size_t layer)
+        {
+            using mesh_id_t = typename Mesh::mesh_id_t;
+            using lca_t     = typename Mesh::lca_type;
+
+            lca_t ghosts(level, mesh.origin_point(), mesh.scaling_factor());
+            const auto& incomplete = mesh.incomplete_domain_cells(level);
+            if (incomplete.empty())
+            {
+                return ghosts;
+            }
+            if (xt::sum(xt::abs(direction))() == 1)
+            {
+                ghosts = lca_t(intersection(childless_bc_ghosts(mesh, level, direction, layer),
+                                            translate(incomplete, static_cast<int>(layer) * direction)));
+            }
+            else
+            {
+                auto corner = intersection(self(mesh.corner(direction)).on(level), incomplete, mesh.get_union()[level]);
+                ghosts      = lca_t(
+                    difference(intersection(translate(corner, direction), mesh[mesh_id_t::reference][level]), mesh.domain(level)).on(level));
+                for (std::size_t delta = 1; delta <= 2 && level + delta <= mesh.max_level(); ++delta)
+                {
+                    ghosts = lca_t(difference(ghosts, corner_ghosts_below(mesh, level, direction, delta)));
+                }
+            }
+            return ghosts;
+        }
+
+        // The ghosts of ghosts_behind_incomplete_cells, each after the cells of the line along `direction` it
+        // is extrapolated from, towards the domain: two cells (stencil_size = 3), or only one
+        // (stencil_size = 2) where the domain is a single cell thick.
+        template <std::size_t dim, std::size_t stencil_size>
+        auto incomplete_cell_extrapolation_table()
+        {
+            static_assert(stencil_size == 2 || stencil_size == 3);
             return stencil_table(
-                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& dir)
+                [](const auto& mesh, std::size_t level, const DirectionVector<dim>& direction, std::size_t layer)
                 {
                     using mesh_t    = std::decay_t<decltype(mesh)>;
                     using mesh_id_t = typename mesh_t::mesh_id_t;
                     using lca_t     = typename mesh_t::lca_type;
 
                     const auto& reference = mesh[mesh_id_t::reference][level];
-                    auto corner           = intersection(self(mesh.corner(dir)).on(level), mesh.get_union()[level], reference);
-                    lca_t ghosts(difference(intersection(translate(corner, dir), reference), mesh.domain(level)).on(level));
-                    for (std::size_t delta = 1; delta <= 2 && level + delta <= mesh.max_level(); ++delta)
-                    {
-                        ghosts = lca_t(difference(ghosts, corner_ghosts_below(mesh, level, dir, delta)));
-                    }
-                    return ghosts;
+                    const lca_t ghosts(
+                        intersection(ghosts_behind_incomplete_cells(mesh, level, direction, layer), translate(reference, direction)));
+                    // From the third layer on, the two cells are ghosts of the layers before.
+                    const DirectionVector<dim> two_cells(2 * direction);
+                    const lca_t with_two_cells = layer > 2 ? lca_t(intersection(ghosts, translate(reference, two_cells)))
+                                                           : lca_t(intersection(ghosts,
+                                                                                translate(reference, two_cells),
+                                                                                translate(mesh.domain(level), two_cells)));
+                    return stencil_size == 3 ? with_two_cells : lca_t(difference(ghosts, with_two_cells));
                 },
-                [](std::size_t, const DirectionVector<dim>& dir)
+                [](std::size_t, const DirectionVector<dim>& direction, std::size_t)
                 {
-                    Stencil<2, dim> stencil;
-                    for (std::size_t d = 0; d < dim; ++d)
+                    Stencil<stencil_size, dim> stencil;
+                    for (std::size_t k = 0; k < stencil_size; ++k)
                     {
-                        stencil(0, d) = -dir[d];
-                        stencil(1, d) = 0;
+                        for (std::size_t d = 0; d < dim; ++d)
+                        {
+                            stencil(k, d) = (static_cast<int>(k) - static_cast<int>(stencil_size) + 1) * direction[d];
+                        }
                     }
                     return stencil;
                 });

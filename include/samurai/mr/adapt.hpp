@@ -296,31 +296,18 @@ namespace samurai
         using mesh_id_t           = typename Mesh::mesh_id_t;
         using lca_type            = typename Mesh::lca_type;
 
-        const auto& domain          = mesh.domain_pyramid();
         const std::size_t max_level = mesh.max_level();
-        const std::size_t nb_cells  = domain[max_level].nb_cells();
         const auto min_indices      = mesh.domain_min_indices();
         const auto max_indices      = mesh.domain_max_indices();
 
-        lca_type incomplete_parents; // the cells of parent_level that are not entirely inside the domain
         for (std::size_t level = max_level; level > mesh.min_level(); --level)
         {
             const std::size_t parent_level = level - 1;
             const std::size_t delta        = max_level - parent_level;
-            if (domain[parent_level].nb_cells() << (dim * delta) == nb_cells)
-            {
-                continue;
-            }
-
-            // A parent is incomplete when one of its children is outside the domain, or is itself incomplete.
-            const lca_type children_outside_domain(difference(self(domain[parent_level]).on(level), domain[level]));
+            const auto& incomplete_parents = mesh.incomplete_domain_cells(parent_level);
             if (incomplete_parents.empty())
             {
-                incomplete_parents = lca_type(self(children_outside_domain).on(parent_level));
-            }
-            else
-            {
-                incomplete_parents = lca_type(union_(incomplete_parents, children_outside_domain).on(parent_level));
+                continue;
             }
 
             std::array<bool, dim> is_cut_period;
@@ -328,7 +315,8 @@ namespace samurai
             {
                 is_cut_period[d] = mesh.is_periodic(d) && (max_indices[d] - min_indices[d]) % (1 << delta) != 0;
             }
-            const lca_type parents_away_from_cut_faces(difference(domain[parent_level], nestedExpand(incomplete_parents, mesh.ghost_width())));
+            const lca_type parents_away_from_cut_faces(
+                difference(mesh.domain(parent_level), nestedExpand(incomplete_parents, mesh.ghost_width())));
             const lca_type coarsenable_parents(
                 contract(parents_away_from_cut_faces, static_cast<std::size_t>(mesh.ghost_width()), is_cut_period));
 

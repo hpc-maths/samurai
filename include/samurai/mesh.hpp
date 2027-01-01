@@ -278,6 +278,9 @@ namespace samurai
 
         const lca_type& corner(const DirectionVector<dim>& direction) const;
         const lca_type& domain_face(std::size_t level, const DirectionVector<dim>& direction) const;
+        /// The cells of the domain at `level` that are not entirely inside the domain: empty when the
+        /// domain is a set of whole cells of `level`.
+        const lca_type& incomplete_domain_cells(std::size_t level) const;
 
         CellOwnership& cell_ownership();
         const CellOwnership& cell_ownership() const;
@@ -1492,6 +1495,12 @@ namespace samurai
     SAMURAI_INLINE auto Mesh_base<D, Config>::domain_face(std::size_t level, const DirectionVector<dim>& direction) const -> const lca_type&
     {
         return m_domain->face(level, direction);
+    }
+
+    template <class D, class Config>
+    SAMURAI_INLINE auto Mesh_base<D, Config>::incomplete_domain_cells(std::size_t level) const -> const lca_type&
+    {
+        return m_domain->incomplete_cells(level);
     }
 
 #ifdef SAMURAI_WITH_PETSC

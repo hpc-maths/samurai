@@ -740,6 +740,103 @@ namespace
         }
     }
 
+    // On the same domain with a Dirichlet condition along x and y periodic or not, a field affine along x:
+    // whatever the decomposition, the ghosts inside the domain, those next to a cell, and those behind the
+    // cells that overrun the domain hold the exact values.
+    TEST_P(adaptation_on_a_cut_domain, affine_field)
+    {
+        constexpr std::size_t min_level = 2;
+        constexpr std::size_t max_level = 5;
+        constexpr double length         = 3.0625; // whole cells from level 4 on
+        using mesh_id_t                 = config<2>::mesh_id_t;
+
+        const auto affine = [](const auto& x)
+        {
+            return 1. + 2. * x[0];
+        };
+
+        for (const bool periodic_y : {false, true})
+        {
+            SCOPED_TRACE("periodic along y " + std::to_string(periodic_y));
+            const samurai::Box<double, 2> box({0., 0.}, {length, 1.});
+            auto mesh_config = samurai::mesh_config<2>()
+                                   .min_level(min_level)
+                                   .max_level(max_level)
+                                   .periodic(std::array<bool, 2>{false, periodic_y})
+                                   .scaling_factor(1.)
+                                   .disable_args_parse();
+            auto mesh = samurai::mra::make_mesh(box, mesh_config);
+            auto u    = samurai::make_scalar_field<double>("u", mesh);
+            samurai::make_bc<samurai::Dirichlet<1>>(u,
+                                                    [&](const auto&, const auto&, const auto& x)
+                                                    {
+                                                        return affine(x);
+                                                    });
+            for (std::size_t k = 0; k < 2; ++k)
+            {
+                apply_decomposition<2>(GetParam(), u);
+                u.resize();
+                samurai::for_each_cell(u.mesh(),
+                                       [&](const auto& cell)
+                                       {
+                                           const double x = cell.center(0) - 0.5 * length;
+                                           u[cell]        = affine(cell.center()) + std::exp(-300. * x * x);
+                                       });
+                samurai::make_MRAdapt(u)(samurai::mra_config().epsilon(1e-3));
+            }
+            u.resize();
+            u.fill(std::nan(""));
+            samurai::for_each_cell(u.mesh(),
+                                   [&](const auto& cell)
+                                   {
+                                       u[cell] = affine(cell.center());
+                                   });
+            samurai::update_ghost_mr(u);
+
+            const auto& adapted        = u.mesh();
+            const std::size_t coarsest = mpi::all_reduce(mpi::communicator(),
+                                                         adapted[mesh_id_t::cells].min_level(),
+                                                         mpi::minimum<std::size_t>());
+            bool exact                 = true;
+            int nb_behind              = 0;
+            for (std::size_t level = coarsest; level <= max_level; ++level)
+            {
+                const auto check = [&](const auto& cell)
+                {
+                    exact = exact && std::abs(u[cell] - affine(cell.center())) < 1e-11; // false for NaN too
+                };
+                auto inside = samurai::intersection(adapted[mesh_id_t::cells_and_ghosts][level], adapted.domain(level));
+                samurai::for_each_cell(adapted, inside, check);
+                for (const int side : {-1, 1})
+                {
+                    const samurai::DirectionVector<2> direction{side, 0};
+                    auto next_to_a_cell = samurai::difference(
+                        samurai::intersection(adapted[mesh_id_t::cells_and_ghosts][level],
+                                              samurai::translate(adapted[mesh_id_t::cells][level], direction)),
+                        adapted.domain(level));
+                    samurai::for_each_cell(adapted, next_to_a_cell, check);
+                }
+                // the first ghost that lies entirely beyond the end of the domain, next to a projected cell of this rank
+                const samurai::DirectionVector<2> to_the_right{1, 0};
+                auto behind = samurai::difference(samurai::intersection(adapted[mesh_id_t::reference][level],
+                                                                        samurai::translate(adapted.get_union()[level], to_the_right)),
+                                                  adapted.domain(level));
+                samurai::for_each_cell(adapted,
+                                       behind,
+                                       [&](const auto& cell)
+                                       {
+                                           if (level < 4 && cell.center(1) > 0. && cell.center(1) < 1.)
+                                           {
+                                               ++nb_behind;
+                                               check(cell);
+                                           }
+                                       });
+            }
+            EXPECT_TRUE_ALL_RANKS(exact);
+            EXPECT_GT(mpi::all_reduce(mpi::communicator(), nb_behind, std::plus<int>()), 0);
+        }
+    }
+
     INSTANTIATE_TEST_SUITE_P(all,
                              adaptation_on_a_cut_domain,
                              testing::Values(Decomp::Hilbert, Decomp::FineCheckerboard, Decomp::RandomHash),

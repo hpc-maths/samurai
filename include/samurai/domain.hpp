@@ -20,7 +20,7 @@ namespace samurai
 {
     /**
      * The domain of a mesh in cells, at every level, with the sets that
-     * depend on it alone: its corners and its faces.
+     * depend on it alone: its corners, its faces and its incomplete cells.
      *
      * The domain is global: every mesh built on it holds the same one, on
      * every rank. A mesh therefore shares a single immutable Domain with the
@@ -91,6 +91,15 @@ namespace samurai
          */
         const lca_type& face(std::size_t level, const DirectionVector<dim>& direction) const;
 
+        /**
+         * The cells of the domain at `level` that are not entirely inside the
+         * domain at the finest level of the mesh: the faces of the domain cut
+         * them. Empty when the domain is a set of whole cells of `level`.
+         *
+         * @param level from 0 to `CellArray::max_size`.
+         */
+        const lca_type& incomplete_cells(std::size_t level) const;
+
         void set_origin_point(const coords_t& origin_point);
         void set_scaling_factor(double scaling_factor);
         void box_like(std::size_t min_level, std::size_t max_level);
@@ -99,6 +108,7 @@ namespace samurai
 
         void construct_corners(std::size_t max_level);
         void construct_faces();
+        void construct_incomplete_cells(std::size_t max_level);
 
         // A direction with components in {-1, 0, 1} read as a number in base 3.
         static constexpr std::size_t n_direction_codes = []
@@ -121,6 +131,7 @@ namespace samurai
         // Indexed by corner_index: the slots of the other directions stay empty.
         std::array<lca_type, n_direction_codes> m_corners;
         std::array<ca_type, 2 * dim> m_faces;
+        ca_type m_incomplete_cells;
     };
 
     template <class CellArray>
@@ -135,6 +146,7 @@ namespace samurai
         }
         construct_corners(max_level);
         construct_faces();
+        construct_incomplete_cells(max_level);
     }
 
     template <class CellArray>
@@ -213,6 +225,12 @@ namespace samurai
     }
 
     template <class CellArray>
+    auto Domain<CellArray>::incomplete_cells(std::size_t level) const -> const lca_type&
+    {
+        return m_incomplete_cells[level];
+    }
+
+    template <class CellArray>
     void Domain<CellArray>::set_origin_point(const coords_t& origin_point)
     {
         m_cells.set_origin_point(origin_point);
@@ -224,6 +242,7 @@ namespace samurai
         {
             faces.set_origin_point(origin_point);
         }
+        m_incomplete_cells.set_origin_point(origin_point);
     }
 
     template <class CellArray>
@@ -238,6 +257,7 @@ namespace samurai
         {
             faces.set_scaling_factor(scaling_factor);
         }
+        m_incomplete_cells.set_scaling_factor(scaling_factor);
     }
 
     template <class CellArray>
@@ -247,6 +267,7 @@ namespace samurai
         {
             m_cells[level].box_like();
         }
+        construct_incomplete_cells(max_level);
     }
 
     template <class CellArray>
@@ -324,5 +345,28 @@ namespace samurai
                     }
                 }
             });
+    }
+
+    template <class CellArray>
+    void Domain<CellArray>::construct_incomplete_cells(std::size_t max_level)
+    {
+        ScopedTimer timer("construct_incomplete_cells");
+
+        m_incomplete_cells = ca_type{};
+        m_incomplete_cells.set_origin_point(m_cells.origin_point());
+        m_incomplete_cells.set_scaling_factor(m_cells.scaling_factor());
+        const std::size_t nb_cells = m_cells[max_level].nb_cells();
+        for (std::size_t level = max_level; level-- > 0;)
+        {
+            const auto& domain = m_cells[level];
+            if (domain.empty() || domain.nb_cells() << (dim * (max_level - level)) == nb_cells)
+            {
+                continue;
+            }
+            // a cell is incomplete when one of its children is outside the domain, or is itself incomplete
+            const lca_type outside(difference(self(domain).on(level + 1), m_cells[level + 1]));
+            auto& incomplete = m_incomplete_cells[level];
+            incomplete = lca_type(union_(outside, m_incomplete_cells[level + 1]).on(level), domain.origin_point(), domain.scaling_factor());
+        }
     }
 }
