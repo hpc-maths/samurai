@@ -229,6 +229,30 @@ namespace samurai
         EXPECT_EQ(test::global_sum(mesh.nb_cells(mesh_id_t::cells)), std::size_t(1) << (3 * dim));
     }
 
+    // The domain of a mesh built from a box is flagged as a box at the max level, where domain() reads it,
+    // whatever the start level, and the adaptation keeps the flag. Without it, samurai takes the domain for
+    // one with a hole: same results, but much slower mesh constructions with MPI.
+    TYPED_TEST(adapt_initial_condition_test, domain_of_a_box_is_a_box_at_any_start_level)
+    {
+        static constexpr std::size_t dim = TypeParam::value;
+
+        for (std::size_t start_level : {min_level, max_level<dim>})
+        {
+            auto mesh = unit_box_mesh<dim>(make_config<dim>(false, start_level));
+            EXPECT_TRUE(mesh.domain().is_box()) << "start level " << start_level;
+
+            auto u = make_scalar_field<double>("u", mesh);
+            make_bc<Neumann<1>>(u, 0.);
+            auto mra_config = samurai::mra_config().epsilon(1e-3);
+            auto f          = [](const auto& x)
+            {
+                return std::tanh((x[0] - 0.4) / 0.05);
+            };
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, f);
+            EXPECT_TRUE(mesh.domain().is_box()) << "after the adaptation, start level " << start_level;
+        }
+    }
+
     // Whatever the block layout and the start level, the result is that of the uniform mesh at the max
     // level, cells and values bit for bit, periodic or not.
     TYPED_TEST(adapt_initial_condition_test, blocks_give_the_result_of_the_uniform_mesh)
