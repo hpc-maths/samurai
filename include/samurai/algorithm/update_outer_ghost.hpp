@@ -20,8 +20,9 @@ namespace samurai
 {
     namespace detail
     {
-        // Linear extrapolation from the cells towards the domain of the ghosts of `level` that no finer
-        // ghost fills, because the domain is not a set of whole cells of `level` there.
+        // Fills the ghosts of `level` that no finer ghost fills, because the domain is not a set of whole
+        // cells of `level` there: linear extrapolation from the two cells before them, towards the domain,
+        // or a copy of the cell before them where the domain is a single cell thick.
         template <class Field>
         void
         extrapolate_behind_incomplete_cells(std::size_t level, const DirectionVector<Field::dim>& direction, std::size_t layer, Field& field)
@@ -51,7 +52,8 @@ namespace samurai
             // in normal conditions if the domain has a hole, so only a box domain raises an error.
             if (childless && mesh.domain().is_box())
             {
-                auto unexpected = difference(childless_bc_ghosts(mesh, proj_level, direction, layer),
+                const auto ghosts = childless_bc_ghosts(mesh, proj_level, direction, layer);
+                auto unexpected   = difference(ghosts,
                                              translate(mesh.incomplete_domain_cells(proj_level), static_cast<int>(layer) * direction));
                 if (!unexpected.empty())
                 {

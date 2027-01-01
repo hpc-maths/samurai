@@ -209,6 +209,9 @@ namespace samurai
         // Projection and prediction of the B.C. ghosts
         //////////////////////////////////////////////////////////////////////
 
+        // How many levels down the projection of the B.C. looks for the children of a ghost.
+        inline constexpr std::size_t bc_projection_depth = 2;
+
         // The ghosts of `level` in the layer `layer` outside the domain in
         // `direction`, facing the union: those project_bc fills with the mean
         // of their children, found at level + 1 or, when they have none there,
@@ -221,7 +224,7 @@ namespace samurai
                 {
                     return bc_projection_ghosts(mesh, MeshCellSets{mesh}, level, direction, static_cast<int>(layer));
                 },
-                2);
+                bc_projection_depth);
         }
 
         // The ghosts of `level` below the B.C. ghosts of level - 1 outside the
@@ -540,16 +543,14 @@ namespace samurai
         // Ghosts next to the incomplete cells of the domain
         //////////////////////////////////////////////////////////////////////
 
-        // The ghosts of bc_projection_table that have no children.
+        // The ghosts of bc_projection_table whose entry has no children.
         template <class Mesh>
         auto childless_bc_ghosts(const Mesh& mesh, std::size_t level, const DirectionVector<Mesh::dim>& direction, std::size_t layer)
         {
-            using mesh_id_t         = typename Mesh::mesh_id_t;
-            const auto& reference   = mesh[mesh_id_t::reference];
-            const std::size_t finer = std::min(level + 2, mesh.max_level());
-            return difference(bc_projection_ghosts(mesh, MeshCellSets{mesh}, level, direction, static_cast<int>(layer)),
-                              union_(self(reference[level + 1]).on(level), self(reference[finer]).on(level)))
-                .on(level);
+            return cells_without_children(mesh,
+                                          level,
+                                          bc_projection_ghosts(mesh, MeshCellSets{mesh}, level, direction, static_cast<int>(layer)),
+                                          bc_projection_depth);
         }
 
         // The ghosts of `level`, in the layer `layer` outside the domain in `direction`, cartesian or

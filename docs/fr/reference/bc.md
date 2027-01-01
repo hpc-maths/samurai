@@ -250,6 +250,11 @@ Sur un maillage adapté, une mise à jour des cellules fantômes applique les co
 Les cellules fantômes extérieures d'un niveau sont aussi remplies depuis le niveau plus fin, par la moyenne de leurs enfants, et depuis le niveau plus grossier par copie de la valeur du parent, c'est-à-dire la prédiction de rayon du stencil 0 (ordre 1).
 Ces deux étapes dépendent de la largeur de fantômes du maillage, et non de la condition : la projection de champ remplit la moitié de la largeur de fantômes, et la prédiction remplit les cellules fantômes situées dans la largeur de fantômes des faces à partir des parents situés dans la moitié de la largeur de fantômes.
 
+Là où un bord coupe une cellule d'un niveau (voir `incomplete_domain_cells` dans {doc}`../api/mesh`), certaines cellules fantômes extérieures de ce niveau n'ont qu'une partie de leurs enfants, ou aucun :
+
+- une cellule fantôme sans enfant est extrapolée linéairement à partir des deux cellules qui la précèdent, du côté du domaine, ou reçoit une copie de la cellule qui la précède là où le domaine n'a qu'une cellule d'épaisseur ;
+- une cellule fantôme qui n'a qu'une partie de ses enfants reçoit leur moyenne, centrée sur ces enfants et non sur la cellule fantôme : elle n'est pas exacte pour un champ affine. Au bord des couches de cellules fantômes, cela se produit aussi sur un domaine qu'aucun bord ne coupe.
+
 ### Domaines qui ne sont pas une boîte
 
 Un domaine n'est pas une boîte lorsqu'il est construit à partir d'un `samurai::DomainBuilder` comportant des trous ou des boîtes retirées, ou à partir d'une liste de cellules (cell list) dont les cellules ne remplissent pas une boîte.

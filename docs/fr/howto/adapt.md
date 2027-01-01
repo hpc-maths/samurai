@@ -96,6 +96,7 @@ Le parent porte la moyenne de ses enfants ; la prédiction (en tirets) conserve 
 En notant $d$ la dimension et $L$ le niveau maximal, le seuil au niveau $\ell$ vaut $\epsilon_\ell = \epsilon / 2^{d(L - \ell)}$.
 Les cellules de niveau $\ell$ sont fusionnées dans leur parent lorsque leurs détails valent au plus $\epsilon_\ell$ et que le détail du parent vaut au plus $2^{\text{regularity}} \, \epsilon_\ell$.
 Elles ne fusionnent jamais en un parent qui déborde du domaine ou se trouve à moins d'une largeur de cellules fantômes d'une telle cellule, ni en un parent situé à moins d'une largeur de cellules fantômes d'un bord périodique à un niveau où la période n'est pas un nombre entier de cellules : près d'un tel bord, les cellules restent plus fines que le niveau minimal.
+Seule l'adaptation applique ces deux règles : un maillage que vous construisez vous-même avec des cellules grossières près d'un tel bord n'est pas corrigé, et ses cellules fantômes périodiques peuvent contenir des valeurs fausses.
 Une cellule est raffinée lorsque son détail dépasse $2^{\text{regularity} + d} \, \epsilon_\ell$.
 {ref}`plate-adapt-1d` applique ces règles à la bosse de l'exemple en une dimension, avec les mêmes niveaux et le même `epsilon`.
 

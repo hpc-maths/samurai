@@ -250,6 +250,11 @@ On an adapted mesh, a ghost update applies the conditions at every level that ho
 The outer ghosts of a level are also filled from the finer level, as the average of their children, and from the coarser level by a copy of the parent value, which is the prediction of stencil radius 0 (order 1).
 These two steps depend on the ghost width of the mesh, not on the condition: the projection fills half the ghost width, and the prediction fills the ghosts within the ghost width of the faces from the parents in half the ghost width.
 
+Where a face cuts a cell of a level (see `incomplete_domain_cells` in {doc}`../api/mesh`), some outer ghosts of that level have only a part of their children, or none:
+
+- a ghost without children is extrapolated linearly from the two cells before it, towards the domain, or gets a copy of the cell before it where the domain is a single cell thick;
+- a ghost with a part of its children gets their average, which is centered on these children and not on the ghost: it is not exact for an affine field. Near the edge of the ghost layers, this also happens on a domain that no face cuts.
+
 ### Domains that are not a box
 
 A domain is not a box when it is built from a `samurai::DomainBuilder` with holes or removed boxes, or from a cell list whose cells do not fill a box.

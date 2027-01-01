@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../static_algorithm.hpp"
+#include "../subset/node.hpp"
 #include "cell_ref.hpp"
 #include "row_lookup.hpp"
 #include "table.hpp"
@@ -228,6 +229,26 @@ namespace samurai
             };
         }
     };
+
+    namespace detail
+    {
+        // The cells of `set`, at `level`, whose entry in children_table(set_fn, max_depth) has no children.
+        // It follows the search of ChildrenFamily: change both together.
+        template <class Mesh, class Set>
+        auto cells_without_children(const Mesh& mesh, std::size_t level, const Set& set, std::size_t max_depth)
+        {
+            using mesh_id_t = typename Mesh::mesh_id_t;
+            using lca_t     = typename Mesh::lca_type;
+
+            const auto& ref = mesh[mesh_id_t::reference];
+            lca_t cells(set, mesh.origin_point(), mesh.scaling_factor());
+            for (std::size_t depth = 1; depth <= max_depth && level + depth <= ref.max_level(); ++depth)
+            {
+                cells = lca_t(difference(cells, self(ref[level + depth]).on(level)), mesh.origin_point(), mesh.scaling_factor());
+            }
+            return cells;
+        }
+    }
 
     // children_table(set_fn, max_depth): each cell of the set that
     // set_fn(mesh, parameters...) builds, with its children.
