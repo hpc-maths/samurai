@@ -24,6 +24,7 @@ namespace mpi = boost::mpi;
 #include "../mesh.hpp"
 #include "../mpi/neighbour_exchange.hpp"
 #include "../mpi/neighbourhood_scope.hpp"
+#include "../periodic_directions.hpp"
 #include "../static_dispatch.hpp"
 #include "../stencil.hpp"
 #include "../subset/node.hpp"
@@ -33,56 +34,6 @@ namespace mpi = boost::mpi;
 
 namespace samurai
 {
-    namespace detail
-    {
-        template <class T>
-        SAMURAI_INLINE T start_shift_neg(T value, T shift)
-        {
-            return shift >= 0 ? value >> shift : value << -shift;
-        }
-
-        template <std::size_t d, class Translation, std::size_t dim>
-        void get_periodic_directions(const Translation& translation,
-                                     int delta,
-                                     std::array<bool, dim> is_periodic,
-                                     std::vector<DirectionVector<dim>>& directions,
-                                     DirectionVector<dim>& current)
-        {
-            auto next = [&]()
-            {
-                if constexpr (d == dim - 1)
-                {
-                    directions.push_back(current);
-                }
-                else
-                {
-                    get_periodic_directions<d + 1>(translation, delta, is_periodic, directions, current);
-                }
-            };
-
-            if (is_periodic[d])
-            {
-                current[d] = start_shift_neg(-translation[d], delta);
-                next();
-
-                current[d] = start_shift_neg(translation[d], delta);
-                next();
-            }
-            current[d] = 0;
-            next();
-        }
-
-        template <class Translation, std::size_t dim>
-        auto get_periodic_directions(const Translation& translation, int delta, const std::array<bool, dim>& is_periodic)
-        {
-            DirectionVector<dim> current{};
-            std::vector<DirectionVector<dim>> directions;
-            get_periodic_directions<0>(translation, delta, is_periodic, directions, current);
-            directions.pop_back();
-            return directions;
-        }
-    }
-
     ///////////////////////
     // graduate operator //
     ///////////////////////

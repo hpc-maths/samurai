@@ -3,14 +3,19 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <vector>
+
 #include <fmt/format.h>
 
 #include <xtensor/containers/xtensor.hpp>
 #include <xtensor/views/xview.hpp>
 
-// #include "../algorithm/graduation.hpp"
-#include "../algorithm/graduation.hpp"
+#include "../algorithm.hpp"
+#include "../algorithm/graduation.hpp" // unused here, kept for user code that gets make_graduation from this header
 #include "../box.hpp"
+#include "../ghost_construction.hpp"
 #include "../mesh.hpp"
 #include "../samurai_config.hpp"
 #include "../stencil.hpp"
@@ -222,279 +227,225 @@ namespace samurai
     {
     }
 
-    template <class Config>
-    SAMURAI_INLINE void MRMesh<Config>::update_sub_mesh_impl()
+    namespace detail
     {
-        ScopedTimer timer_mesh("update_sub_mesh");
-
-        cl_type cell_list(this->origin_point(), this->scaling_factor());
-
-        // Construction of ghost cells
-        // ===========================
-        //
-        // Example with max_stencil_width = 1
-        //
-        // level 2                       |.|-|-|-|-|-|-|.|                   |-| cells
-        //                                                                   |.| ghost cells
-        //
-        // level 1             |...|---|---|...|   |...|---|---|...|
-        //
-        // level 0 |.......|-------|.......|           |.......|-------|.......|
-        //
-        for_each_interval(this->cells()[mesh_id_t::cells],
-                          [&](std::size_t level, const auto& interval, const auto& index_yz)
-                          {
-                              lcl_type& lcl = cell_list[level];
-                              static_nested_loop<dim - 1>(
-                                  -max_stencil_radius(),
-                                  max_stencil_radius() + 1,
-                                  [&](auto stencil)
-                                  {
-                                      auto index = xt::eval(index_yz + stencil);
-                                      lcl[index].add_interval({interval.start - max_stencil_radius(), interval.end + max_stencil_radius()});
-                                  });
-                          });
-        this->cells()[mesh_id_t::cells_and_ghosts] = {cell_list, false};
-
-        // Manage neighbourhood for MPI
-        // ==============================
-        // We do the same with the subdomains of the neighbouring processes
-        // to be sure that we have all the ghost cells and the cells at the interface
-        // with the other processes.
-        for (auto& neighbour : this->mpi_neighbourhood())
+        // Adds the prediction ghosts that cells of `level` need to compute their details: those of their
+        // parents at level - 1 and of their grandparents at level - 2. `cells_and_ghosts_below(l)` and
+        // `cells_below(l)` give the set expressions to add at these two levels. They are called only for
+        // the levels that exist: a cell at level 0 has no coarser level, so it adds nothing.
+        template <class CellList, class CellsBelow, class CellsAndGhostsBelow>
+        void add_ghosts_below(CellList& cell_list,
+                              std::size_t level,
+                              const CellsBelow& cells_below,
+                              const CellsAndGhostsBelow& cells_and_ghosts_below)
         {
-            for_each_level(neighbour.mesh[mesh_id_t::cells],
+            if (level >= 1)
+            {
+                add_intervals_to(cell_list[level - 1], cells_and_ghosts_below(level - 1));
+            }
+            if (level >= 2)
+            {
+                add_intervals_to(cell_list[level - 2], cells_below(level - 2));
+            }
+        }
+
+        template <class Mesh, class CellList>
+        void add_own_prediction_ghosts(const Mesh& mesh, CellList& cell_list)
+        {
+            using mesh_id_t            = typename Mesh::mesh_id_t;
+            constexpr auto pred_radius = Mesh::config_t::prediction_stencil_radius;
+
+            for_each_level(mesh[mesh_id_t::cells],
                            [&](std::size_t level)
                            {
-                               lcl_type& lcl = cell_list[level];
-                               auto set      = intersection(nestedExpand(neighbour.mesh[mesh_id_t::cells][level], max_stencil_radius()),
-                                                       nestedExpand(this->subdomain(level), max_stencil_radius()));
-                               set(
-                                   [&](const auto& interval, const auto& index)
+                               add_ghosts_below(
+                                   cell_list,
+                                   level,
+                                   [&](std::size_t coarse_level)
                                    {
-                                       lcl[index].add_interval(interval);
+                                       return nestedExpand(self(mesh[mesh_id_t::cells][level]).on(coarse_level), pred_radius);
+                                   },
+                                   [&](std::size_t coarse_level)
+                                   {
+                                       return intersection(
+                                           nestedExpand(self(mesh[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
+                                           nestedExpand(mesh.subdomain(coarse_level), pred_radius));
                                    });
                            });
         }
 
-        // Manage periodicity
-        // ===================
-        // This process is similar to the MPI one, but we need first to compute the directions to move the subdomains
-        // on the other side of the domain.
-        std::vector<DirectionVector<dim>> directions;
-        if (this->is_periodic())
+        template <class Mesh, class CellList, class Filter>
+        void add_neighbour_prediction_ghosts(const Mesh& mesh, CellList& cell_list, const Filter& filter)
         {
-            std::array<int, dim> nb_cells_finest_level;
-            const auto min_indices = this->domain_min_indices();
-            const auto max_indices = this->domain_max_indices();
+            using mesh_id_t            = typename Mesh::mesh_id_t;
+            constexpr auto pred_radius = Mesh::config_t::prediction_stencil_radius;
 
-            for (size_t d = 0; d != max_indices.size(); ++d)
-            {
-                nb_cells_finest_level[d] = max_indices[d] - min_indices[d];
-            }
-            directions = detail::get_periodic_directions(nb_cells_finest_level, 0, this->periodicity());
-        }
-
-        auto add_periodic_cells = [&](const auto& subset, auto level)
-        {
-            lcl_type& lcl     = cell_list[level];
-            const int delta_l = int(this->domain().level() - level);
-
-            for (const auto& d : directions)
-            {
-                auto set = intersection(nestedExpand(translate(subset, d >> delta_l), this->cfg().max_stencil_radius()),
-                                        nestedExpand(this->subdomain(level), this->cfg().max_stencil_radius()));
-                set(
-                    [&](const auto& interval, const auto& index)
-                    {
-                        lcl[index].add_interval(interval);
-                    });
-            }
-        };
-
-        // ghost cells are added by translating the mesh on the different periodic directions
-        // and intersecting with the subdomain
-        for_each_level(this->cells()[mesh_id_t::cells],
-                       [&](std::size_t level)
-                       {
-                           add_periodic_cells(this->cells()[mesh_id_t::cells][level], level);
-                       });
-
-        // We do the same with the subdomains of the neighbouring processes
-        for (auto& neighbour : this->mpi_neighbourhood())
-        {
-            for_each_level(neighbour.mesh[mesh_id_t::cells],
-                           [&](std::size_t level)
-                           {
-                               add_periodic_cells(neighbour.mesh[mesh_id_t::cells][level], level);
-                           });
-        }
-
-        // Add cells for the MRA to be able to compute the details at one and two levels below each cells.
-        // The prediction operator gives the number of ghost cells to add in each direction.
-        if (this->max_level() != this->min_level())
-        {
-            constexpr auto pred_radius = config_t::prediction_stencil_radius;
-
-            // A cell at `level` needs the prediction ghosts of its parent at level - 1 and of its
-            // grandparent at level - 2. Those levels exist only for level >= 1 and level >= 2: a cell at
-            // level 0 has no coarser level, so it adds nothing. The subsets are built by the factories
-            // only for the coarse levels that exist, so that no level ever underflows.
-            auto add_prediction_ghosts = [&](std::size_t level, auto&& cells_below, auto&& cells_and_ghosts_below)
-            {
-                if (level >= 1)
+            for_each_reaching_neighbour(
+                mesh,
+                filter,
+                [&](std::size_t level, const auto& source)
                 {
-                    lcl_type& lcl_m1 = cell_list[level - 1];
-                    cells_and_ghosts_below(level - 1)(
-                        [&](const auto& interval, const auto& index_yz)
-                        {
-                            lcl_m1[index_yz].add_interval(interval);
-                        });
-                }
-                if (level >= 2)
-                {
-                    lcl_type& lcl_m2 = cell_list[level - 2];
-                    cells_below(level - 2)(
-                        [&](const auto& interval, const auto& index_yz)
-                        {
-                            lcl_m2[index_yz].add_interval(interval);
-                        });
-                }
-            };
-
-            for_each_level(
-                this->cells()[mesh_id_t::cells],
-                [&](std::size_t level)
-                {
-                    // own part
-                    add_prediction_ghosts(
+                    add_ghosts_below(
+                        cell_list,
                         level,
                         [&](std::size_t coarse_level)
                         {
-                            return nestedExpand(self(this->cells()[mesh_id_t::cells][level]).on(coarse_level), pred_radius);
+                            return intersection(nestedExpand(self(source[mesh_id_t::cells][level]).on(coarse_level), pred_radius),
+                                                mesh.subdomain(coarse_level));
                         },
                         [&](std::size_t coarse_level)
                         {
+                            // Outside the domain, the ghosts within the prediction radius of the
+                            // subdomain, as for the own part: such a ghost lies in no subdomain, and a
+                            // rank whose cells are farther away does not keep it (see the own part).
                             return intersection(
-                                nestedExpand(self(this->cells()[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
-                                nestedExpand(self(this->subdomain()).on(coarse_level), pred_radius));
+                                nestedExpand(self(source[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
+                                union_(mesh.subdomain(coarse_level),
+                                       difference(nestedExpand(mesh.subdomain(coarse_level), pred_radius), mesh.domain(coarse_level))));
                         });
-
-                    // periodic part
-                    const int delta_l = int(this->domain().level() - level);
-                    for (const auto& d : directions)
-                    {
-                        add_prediction_ghosts(
-                            level,
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(
-                                    nestedExpand(translate(this->cells()[mesh_id_t::cells][level], d >> delta_l).on(coarse_level),
-                                                 pred_radius),
-                                    self(this->subdomain()).on(coarse_level));
-                            },
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(
-                                    nestedExpand(translate(this->cells()[mesh_id_t::cells_and_ghosts][level], d >> delta_l).on(coarse_level),
-                                                 pred_radius),
-                                    self(this->subdomain()).on(coarse_level));
-                            });
-                    }
                 });
+        }
 
-            // mpi part
-            this->update_meshid_neighbour(mesh_id_t::cells_and_ghosts);
-            for (auto& neighbour : this->mpi_neighbourhood())
-            {
-                for_each_level(
-                    neighbour.mesh[mesh_id_t::cells],
-                    [&](std::size_t level)
-                    {
-                        add_prediction_ghosts(
-                            level,
-                            [&](std::size_t coarse_level)
-                            {
-                                return intersection(nestedExpand(self(neighbour.mesh[mesh_id_t::cells][level]).on(coarse_level), pred_radius),
-                                                    self(this->subdomain()).on(coarse_level));
-                            },
-                            [&](std::size_t coarse_level)
-                            {
-                                // Outside the domain, the ghosts within the prediction radius of the
-                                // subdomain, as for the own part: such a ghost lies in no subdomain, and a
-                                // rank whose cells are farther away does not keep it (see the own part).
-                                return intersection(
-                                    nestedExpand(self(neighbour.mesh[mesh_id_t::cells_and_ghosts][level]).on(coarse_level), pred_radius),
-                                    union_(self(this->subdomain()).on(coarse_level),
-                                           difference(nestedExpand(self(this->subdomain()).on(coarse_level), pred_radius),
-                                                      this->domain(coarse_level))));
-                            });
+        template <class Mesh, class CellList, class Filter>
+        void add_periodic_prediction_ghosts(const Mesh& mesh,
+                                            CellList& cell_list,
+                                            const Filter& filter,
+                                            const std::vector<DirectionVector<Mesh::dim>>& directions)
+        {
+            using mesh_id_t            = typename Mesh::mesh_id_t;
+            constexpr auto pred_radius = Mesh::config_t::prediction_stencil_radius;
 
-                        const int delta_l = int(this->domain().level() - level);
+            for_each_reaching_periodic_image(mesh,
+                                             filter,
+                                             directions,
+                                             [&](std::size_t level, const auto& source, const auto& shift)
+                                             {
+                                                 // the ghosts of the image of `cells` that lie in the subdomain
+                                                 auto ghosts_of = [&](const auto& cells, std::size_t coarse_level)
+                                                 {
+                                                     return intersection(nestedExpand(translate(cells, shift).on(coarse_level), pred_radius),
+                                                                         mesh.subdomain(coarse_level));
+                                                 };
+                                                 add_ghosts_below(
+                                                     cell_list,
+                                                     level,
+                                                     [&](std::size_t coarse_level)
+                                                     {
+                                                         return ghosts_of(source[mesh_id_t::cells][level], coarse_level);
+                                                     },
+                                                     [&](std::size_t coarse_level)
+                                                     {
+                                                         return ghosts_of(source[mesh_id_t::cells_and_ghosts][level], coarse_level);
+                                                     });
+                                             });
+        }
 
-                        for (const auto& d : directions)
-                        {
-                            add_prediction_ghosts(
-                                level,
-                                [&](std::size_t coarse_level)
-                                {
-                                    return intersection(
-                                        nestedExpand(translate(neighbour.mesh[mesh_id_t::cells][level], d >> delta_l).on(coarse_level),
-                                                     pred_radius),
-                                        self(this->subdomain()).on(coarse_level));
-                                },
-                                [&](std::size_t coarse_level)
-                                {
-                                    return intersection(
-                                        nestedExpand(
-                                            translate(neighbour.mesh[mesh_id_t::cells_and_ghosts][level], d >> delta_l).on(coarse_level),
-                                            pred_radius),
-                                        self(this->subdomain()).on(coarse_level));
-                                });
-                        }
-                    });
-            }
+        // Adds the ghosts needed to compute the details at one and two levels below each cell. Reads
+        // cells_and_ghosts, which holds the cells of each rank and their scheme ghosts.
+        template <class Mesh, class CellList, class Filter>
+        void add_mr_prediction_ghosts(Mesh& mesh,
+                                      CellList& cell_list,
+                                      const Filter& filter,
+                                      const std::vector<DirectionVector<Mesh::dim>>& directions)
+        {
+            add_own_prediction_ghosts(mesh, cell_list);
+            mesh.update_meshid_neighbour(Mesh::mesh_id_t::cells_and_ghosts);
+            add_neighbour_prediction_ghosts(mesh, cell_list, filter);
+            add_periodic_prediction_ghosts(mesh, cell_list, filter, directions);
+        }
 
-            this->cells()[mesh_id_t::reference] = {cell_list, false};
+        // Some of the ghosts added by the prediction or the stencil of the scheme can be computed by projection
+        // as described in the following figure (1D example):
+        //
+        // other levels      ||||||||
+        //
+        // level 2       |-|-|.|.|.|                   |-| cells
+        //                                             |.| ghost cells added by the prediction
+        // level 1           |---|...|...|
+        //
+        // We can observe that the first ghost cell on the right of the cell at level 1 can be computed by projection
+        // from level 2. But we only have one ghost cell at level 2, so we need to add the other one to have enough information
+        //
+        // level 2       |-|-|.|.|.|.|                 |-| cells
+        //                                             |.| ghost cells added by the prediction
+        // level 1           |---|...|...|
+        //
+        // Fills proj_cells with the cells computed by projection. Going from coarse to fine, each level of
+        // reference is updated before it is read: the ghosts added at a level can need others at the next one.
+        template <class Mesh, class CellList>
+        void add_mr_projection_ghosts(Mesh& mesh, CellList& cell_list)
+        {
+            using mesh_id_t = typename Mesh::mesh_id_t;
+            using lcl_type  = typename Mesh::lcl_type;
 
-            // Some of the ghosts added by the prediction or the stencil of the scheme can be computed by projection
-            // as described in the following figure (1D example):
-            //
-            // other levels      ||||||||
-            //
-            // level 2       |-|-|.|.|.|                   |-| cells
-            //                                             |.| ghost cells added by the prediction
-            // level 1           |---|...|...|
-            //
-            // We can observe that the first ghost cell on the right of the cell at level 1 can be computed by projection
-            // from level 2. But we only have one ghost cell at level 2, so we need to add the other one to have enough information
-            //
-            // level 2       |-|-|.|.|.|.|                 |-| cells
-            //                                             |.| ghost cells added by the prediction
-            // level 1           |---|...|...|
-            //
-            for_each_level(this->cells()[mesh_id_t::reference],
+            mesh[mesh_id_t::reference] = {cell_list, false};
+
+            for_each_level(mesh[mesh_id_t::reference],
                            [&](auto level)
                            {
                                lcl_type& lcl = cell_list[level + 1];
                                lcl_type lcl_proj{level};
-                               auto expr = intersection(this->cells()[mesh_id_t::reference][level], this->get_union()[level]);
+                               auto expr = intersection(mesh[mesh_id_t::reference][level], mesh.get_union()[level]);
 
                                expr(
                                    [&](const auto& interval, const auto& index_yz)
                                    {
-                                       static_nested_loop<dim - 1, 0, 2>(
+                                       static_nested_loop<Mesh::dim - 1, 0, 2>(
                                            [&](auto s)
                                            {
                                                lcl[(index_yz << 1) + s].add_interval(interval << 1);
                                            });
                                        lcl_proj[index_yz].add_interval(interval);
                                    });
-                               this->cells()[mesh_id_t::reference][level + 1] = lcl;
-                               this->cells()[mesh_id_t::proj_cells][level]    = lcl_proj;
+                               mesh[mesh_id_t::reference][level + 1] = lcl;
+                               mesh[mesh_id_t::proj_cells][level]    = lcl_proj;
                            });
         }
-        this->cells()[mesh_id_t::reference] = {cell_list, false};
+
+        // Builds the ghosts of a multiresolution mesh from its cells and from those of its neighbours. The
+        // cells of the neighbours and the periodic images give ghosts only where `filter` says they can
+        // (see GhostReachFilter): the set expressions on the others are not traversed.
+        template <class Mesh, class Filter>
+        void build_mr_sub_mesh(Mesh& mesh, const Filter& filter)
+        {
+            using mesh_id_t = typename Mesh::mesh_id_t;
+
+            const int max_stencil_radius = mesh.max_stencil_radius();
+            const auto directions        = periodic_directions(mesh);
+            typename Mesh::cl_type cell_list(mesh.origin_point(), mesh.scaling_factor());
+
+            // Example with max_stencil_radius = 1
+            //
+            // level 2                       |.|-|-|-|-|-|-|.|                   |-| cells
+            //                                                                   |.| ghost cells
+            //
+            // level 1             |...|---|---|...|   |...|---|---|...|
+            //
+            // level 0 |.......|-------|.......|           |.......|-------|.......|
+            //
+            add_expanded_cells(cell_list, mesh[mesh_id_t::cells], max_stencil_radius);
+            // Only the own cells and their scheme ghosts: the prediction ghosts are built from them, and
+            // those of the cells of the other ranks are added from the cells_and_ghosts of these ranks.
+            mesh[mesh_id_t::cells_and_ghosts] = {cell_list, false};
+
+            add_neighbour_scheme_ghosts(mesh, cell_list, filter, max_stencil_radius);
+            add_periodic_scheme_ghosts(mesh, cell_list, filter, directions, max_stencil_radius);
+
+            // a uniform mesh has no detail to compute
+            if (mesh.max_level() != mesh.min_level())
+            {
+                add_mr_prediction_ghosts(mesh, cell_list, filter, directions);
+                add_mr_projection_ghosts(mesh, cell_list);
+            }
+            mesh[mesh_id_t::reference] = {cell_list, false};
+        }
+    }
+
+    template <class Config>
+    SAMURAI_INLINE void MRMesh<Config>::update_sub_mesh_impl()
+    {
+        ScopedTimer timer_mesh("update_sub_mesh");
+        detail::build_mr_sub_mesh(*this, detail::GhostReachFilter<self_type>(*this, this->ghost_reach()));
     }
 
     namespace detail

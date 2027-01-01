@@ -7,6 +7,7 @@
 
 #include "../algorithm.hpp"
 #include "../box.hpp"
+#include "../ghost_construction.hpp"
 #include "../mesh.hpp"
 #include "../samurai_config.hpp"
 #include "../subset/node.hpp"
@@ -197,20 +198,7 @@ namespace samurai
         SAMURAI_INLINE void Mesh<Config>::update_sub_mesh_impl()
         {
             cl_type cl;
-            auto ghost_width = cfg().ghost_width();
-            for_each_interval(this->cells()[mesh_id_t::cells],
-                              [&](std::size_t level, const auto& interval, const auto& index_yz)
-                              {
-                                  lcl_type& lcl = cl[level];
-                                  static_nested_loop<dim - 1>(
-                                      -ghost_width,
-                                      ghost_width + 1,
-                                      [&](auto stencil)
-                                      {
-                                          auto index = xt::eval(index_yz + stencil);
-                                          lcl[index].add_interval({interval.start - ghost_width, interval.end + ghost_width});
-                                      });
-                              });
+            detail::add_expanded_cells(cl, this->cells()[mesh_id_t::cells], cfg().ghost_width());
             this->cells()[mesh_id_t::cells_and_ghosts] = {cl, false};
 
             // Without cells, min_level() is past the last level and the loops below would index it.
@@ -234,11 +222,7 @@ namespace samurai
                                 .on(level);
 
                 lcl_type lcl{level};
-                expr(
-                    [&](const auto& interval, const auto& index_yz)
-                    {
-                        lcl[index_yz].add_interval({interval.start, interval.end});
-                    });
+                detail::add_intervals_to(lcl, expr);
 
                 this->cells()[mesh_id_t::proj_cells][level] = {lcl};
             }
@@ -251,11 +235,7 @@ namespace samurai
                                          this->domain(level));
 
                 lcl_type lcl{level};
-                expr(
-                    [&](const auto& interval, const auto& index_yz)
-                    {
-                        lcl[index_yz].add_interval(interval);
-                    });
+                detail::add_intervals_to(lcl, expr);
 
                 this->cells()[mesh_id_t::pred_cells][level] = {lcl};
             }
@@ -289,11 +269,7 @@ namespace samurai
             {
                 lcl_type lcl{level};
                 auto expr = union_(this->cells()[mesh_id_t::cells_and_ghosts][level], this->cells()[mesh_id_t::proj_cells][level]);
-                expr(
-                    [&](const auto& interval, const auto& index_yz)
-                    {
-                        lcl[index_yz].add_interval(interval);
-                    });
+                detail::add_intervals_to(lcl, expr);
 
                 this->cells()[mesh_id_t::all_cells][level] = {lcl};
             }
