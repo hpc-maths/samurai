@@ -267,22 +267,24 @@ namespace samurai
 
     // Boundary-contiguity cells folded into the single-pass graduation (see
     // graded_closure_single_pass). Both helpers are PURE functions of the graded level-l
-    // cells they are given: `fine_sources` is this rank's graded level-l cells followed by
-    // each neighbour's, so the result depends only on the UNION of the boundary cells and is
-    // therefore INDEPENDENT of how the MPI partition splits them between ranks (the caller
-    // then clips the result to the local coverage to keep only the cells it owns). This is
-    // the single-pass analogue of list_interval_to_refine_for_contiguous_boundary_cells.
+    // cells they are given: `fine_l` is the union of this rank's graded level-l cells and of
+    // its neighbours', so the result is INDEPENDENT of how the MPI partition splits them
+    // between ranks (the caller then clips the result to the local coverage to keep only the
+    // cells it owns). This is the single-pass analogue of
+    // list_interval_to_refine_for_contiguous_boundary_cells.
 
     namespace detail
     {
-        // The union of the cells of `parts`, arrays of the level of `model`, with the level and the
-        // geometry of `model`. It is built in one go: uniting the arrays one after the other copies the
-        // cells united so far once per array, which is slow for a rank with hundreds of neighbours.
+        // The union of the cells of `parts`, with the level, the origin point and the scaling factor of
+        // `metadata_source`, whose cells are not part of the union.
+        // It is built in one cell list: uniting the arrays one after the other copies the cells united so
+        // far once per array, which is slow for a rank with hundreds of neighbours. The intervals are
+        // not sorted first: that only pays off when most of the parts have cells in the same rows.
         template <size_t dim, typename TInterval>
         LevelCellArray<dim, TInterval>
-        merge_cells(const std::vector<LevelCellArray<dim, TInterval>>& parts, const LevelCellArray<dim, TInterval>& model)
+        merge_cells(const std::vector<LevelCellArray<dim, TInterval>>& parts, const LevelCellArray<dim, TInterval>& metadata_source)
         {
-            LevelCellList<dim, TInterval> cells(model.level(), model.origin_point(), model.scaling_factor());
+            LevelCellList<dim, TInterval> cells(metadata_source.level(), metadata_source.origin_point(), metadata_source.scaling_factor());
             for (const auto& part : parts)
             {
                 for_each_interval(part,
@@ -303,12 +305,11 @@ namespace samurai
                                                         int n_contig,
                                                         const CellArray<dim, TInterval>& domain,
                                                         const std::array<bool, dim>& is_periodic,
-                                                        const std::vector<LevelCellArray<dim, TInterval>>& fine_sources)
+                                                        const LevelCellArray<dim, TInterval>& fine_l)
     {
         using lca_t = LevelCellArray<dim, TInterval>;
         lca_t extra;
-        bool have          = false;
-        const lca_t fine_l = detail::merge_cells(fine_sources, domain[l]);
+        bool have = false;
         for_each_cartesian_direction<dim>(
             [&](const auto dir, const auto& t)
             {
@@ -337,7 +338,7 @@ namespace samurai
                                                         int max_stencil_radius,
                                                         const CellArray<dim, TInterval>& domain,
                                                         const std::array<bool, dim>& is_periodic,
-                                                        const std::vector<LevelCellArray<dim, TInterval>>& fine_sources)
+                                                        const LevelCellArray<dim, TInterval>& fine_l)
     {
         using lca_t = LevelCellArray<dim, TInterval>;
         lca_t extra;
@@ -347,7 +348,7 @@ namespace samurai
             return extra;
         }
         const size_t lc = l - 1;
-        const lca_t fine_on_c(self(detail::merge_cells(fine_sources, domain[l])).on(lc));
+        const lca_t fine_on_c(self(fine_l).on(lc));
         for_each_cartesian_direction<dim>(
             [&](const auto dir, const auto& t)
             {
@@ -617,13 +618,11 @@ namespace samurai
                     F[ll] = (ll > min_level) ? clip_to_coverage(lca_t(self(req).on(ll - 1).on(ll)), ll)
                                              : clip_to_coverage(std::move(req), ll);
                 };
-                const auto sources = [&](const lca_t& my_fine, const std::vector<lca_t>& nbr_fine)
+                // The cells of this rank are moved, neither copied nor rebuilt, when the neighbours have none.
+                const auto with_neighbours = [](lca_t&& my_fine, const std::vector<lca_t>& nbr_fine) -> lca_t
                 {
-                    std::vector<lca_t> s;
-                    s.reserve(1 + nbr_fine.size());
-                    s.push_back(my_fine);
-                    s.insert(s.end(), nbr_fine.begin(), nbr_fine.end());
-                    return s;
+                    const lca_t merged = detail::merge_cells(nbr_fine, my_fine);
+                    return merged.empty() ? std::move(my_fine) : lca_t(union_(my_fine, merged));
                 };
 
                 // Radius 2: no case 2, so the cells that drive the boundary are those of the neighbours
@@ -653,7 +652,7 @@ namespace samurai
                                                              : exchanged[k]);
                         }
                         const lca_t before = F[l];
-                        grow_F(l, boundary_case1_cells(l, n_contig, domain, is_periodic, sources(graded_level(l), nbr_fine)));
+                        grow_F(l, boundary_case1_cells(l, n_contig, domain, is_periodic, with_neighbours(graded_level(l), nbr_fine)));
                         const bool changed     = !(F[l] == before);
                         bool changed_somewhere = changed;
 #ifdef SAMURAI_WITH_MPI
@@ -692,11 +691,12 @@ namespace samurai
                     lca_t g            = graded_level(l);
                     if (max_stencil_radius > 2 && l > 0)
                     {
-                        grow_F(l,
-                               boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, sources(g, exchange_graded_level(g, l, 0))));
+                        const auto nbr_fine = exchange_graded_level(g, l, 0);
+                        grow_F(l, boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, with_neighbours(std::move(g), nbr_fine)));
                         g = graded_level(l); // refresh: case 1 must see the cells case 2 just added
                     }
-                    grow_F(l, boundary_case1_cells(l, n_contig, domain, is_periodic, sources(g, exchange_graded_level(g, l, 1))));
+                    const auto nbr_fine = exchange_graded_level(g, l, 1);
+                    grow_F(l, boundary_case1_cells(l, n_contig, domain, is_periodic, with_neighbours(std::move(g), nbr_fine)));
                     changed = !(F[l] == before);
                 }
             }

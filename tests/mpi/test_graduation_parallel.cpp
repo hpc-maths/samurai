@@ -95,6 +95,14 @@ namespace samurai
             return global;
         }
 
+        template <std::size_t d>
+        void add_cell(CellList<d>& cl, std::size_t level, const std::array<int, d>& indices)
+        {
+            xt::xtensor_fixed<int, xt::xshape<d - 1>> yz;
+            std::copy(indices.begin() + 1, indices.end(), yz.begin());
+            cl[level][yz].add_point(indices[0]);
+        }
+
         // The cells of each process refined or coarsened at random: a group of siblings all held by the
         // process may become their parent, any other cell may become its children.
         template <class Mesh>
@@ -113,12 +121,6 @@ namespace samurai
                               held.insert({cell.level, indices});
                           });
             CellList<d> cl;
-            const auto add = [&](std::size_t level, const indices_t& indices)
-            {
-                xt::xtensor_fixed<int, xt::xshape<d - 1>> yz;
-                std::copy(indices.begin() + 1, indices.end(), yz.begin());
-                cl[level][yz].add_point(indices[0]);
-            };
             const auto child = [](const indices_t& parent, std::size_t number)
             {
                 indices_t indices;
@@ -143,18 +145,18 @@ namespace samurai
                 }
                 if (can_coarsen && draw(seed + 1, level - 1, parent) < p_coarsen)
                 {
-                    add(level - 1, parent);
+                    add_cell(cl, level - 1, parent);
                 }
                 else if (level < mesh.max_level() && draw(seed, level, indices) < p_refine)
                 {
                     for (std::size_t c = 0; c < nb_children; ++c)
                     {
-                        add(level + 1, child(indices, c));
+                        add_cell(cl, level + 1, child(indices, c));
                     }
                 }
                 else
                 {
-                    add(level, indices);
+                    add_cell(cl, level, indices);
                 }
             }
             return CellArray<d>{cl, false};
@@ -450,8 +452,9 @@ namespace samurai
             }
         }
 
-        // The cells of level 2 are dealt to the processes at random: the subdomains are scattered, each
-        // one touches all the others, and their bounding boxes overlap.
+        // The initial cells, of level 3, are dealt to the processes by blocks of the size of a level-2
+        // cell, with a deterministic hash: a subdomain is scattered over the domain instead of being one
+        // contiguous block.
         template <std::size_t d, int radius>
         void expect_the_graduation_of_the_whole_mesh_when_scattered(Domain domain, bool periodic_in_y, std::size_t max_level)
         {
@@ -481,9 +484,7 @@ namespace samurai
                 const int owner = static_cast<int>(draw(7, 2, block) * world.size());
                 if (owner == world.rank() && in_domain(domain, indices))
                 {
-                    xt::xtensor_fixed<int, xt::xshape<d - 1>> yz;
-                    std::copy(indices.begin() + 1, indices.end(), yz.begin());
-                    cl[start][yz].add_point(indices[0]);
+                    add_cell(cl, start, indices);
                 }
             }
             const CellArray<d> cells{cl, false};
