@@ -85,13 +85,13 @@ namespace samurai_test
      * every child exactly once.
      */
     template <class Mesh, class Box, class Pred>
-    Mesh make_locally_refined_mesh(const Box& box, std::size_t level, const Pred& refine_here)
+    Mesh make_locally_refined_mesh(const Box& box, std::size_t level, const Pred& refine_here, bool periodic = false)
     {
         constexpr std::size_t dim = Mesh::dim;
         using mesh_id_t           = typename Mesh::mesh_id_t;
         using value_t             = typename Mesh::interval_t::value_t;
 
-        auto coarse = samurai::mra::make_mesh(box, samurai::mesh_config<dim>().min_level(level).max_level(level));
+        auto coarse = samurai::mra::make_mesh(box, samurai::mesh_config<dim>().min_level(level).max_level(level).periodic(periodic));
 
         typename Mesh::cl_type cl;
         samurai::for_each_cell(coarse[mesh_id_t::cells],
@@ -114,7 +114,7 @@ namespace samurai_test
                                        cl[level + 1][yz_child].add_interval({2 * i, 2 * i + 2});
                                    }
                                });
-        return samurai::mra::make_mesh(cl, samurai::mesh_config<dim>().min_level(level).max_level(level + 1));
+        return samurai::mra::make_mesh(cl, samurai::mesh_config<dim>().min_level(level).max_level(level + 1).periodic(periodic));
     }
 
     /**

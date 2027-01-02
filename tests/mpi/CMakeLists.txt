@@ -103,7 +103,7 @@ foreach(np 1 2 3 4)
 endforeach()
 
 # Graph construction test (always built with MPI; no external library needed)
-add_mpi_gtest(test_lb_graph)
+add_mpi_gtest(test_lb_graph SINGLE_PROCESS)
 
 # PETSc block solvers in parallel (only if PETSc is enabled)
 if(WITH_PETSC)
