@@ -315,29 +315,44 @@ namespace samurai
             using mesh_id_t            = typename Mesh::mesh_id_t;
             constexpr auto pred_radius = Mesh::config_t::prediction_stencil_radius;
 
-            for_each_reaching_periodic_image(mesh,
-                                             filter,
-                                             directions,
-                                             [&](std::size_t level, const auto& source, const auto& shift)
-                                             {
-                                                 // the ghosts of the image of `cells` that lie in the subdomain
-                                                 auto ghosts_of = [&](const auto& cells, std::size_t coarse_level)
-                                                 {
-                                                     return intersection(nestedExpand(translate(cells, shift).on(coarse_level), pred_radius),
-                                                                         mesh.subdomain(coarse_level));
-                                                 };
-                                                 add_ghosts_below(
-                                                     cell_list,
-                                                     level,
-                                                     [&](std::size_t coarse_level)
-                                                     {
-                                                         return ghosts_of(source[mesh_id_t::cells][level], coarse_level);
-                                                     },
-                                                     [&](std::size_t coarse_level)
-                                                     {
-                                                         return ghosts_of(source[mesh_id_t::cells_and_ghosts][level], coarse_level);
-                                                     });
-                                             });
+            for_each_reaching_periodic_image(
+                mesh,
+                filter,
+                directions,
+                [&](std::size_t level, const auto& source, const auto& shift)
+                {
+                    // The ghosts of the image of `cells` that lie in the subdomain, or outside
+                    // the domain within the prediction radius of the subdomain along the axes
+                    // the image is not shifted along. The latter carry a value to the ghosts
+                    // beyond a corner: the periodic directions are copied one after the other,
+                    // and a ghost beyond a periodic face and another face is the image, by a
+                    // shift across the periodic face, of a ghost beyond the other face only.
+                    // Along the shifted axes a ghost outside the domain carries nothing, and
+                    // it would come from cells farther than the ghost reach of the mesh.
+                    std::array<bool, Mesh::dim> is_not_shifted;
+                    for (std::size_t d = 0; d < Mesh::dim; ++d)
+                    {
+                        is_not_shifted[d] = shift[d] == 0;
+                    }
+                    auto ghosts_of = [&](const auto& cells, std::size_t coarse_level)
+                    {
+                        return intersection(
+                            nestedExpand(translate(cells, shift).on(coarse_level), pred_radius),
+                            union_(mesh.subdomain(coarse_level),
+                                   difference(expand(mesh.subdomain(coarse_level), pred_radius, is_not_shifted), mesh.domain(coarse_level))));
+                    };
+                    add_ghosts_below(
+                        cell_list,
+                        level,
+                        [&](std::size_t coarse_level)
+                        {
+                            return ghosts_of(source[mesh_id_t::cells][level], coarse_level);
+                        },
+                        [&](std::size_t coarse_level)
+                        {
+                            return ghosts_of(source[mesh_id_t::cells_and_ghosts][level], coarse_level);
+                        });
+                });
         }
 
         // Adds the ghosts needed to compute the details at one and two levels below each cell. Reads

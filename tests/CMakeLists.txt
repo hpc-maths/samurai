@@ -91,6 +91,7 @@ set(SAMURAI_TESTS
     test_list_of_intervals.cpp
     test_load_balancing_weight.cpp
     test_mesh_config.cpp
+    test_mr_periodic_corner_ghosts.cpp
     test_mra.cpp
     test_periodic.cpp
     test_portion.cpp

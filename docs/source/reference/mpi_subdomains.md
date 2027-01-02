@@ -350,6 +350,7 @@ Each subdomain message contains values for every field and is sent only to ranks
 
 Subdomain exchanges use `detail::exchange_subdomains_merged` and the recorded plan.
 Periodic exchanges use `update_ghost_periodic` and the same plan, one periodic direction after the other, because a direction reads at the corners the ghosts that the previous directions filled.
+A ghost beyond a periodic face and another face is thus the image of a ghost beyond the other face only: the reference of an adapted mesh holds that ghost too, even when no detail of its own side reads it.
 Interface cells lie inside the global domain and belong to a neighbouring rank. Out-of-domain ghosts lie outside the global domain and are filled by boundary conditions. All these cells may lie outside the local subdomain; out of domain always refers to the global domain, never to the subdomain. A real cell has a cell owner, the rank that holds it; an out-of-domain ghost has none, but it has a computing rank, the one that evaluates its boundary condition: the rank whose subdomain holds the boundary cell the condition fills it from, layer by layer (`out_of_domain_ghosts_sent_to`, `out_of_domain_ghosts_received_from`).
 The computing rank computes the value and sends it to the ranks that store the ghost.
 
