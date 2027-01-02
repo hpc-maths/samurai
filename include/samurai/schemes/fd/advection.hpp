@@ -60,27 +60,25 @@ namespace samurai::fd
             }
         }
 
-        return make_point_scheme(order == 1 ? "upwind" : "upwind3",
-                                 stencil,
-                                 [a](auto& out, const auto& u, double h)
-                                 {
-                                     // |a_d| D(u) is a_d du/dx_d whatever the sign of a_d,
-                                     // D being the derivative along the upwind direction
-                                     [&]<std::size_t... d>(std::index_sequence<d...>)
-                                     {
-                                         if constexpr (order == 1)
-                                         {
-                                             out = ((std::abs(a[d]) * (u[0] - u[1 + d])) + ...) / h;
-                                         }
-                                         else
-                                         {
-                                             out = ((std::abs(a[d])
-                                                     * (2. * u[1 + 3 * d] + 3. * u[0] - 6. * u[2 + 3 * d] + u[3 + 3 * d]))
-                                                    + ...)
-                                                 / (6. * h);
-                                         }
-                                     }(std::make_index_sequence<dim>{});
-                                 });
+        return make_point_scheme(
+            order == 1 ? "upwind" : "upwind3",
+            stencil,
+            [a](auto& out, const auto& u, double h)
+            {
+                // |a_d| D(u) is a_d du/dx_d whatever the sign of a_d,
+                // D being the derivative along the upwind direction
+                [&]<std::size_t... d>(std::index_sequence<d...>)
+                {
+                    if constexpr (order == 1)
+                    {
+                        out = ((std::abs(a[d]) * (u[0] - u[1 + d])) + ...) / h;
+                    }
+                    else
+                    {
+                        out = ((std::abs(a[d]) * (2. * u[1 + 3 * d] + 3. * u[0] - 6. * u[2 + 3 * d] + u[3 + 3 * d])) + ...) / (6. * h);
+                    }
+                }(std::make_index_sequence<dim>{});
+            });
     }
 
 } // namespace samurai::fd

@@ -217,7 +217,13 @@ namespace samurai
 
         // refined: row 0 -> [0, 5), row 1 -> [2, 3), row 2 -> [2, 3)
         EXPECT_EQ(collect_2d(expand(point_projection(ca[0], 1), 1)),
-                  (std::vector<row_t>{{-1, {-1, 6}}, {0, {-1, 6}}, {1, {-1, 6}}, {2, {1, 4}}, {3, {1, 4}}}));
+                  (std::vector<row_t>{
+                      {-1, {-1, 6}},
+                      {0,  {-1, 6}},
+                      {1,  {-1, 6}},
+                      {2,  {1, 4} },
+                      {3,  {1, 4} }
+        }));
     }
 
     TEST(point_projection, point_sets_of_different_levels_do_not_mix)

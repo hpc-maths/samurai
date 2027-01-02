@@ -11,8 +11,8 @@
 #include <tuple>
 
 #include "../../algorithm.hpp"
-#include "../../cell_list.hpp"
 #include "../../arguments.hpp"
+#include "../../cell_list.hpp"
 #include "../../mr/config.hpp"
 #include "../../subset/node.hpp"
 #include "../../subset/point_projection.hpp"
@@ -115,7 +115,7 @@ namespace samurai::fd
                                                    return;
                                                }
                                                // detail relative to the threshold of its field
-                                               double dt   = std::abs(point_detail(field, level, point)) / epsilons[0];
+                                               double dt     = std::abs(point_detail(field, level, point)) / epsilons[0];
                                                std::size_t k = 1;
                                                ((dt = std::max(dt, std::abs(point_detail(fields, level, point)) / epsilons[k++])), ...);
                                                if (dt > 1.)
@@ -152,7 +152,9 @@ namespace samurai::fd
                 // children on this level of the strongly significant points of level - 1
                 const auto children = intersection(expand(point_projection(strong_ca[level - 1], level), 1), domain);
                 const lca_type seeds(union_(expand(s, safety), children), mesh.origin_point(), mesh.scaling_factor());
-                const lca_type kept(intersection(union_(seeds, mesh.stencil_footprint(seeds)), domain), mesh.origin_point(), mesh.scaling_factor());
+                const lca_type kept(intersection(union_(seeds, mesh.stencil_footprint(seeds)), domain),
+                                    mesh.origin_point(),
+                                    mesh.scaling_factor());
 
                 if (level == max_lv)
                 {
@@ -209,7 +211,7 @@ namespace samurai::fd
         (update_ghosts(fields), ...);
         Mesh new_mesh(mesh.box(), mesh.min_level(), mesh.max_level(), adapted_real_points(parameters, epsilons, fields...));
 
-        auto new_values = std::make_tuple(make_scalar_field<double>(fields.name(), new_mesh)...);
+        auto new_values           = std::make_tuple(make_scalar_field<double>(fields.name(), new_mesh)...);
         const auto& old_reference = mesh[mesh_id_t::reference];
         const auto& old_predicted = mesh[mesh_id_t::predicted];
         const auto& new_reference = new_mesh[mesh_id_t::reference];
@@ -221,42 +223,41 @@ namespace samurai::fd
         for (std::size_t level = new_mesh.min_level(); level <= new_mesh.max_level(); ++level)
         {
             const typename Mesh::lca_type known(new_mesh.known(level), new_mesh.origin_point(), new_mesh.scaling_factor());
-            detail::for_each_point<Mesh>(
-                known,
-                [&](const auto& point)
-                {
-                    const std::size_t index = storage(new_reference, level, point);
-                    if (level > new_mesh.min_level() && !detail::is_odd_point<Mesh::dim>(point))
-                    {
-                        const point_coords_t<Mesh> coarse = point / 2;
-                        const std::size_t coarse_index    = storage(new_reference, level - 1, coarse);
-                        std::apply(
-                            [&](auto&... values)
-                            {
-                                ((values.array()[index] = values.array()[coarse_index]), ...);
-                            },
-                            new_values);
-                    }
-                    else if (find(old_reference[level], point) != -1 && find(old_predicted[level], point) == -1)
-                    {
-                        const std::size_t old_index = storage(old_reference, level, point);
-                        std::apply(
-                            [&](auto&... values)
-                            {
-                                ((values.array()[index] = fields.array()[old_index]), ...);
-                            },
-                            new_values);
-                    }
-                    else
-                    {
-                        std::apply(
-                            [&](auto&... values)
-                            {
-                                ((values.array()[index] = predicted_value(values, level, point)), ...);
-                            },
-                            new_values);
-                    }
-                });
+            detail::for_each_point<Mesh>(known,
+                                         [&](const auto& point)
+                                         {
+                                             const std::size_t index = storage(new_reference, level, point);
+                                             if (level > new_mesh.min_level() && !detail::is_odd_point<Mesh::dim>(point))
+                                             {
+                                                 const point_coords_t<Mesh> coarse = point / 2;
+                                                 const std::size_t coarse_index    = storage(new_reference, level - 1, coarse);
+                                                 std::apply(
+                                                     [&](auto&... values)
+                                                     {
+                                                         ((values.array()[index] = values.array()[coarse_index]), ...);
+                                                     },
+                                                     new_values);
+                                             }
+                                             else if (find(old_reference[level], point) != -1 && find(old_predicted[level], point) == -1)
+                                             {
+                                                 const std::size_t old_index = storage(old_reference, level, point);
+                                                 std::apply(
+                                                     [&](auto&... values)
+                                                     {
+                                                         ((values.array()[index] = fields.array()[old_index]), ...);
+                                                     },
+                                                     new_values);
+                                             }
+                                             else
+                                             {
+                                                 std::apply(
+                                                     [&](auto&... values)
+                                                     {
+                                                         ((values.array()[index] = predicted_value(values, level, point)), ...);
+                                                     },
+                                                     new_values);
+                                             }
+                                         });
         }
 
         mesh.swap(new_mesh);

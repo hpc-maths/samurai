@@ -8,10 +8,10 @@
 
 #include <gtest/gtest.h>
 
+#include <samurai/arguments.hpp>
 #include <samurai/box.hpp>
 #include <samurai/cell_list.hpp>
 #include <samurai/field.hpp>
-#include <samurai/arguments.hpp>
 #include <samurai/mr/config.hpp>
 #include <samurai/schemes/fd/advection.hpp>
 #include <samurai/schemes/fd/diffusion.hpp>

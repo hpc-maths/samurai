@@ -24,8 +24,8 @@
 #include <samurai/arguments.hpp>
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
-#include <samurai/samurai.hpp>
 #include <samurai/mr/config.hpp>
+#include <samurai/samurai.hpp>
 #include <samurai/schemes/fd/diffusion.hpp>
 #include <samurai/schemes/fd/point_adapt.hpp>
 #include <samurai/schemes/fd/point_io.hpp>
@@ -74,7 +74,7 @@ RunResult run(const Parameters& params, samurai::mra_config mra_config, bool ada
     auto u    = samurai::make_scalar_field<double>("u", mesh);
     auto unp1 = samurai::make_scalar_field<double>("unp1", mesh);
 
-    const auto lap = samurai::fd::make_laplacian<dim>();
+    const auto lap   = samurai::fd::make_laplacian<dim>();
     const auto exact = [&](double t)
     {
         return [&params, t](const auto& x)
@@ -126,8 +126,9 @@ RunResult run(const Parameters& params, samurai::mra_config mra_config, bool ada
 
         if (verbose)
         {
-            std::cout << fmt::format("iteration {}: t = {:.5f}, dt = {:.3e}, real points = {}", nt, t, step, mesh.nb_cells(Mesh::mesh_id_t::cells))
-                      << std::endl;
+            std::cout
+                << fmt::format("iteration {}: t = {:.5f}, dt = {:.3e}, real points = {}", nt, t, step, mesh.nb_cells(Mesh::mesh_id_t::cells))
+                << std::endl;
             if (adaptive && (t >= static_cast<double>(nsave) * dt_save || t >= params.Tf))
             {
                 const std::string suffix = params.nfiles != 1 ? fmt::format("_ite_{}", nsave++) : "";

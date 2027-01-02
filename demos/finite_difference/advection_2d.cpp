@@ -157,8 +157,9 @@ std::vector<double> run(const Parameters& params, samurai::mra_config mra_config
 
         if (verbose)
         {
-            std::cout << fmt::format("iteration {}: t = {:.5f}, dt = {:.3e}, real points = {}", nt, t, step, mesh.nb_cells(Mesh::mesh_id_t::cells))
-                      << std::endl;
+            std::cout
+                << fmt::format("iteration {}: t = {:.5f}, dt = {:.3e}, real points = {}", nt, t, step, mesh.nb_cells(Mesh::mesh_id_t::cells))
+                << std::endl;
             if (adaptive && (t >= static_cast<double>(nsave) * dt_save || t >= params.Tf))
             {
                 const std::string suffix = params.nfiles != 1 ? fmt::format("_ite_{}", nsave++) : "";
@@ -246,7 +247,11 @@ int main(int argc, char* argv[])
     auto mra_config = samurai::mra_config().epsilon(1e-3);
     mra_config.parse_args();
 
-    std::cout << fmt::format("levels [{}, {}], epsilon = {:.1e}, upwind order {}", params.min_level, params.max_level, mra_config.epsilon(), params.order)
+    std::cout << fmt::format("levels [{}, {}], epsilon = {:.1e}, upwind order {}",
+                             params.min_level,
+                             params.max_level,
+                             mra_config.epsilon(),
+                             params.order)
               << std::endl;
     if (params.order == 3)
     {

@@ -88,7 +88,8 @@ namespace samurai::fd
 
             /// Writes a scalar attribute of `grid`, centred on its nodes or its cells.
             template <class T>
-            void attribute(pugi::xml_node grid, const std::string& name, const char* center, const std::string& h5_path, const std::vector<T>& values)
+            void
+            attribute(pugi::xml_node grid, const std::string& name, const char* center, const std::string& h5_path, const std::vector<T>& values)
             {
                 auto attribute                              = grid.append_child("Attribute");
                 attribute.append_attribute("Name")          = name.c_str();
@@ -146,13 +147,13 @@ namespace samurai::fd
                           levels.push_back(cell.level);
                       });
 
-        auto grid                                 = h5.grid("points");
-        auto topology                             = grid.append_child("Topology");
+        auto grid                                     = h5.grid("points");
+        auto topology                                 = grid.append_child("Topology");
         topology.append_attribute("TopologyType")     = "Polyvertex";
         topology.append_attribute("NumberOfElements") = n;
         topology.append_attribute("NodesPerElement")  = 1;
-        auto geometry                             = grid.append_child("Geometry");
-        geometry.append_attribute("GeometryType") = "XYZ";
+        auto geometry                                 = grid.append_child("Geometry");
+        geometry.append_attribute("GeometryType")     = "XYZ";
         h5.write(geometry, "/points/coordinates", coordinates, {n, 3});
         h5.attribute(grid, "level", "Node", "/points/level", levels);
 

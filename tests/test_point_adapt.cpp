@@ -7,9 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <samurai/arguments.hpp>
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
-#include <samurai/arguments.hpp>
 #include <samurai/mr/config.hpp>
 #include <samurai/schemes/fd/point_adapt.hpp>
 #include <samurai/schemes/fd/point_mesh.hpp>
