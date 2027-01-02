@@ -95,6 +95,8 @@ The parent holds the mean of its children; the prediction (dashed) keeps that me
 
 With $d$ the dimension and $L$ the maximum level, the threshold at level $\ell$ is $\epsilon_\ell = \epsilon / 2^{d(L - \ell)}$.
 Cells at level $\ell$ are merged into their parent when their details are at most $\epsilon_\ell$ and the detail of the parent is at most $2^{\text{regularity}} \, \epsilon_\ell$.
+They are never merged into a parent that overruns the domain or lies within the ghost width of such a cell, nor into one within the ghost width of a periodic face at a level where the period is not a whole number of cells: the cells near such a face stay finer than the minimum level.
+Only the adaptation enforces these two rules: a mesh that you build yourself with coarse cells next to such a face is not corrected, and its periodic ghosts can hold wrong values.
 A cell is refined when its detail exceeds $2^{\text{regularity} + d} \, \epsilon_\ell$.
 {ref}`plate-adapt-1d` applies these rules to the bump of the example in one dimension, with the same levels and `epsilon`.
 

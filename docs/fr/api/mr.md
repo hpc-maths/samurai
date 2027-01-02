@@ -38,6 +38,8 @@ Les surcharges qui prennent un argument template `bool` fixent l'argument `enlar
 
 `keep_boundary_refined` marque comme conservées les cellules du niveau maximal situées le long du bord du domaine.
 L'adaptation l'appelle lorsque le programme est lancé avec `--refine-boundary`.
+`keep_cells_without_valid_parent` marque comme conservées les cellules dont le parent déborde du domaine, se trouve à moins d'une largeur de cellules fantômes d'une cellule qui en déborde, ou à moins de cette largeur d'un bord périodique à un niveau où la période n'est pas un nombre entier de cellules.
+L'adaptation l'appelle toujours.
 
 ## Lancer l'adaptation
 

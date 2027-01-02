@@ -279,6 +279,57 @@ namespace samurai
         }
     }
 
+    /// Keeps the cells that the adaptation must not replace by their parent, because the parent
+    ///
+    ///  - is not entirely inside the domain: its other children do not exist, although the criterion
+    ///    tags them with the cells of the domain. The mesh would overrun the domain.
+    ///  - is within the ghost width of such a cell: the cells of the parent level next to the face could
+    ///    make a layer too thin for the ghosts of the finer cells to be predicted.
+    ///  - is within the ghost width of a periodic face, when the period is not a whole number of cells of
+    ///    its level: the ghosts it needs are not the translates of cells of this level.
+    ///
+    /// The levels where the domain is a set of whole cells have none of them.
+    template <class Mesh>
+    void keep_cells_without_valid_parent(const Mesh& mesh, auto& tag)
+    {
+        constexpr std::size_t dim = Mesh::dim;
+        using mesh_id_t           = typename Mesh::mesh_id_t;
+        using lca_type            = typename Mesh::lca_type;
+
+        const std::size_t max_level = mesh.max_level();
+        const auto min_indices      = mesh.domain_min_indices();
+        const auto max_indices      = mesh.domain_max_indices();
+
+        for (std::size_t level = max_level; level > mesh.min_level(); --level)
+        {
+            const std::size_t parent_level = level - 1;
+            const std::size_t delta        = max_level - parent_level;
+            const auto& incomplete_parents = mesh.incomplete_domain_cells(parent_level);
+            if (incomplete_parents.empty())
+            {
+                continue;
+            }
+
+            std::array<bool, dim> is_cut_period;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                is_cut_period[d] = mesh.is_periodic(d) && (max_indices[d] - min_indices[d]) % (1 << delta) != 0;
+            }
+            const lca_type parents_away_from_cut_faces(
+                difference(mesh.domain(parent_level), nestedExpand(incomplete_parents, mesh.ghost_width())));
+            const lca_type coarsenable_parents(
+                contract(parents_away_from_cut_faces, static_cast<std::size_t>(mesh.ghost_width()), is_cut_period));
+
+            auto kept = difference(mesh[mesh_id_t::cells][level], self(coarsenable_parents).on(level));
+            for_each_cell(mesh,
+                          kept,
+                          [&](const auto& cell)
+                          {
+                              tag[cell] |= static_cast<std::uint8_t>(CellFlag::keep);
+                          });
+        }
+    }
+
     /// The positions of all_cells[level] that lie below a leaf cell at level + 1 or level + 2: where the
     /// adaptation computes the detail at that level.
     template <class Mesh>
@@ -345,6 +396,10 @@ namespace samurai
             update_tag_subdomains(level, m_tag, true);
         }
         times::timers.stop("tag cells");
+
+        times::timers.start("keep cells without valid parent");
+        keep_cells_without_valid_parent(mesh, m_tag);
+        times::timers.stop("keep cells without valid parent");
 
         times::timers.start("refine boundary");
         if (args::refine_boundary) // cppcheck-suppress knownConditionTrueFalse

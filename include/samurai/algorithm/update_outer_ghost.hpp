@@ -20,28 +20,51 @@ namespace samurai
 {
     namespace detail
     {
+        // Fills the ghosts of `level` that no finer ghost fills, because the domain is not a set of whole
+        // cells of `level` there: linear extrapolation from the two cells before them, towards the domain,
+        // or a copy of the cell before them where the domain is a single cell thick.
+        template <class Field>
+        void
+        extrapolate_behind_incomplete_cells(std::size_t level, const DirectionVector<Field::dim>& direction, std::size_t layer, Field& field)
+        {
+            constexpr std::size_t dim = Field::dim;
+            const auto& mesh          = field.mesh();
+            for_each_entry(mesh, incomplete_cell_extrapolation_table<dim, 2>()(level, direction, layer), extrapolation_of(field));
+            for_each_entry(mesh, incomplete_cell_extrapolation_table<dim, 3>()(level, direction, layer), extrapolation_of(field));
+        }
+
         template <class Field>
         void project_bc_layer(std::size_t proj_level, const DirectionVector<Field::dim>& direction, std::size_t layer, Field& field)
         {
             const auto& mesh = field.mesh();
             assert(layer > 0 && layer <= static_cast<std::size_t>(mesh.max_stencil_radius()));
 
+            [[maybe_unused]] bool childless = false;
             for_each_entry(mesh,
                            bc_projection_table<Field::dim>()(proj_level, direction, layer),
                            [&](const ChildrenEntry& e)
                            {
-#if !defined(NDEBUG) && !defined(SAMURAI_WITH_MPI)
-                               // It can happen in normal conditions if the domain has a hole, so only a box domain raises an error.
-                               if (e.children.empty() && mesh.domain().is_box())
-                               {
-                                   std::cerr << "No children found for the ghost of " << describe_cell(mesh, e.cell.index)
-                                             << " during the projection of the B.C. into level " << proj_level << std::endl;
-                                   save(fs::current_path(), "update_ghosts", {true, true}, mesh, field);
-                                   assert(false);
-                               }
-#endif
+                               childless = childless || e.children.empty();
                                project_children(field, e);
                            });
+#if !defined(NDEBUG) && !defined(SAMURAI_WITH_MPI)
+            // A ghost without children is normal behind an incomplete cell of the domain. It can also happen
+            // in normal conditions if the domain has a hole, so only a box domain raises an error.
+            if (childless && mesh.domain().is_box())
+            {
+                const auto ghosts = childless_bc_ghosts(mesh, proj_level, direction, layer);
+                auto unexpected   = difference(ghosts,
+                                             translate(mesh.incomplete_domain_cells(proj_level), static_cast<int>(layer) * direction));
+                if (!unexpected.empty())
+                {
+                    std::cerr << "No children found for some ghosts of the layer " << layer << " in the direction " << direction
+                              << " during the projection of the B.C. into level " << proj_level << std::endl;
+                    save(fs::current_path(), "update_ghosts", {true, true}, mesh, field);
+                    assert(false);
+                }
+            }
+#endif
+            extrapolate_behind_incomplete_cells(proj_level, direction, layer, field);
         }
 
         /**
@@ -204,6 +227,10 @@ namespace samurai
                         }
                         if (!any_periodic)
                         {
+                            if (level < mesh.max_level())
+                            {
+                                detail::extrapolate_behind_incomplete_cells(level, direction, 1, field);
+                            }
                             update_outer_corners_by_polynomial_extrapolation(level, direction, field);
                             // A boundary condition that owns the diagonal directions overwrites the
                             // extrapolation just applied (no FV condition does; an LBM reflection with

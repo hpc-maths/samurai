@@ -132,26 +132,23 @@ namespace samurai
             std::size_t cell;
             PoolRange children;
         };
-    }
 
-    // The children family: the children come in the order of a set traversal, x fastest.
-    struct ChildrenFamily
-    {
-        template <class...>
-        using row_type = detail::ChildrenTableEntry;
-
-        std::size_t max_depth;
-
-        template <class Mesh, class Set, class Emit, class... Params>
-        void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
+        // Calls f(mesh_interval, x, cell, children) for each cell of `set`: the interval of the set that holds
+        // it, its first coordinate, its storage index and those of its children in the reference mesh, one
+        // level down or, when it has none there, up to max_depth levels down. The children come in the order of
+        // a set traversal, x fastest, and the span is valid during the call only.
+        // Throws std::out_of_range for a cell of the set that is not in the reference mesh.
+        template <class Mesh, class Set, class Func>
+        void for_each_cell_with_children(const Mesh& mesh, Set& set, std::size_t max_depth, Func&& f)
         {
             constexpr std::size_t dim = Mesh::dim;
             using mesh_id_t           = typename Mesh::mesh_id_t;
             using lca_t               = typename Mesh::lca_type;
             using value_t             = typename lca_t::value_t;
-            using row_t               = detail::RowLookup<lca_t>;
+            using row_t               = RowLookup<lca_t>;
             const auto& ref           = mesh[mesh_id_t::reference];
 
+            std::vector<std::size_t> children;
             for_each_table_interval(
                 mesh,
                 set,
@@ -198,9 +195,8 @@ namespace samurai
                         {
                             throw std::out_of_range("children_table: a cell of the set is not in the reference mesh");
                         }
-                        detail::ChildrenTableEntry entry{static_cast<std::size_t>(interval->index + x), emit.new_range()};
-                        for (std::size_t depth = 1; depth <= max_depth && entry.children.count == 0 && level + depth <= ref.max_level();
-                             ++depth)
+                        children.clear();
+                        for (std::size_t depth = 1; depth <= max_depth && children.empty() && level + depth <= ref.max_level(); ++depth)
                         {
                             const auto n = static_cast<value_t>(value_t{1} << depth);
                             for (auto& row : rows_at(depth))
@@ -209,14 +205,59 @@ namespace samurai
                                 {
                                     if (const auto* found = row.interval_of(child_x))
                                     {
-                                        emit.add(entry.children, static_cast<std::size_t>(found->index + child_x));
+                                        children.push_back(static_cast<std::size_t>(found->index + child_x));
                                     }
                                 }
                             }
                         }
-                        emit(entry);
+                        f(mesh_interval, x, static_cast<std::size_t>(interval->index + x), std::span<const std::size_t>(children));
                     }
                 });
+        }
+
+        // The cells of `set`, at `level`, that have no children down to max_depth levels: those whose entry in
+        // children_table(set_fn, max_depth) has none. Throws as for_each_cell_with_children.
+        template <class Mesh, class Set>
+        auto cells_without_children(const Mesh& mesh, std::size_t level, Set set, std::size_t max_depth)
+        {
+            typename Mesh::lcl_type childless(level, mesh.origin_point(), mesh.scaling_factor());
+            for_each_cell_with_children(mesh,
+                                        set,
+                                        max_depth,
+                                        [&](const auto& mesh_interval, auto x, std::size_t, std::span<const std::size_t> children)
+                                        {
+                                            if (children.empty())
+                                            {
+                                                childless[mesh_interval.index].add_interval({x, x + 1});
+                                            }
+                                        });
+            return typename Mesh::lca_type(childless);
+        }
+    }
+
+    // The children family: the children come in the order of a set traversal, x fastest.
+    struct ChildrenFamily
+    {
+        template <class...>
+        using row_type = detail::ChildrenTableEntry;
+
+        std::size_t max_depth;
+
+        template <class Mesh, class Set, class Emit, class... Params>
+        void record(const Mesh& mesh, Set& set, Emit& emit, const Params&...) const
+        {
+            detail::for_each_cell_with_children(mesh,
+                                                set,
+                                                max_depth,
+                                                [&](const auto&, auto, std::size_t cell, std::span<const std::size_t> children)
+                                                {
+                                                    detail::ChildrenTableEntry entry{cell, emit.new_range()};
+                                                    for (const std::size_t child : children)
+                                                    {
+                                                        emit.add(entry.children, child);
+                                                    }
+                                                    emit(entry);
+                                                });
         }
 
         template <class... Params>

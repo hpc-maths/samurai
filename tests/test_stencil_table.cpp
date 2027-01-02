@@ -13,6 +13,7 @@
 #include <map>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -576,6 +577,62 @@ namespace samurai
             });
     }
 
+    // The ghosts selected as childless are those whose entry in the table of the projection has no children,
+    // on a mesh where some ghosts have their children two levels down.
+    TEST(stencil_table, childless_ghosts_are_those_of_the_projection_table)
+    {
+        with_adapted_mesh(
+            [](auto& u)
+            {
+                const auto& mesh = u.mesh();
+                using mesh_id_t  = typename std::decay_t<decltype(mesh)>::mesh_id_t;
+
+                std::size_t n_two_down = 0;
+                for (std::size_t level = 0; level < mesh.max_level(); ++level)
+                {
+                    for_each_cartesian_direction<2>(
+                        [&](const auto& dir)
+                        {
+                            for (std::size_t layer = 1; layer <= detail::outer_half_ghost_width(mesh); ++layer)
+                            {
+                                const auto ghosts = detail::childless_bc_ghosts(mesh, level, direction_t(dir), layer);
+                                std::vector<std::size_t> selected;
+                                auto selection = intersection(mesh[mesh_id_t::reference][level], ghosts);
+                                for_each_cell(mesh,
+                                              selection,
+                                              [&](const auto& cell)
+                                              {
+                                                  selected.push_back(static_cast<std::size_t>(cell.index));
+                                              });
+
+                                const auto childless = [&](const auto& table)
+                                {
+                                    std::vector<std::size_t> cells;
+                                    for (const auto& entry : detail::record_entries(mesh, table(level, direction_t(dir), layer)).entries)
+                                    {
+                                        if (entry.children.count == 0)
+                                        {
+                                            cells.push_back(entry.cell);
+                                        }
+                                    }
+                                    return cells;
+                                };
+                                EXPECT_EQ(selected, childless(detail::bc_projection_table<2>())) << "level " << level << ", layer " << layer;
+
+                                const auto one_level_down = children_table(
+                                    [](const auto& m, std::size_t l, const direction_t& d, std::size_t k)
+                                    {
+                                        return detail::bc_projection_ghosts(m, detail::MeshCellSets{m}, l, d, static_cast<int>(k));
+                                    },
+                                    1);
+                                n_two_down += childless(one_level_down).size() - selected.size();
+                            }
+                        });
+                }
+                EXPECT_GT(n_two_down, 0u);
+            });
+    }
+
     // A children table refuses a cell of the set that is not in the reference mesh.
     TEST(stencil_table, children_of_a_cell_outside_the_reference)
     {
@@ -594,6 +651,9 @@ namespace samurai
                     const WithEntryTables with(tables);
                     EXPECT_THROW(for_each_entry(mesh, beyond(mesh.max_level()), [](const auto&) {}), std::out_of_range);
                 }
+                const auto shifted = translate(mesh[std::decay_t<decltype(mesh)>::mesh_id_t::reference][mesh.min_level()],
+                                               direction_t{1000, 0});
+                EXPECT_THROW(std::ignore = detail::cells_without_children(mesh, mesh.min_level(), shifted, 1), std::out_of_range);
             });
     }
 

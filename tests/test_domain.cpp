@@ -334,4 +334,58 @@ namespace samurai
         // a single cell of level 0 has the interval end 2^30 at level 30
         EXPECT_NO_THROW(std::ignore = amr::make_mesh(Box<double, 1>({0.}, {1.}), from_level_1));
     }
+
+    // The incomplete cells of a level are those of the domain that hold fewer finest cells than a whole cell.
+    TEST(domain, incomplete_cells)
+    {
+        using mesh_t                    = MRMesh<mesh_config<2>>;
+        constexpr std::size_t max_level = 4;
+        typename mesh_t::cl_type cells;
+        for (int j = 0; j < 24; ++j)
+        {
+            if (j >= 9 && j < 12)
+            {
+                cells[max_level][{j}].add_interval({0, 8}); // a hole, aligned along x only
+                cells[max_level][{j}].add_interval({16, 37});
+            }
+            else
+            {
+                cells[max_level][{j}].add_interval({0, 37});
+            }
+        }
+        const auto mesh = mra::make_mesh(cells, mesh_config<2>().min_level(0).max_level(max_level).disable_args_parse());
+
+        EXPECT_TRUE(mesh.incomplete_domain_cells(max_level).empty());
+        for (std::size_t level = 0; level < max_level; ++level)
+        {
+            const std::size_t delta = max_level - level;
+            std::size_t expected    = 0;
+            for_each_cell(mesh.domain(level),
+                          [&](const auto& cell)
+                          {
+                              std::size_t nb_finest = 0;
+                              for_each_cell(mesh.domain(),
+                                            [&](const auto& finest)
+                                            {
+                                                nb_finest += (finest.indices[0] >> delta) == cell.indices[0]
+                                                                  && (finest.indices[1] >> delta) == cell.indices[1]
+                                                               ? 1
+                                                               : 0;
+                                            });
+                              const bool incomplete = nb_finest < (std::size_t{1} << (2 * delta));
+                              expected += incomplete ? 1 : 0;
+                              EXPECT_EQ(find(mesh.incomplete_domain_cells(level), cell.indices) >= 0, incomplete)
+                                  << "level " << level << ", cell " << cell.indices;
+                          });
+            EXPECT_GT(expected, 0);
+            EXPECT_EQ(mesh.incomplete_domain_cells(level).nb_cells(), expected);
+        }
+
+        // none in a box of whole cells
+        const auto box = make_test_mesh<2>();
+        for (std::size_t level = 0; level <= box.max_level(); ++level)
+        {
+            EXPECT_TRUE(box.incomplete_domain_cells(level).empty());
+        }
+    }
 }

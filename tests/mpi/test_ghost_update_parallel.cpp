@@ -640,6 +640,211 @@ namespace
 
     INSTANTIATE_TEST_SUITE_P(all, adaptation_independence_3d, testing::ValuesIn(make_acases()), acase_name);
 
+    // The same on a domain that is not a whole number of cells long at the coarse levels, whatever the
+    // directions that are periodic: the adaptation keeps the cells near the cut faces at a level where it
+    // is one, on every rank, so that no cell overruns the domain and the ghosts hold the right values.
+    class adaptation_on_a_cut_domain : public samurai_test::MpiTest,
+                                       public testing::WithParamInterface<Decomp>
+    {
+    };
+
+    TEST_P(adaptation_on_a_cut_domain, same_cells_as_reference)
+    {
+        constexpr std::size_t min_level = 2;
+        constexpr std::size_t max_level = 6;
+        constexpr double length         = 3.0625; // whole cells from level 4 on
+        using mesh_id_t                 = config<2>::mesh_id_t;
+
+        // the averages of a sine wave on the cells
+        const auto average = [](const auto& cell)
+        {
+            const double k = 2. * M_PI / length;
+            const double x = cell.corner(0);
+            return (std::cos(k * x) - std::cos(k * (x + cell.length))) / (k * cell.length);
+        };
+
+        const auto run = [&](Decomp decomp, const std::array<bool, 2>& periodic)
+        {
+            const samurai::Box<double, 2> box({0., 0.}, {length, 1.});
+            auto mesh_config = samurai::mesh_config<2>()
+                                   .min_level(min_level)
+                                   .max_level(max_level)
+                                   .periodic(periodic)
+                                   .scaling_factor(1.)
+                                   .disable_args_parse();
+            auto mesh = samurai::mra::make_mesh(box, mesh_config);
+            auto u    = samurai::make_scalar_field<double>("u", mesh);
+            if (!periodic[0] || !periodic[1])
+            {
+                samurai::make_bc<samurai::Neumann<1>>(u, 0.);
+            }
+            for (std::size_t k = 0; k < 2; ++k)
+            {
+                apply_decomposition<2>(decomp, u);
+                u.resize();
+                samurai::for_each_cell(u.mesh(),
+                                       [&](const auto& cell)
+                                       {
+                                           const double x = cell.center(0) - 0.5 * length;
+                                           u[cell]        = std::exp(-300. * x * x);
+                                       });
+                samurai::make_MRAdapt(u)(samurai::mra_config().epsilon(1e-3));
+            }
+
+            u.fill(std::nan(""));
+            double area = 0.;
+            samurai::for_each_cell(u.mesh(),
+                                   [&](const auto& cell)
+                                   {
+                                       area += cell.length * cell.length;
+                                       u[cell] = average(cell);
+                                   });
+            EXPECT_DOUBLE_EQ(mpi::all_reduce(mpi::communicator(), area, std::plus<double>()), length);
+
+            samurai::update_ghost_mr(u);
+            const std::size_t coarsest = mpi::all_reduce(mpi::communicator(),
+                                                         u.mesh()[mesh_id_t::cells].min_level(),
+                                                         mpi::minimum<std::size_t>());
+            // Third order when everything is periodic. Next to a boundary condition, the ghosts are less
+            // accurate: only check that those inside the domain are filled.
+            const bool all_periodic = periodic[0] && periodic[1];
+            bool accurate           = true;
+            for (std::size_t level = coarsest; level <= max_level; ++level)
+            {
+                samurai::for_each_cell(
+                    u.mesh()[mesh_id_t::cells_and_ghosts][level],
+                    [&](const auto& cell)
+                    {
+                        // false for NaN too
+                        const double error = std::abs(u[cell] - average(cell));
+                        const bool inside  = cell.center(0) > 0. && cell.center(0) < length && cell.center(1) > 0. && cell.center(1) < 1.;
+                        if (all_periodic || inside)
+                        {
+                            accurate = accurate && error < (all_periodic ? 20. * std::pow(2. * cell.length / length, 3) : 1.);
+                        }
+                    });
+            }
+            EXPECT_TRUE_ALL_RANKS(accurate);
+            return gather_cells<2>(u);
+        };
+
+        using periodicity_t = std::array<bool, 2>;
+        for (const auto& periodic : {
+                 periodicity_t{true,  true },
+                 periodicity_t{true,  false},
+                 periodicity_t{false, false}
+        })
+        {
+            const std::string name = "cut domain, periodic " + std::to_string(periodic[0]) + std::to_string(periodic[1]) + ", ";
+            expect_same_cells<2>(run(Decomp::None, periodic), run(GetParam(), periodic), name + decomp_name(GetParam()));
+        }
+    }
+
+    // On the same domain with a Dirichlet condition along x and y periodic or not, a field affine along x:
+    // whatever the decomposition, the ghosts inside the domain, those next to a cell, and those behind the
+    // cells that overrun the domain hold the exact values.
+    TEST_P(adaptation_on_a_cut_domain, affine_field)
+    {
+        constexpr std::size_t min_level = 2;
+        constexpr std::size_t max_level = 5;
+        constexpr double length         = 3.0625; // whole cells from level 4 on
+        using mesh_id_t                 = config<2>::mesh_id_t;
+
+        const auto affine = [](const auto& x)
+        {
+            return 1. + 2. * x[0];
+        };
+
+        for (const bool periodic_y : {false, true})
+        {
+            SCOPED_TRACE("periodic along y " + std::to_string(periodic_y));
+            const samurai::Box<double, 2> box({0., 0.}, {length, 1.});
+            auto mesh_config = samurai::mesh_config<2>()
+                                   .min_level(min_level)
+                                   .max_level(max_level)
+                                   .periodic(std::array<bool, 2>{false, periodic_y})
+                                   .scaling_factor(1.)
+                                   .disable_args_parse();
+            auto mesh = samurai::mra::make_mesh(box, mesh_config);
+            auto u    = samurai::make_scalar_field<double>("u", mesh);
+            samurai::make_bc<samurai::Dirichlet<1>>(u,
+                                                    [&](const auto&, const auto&, const auto& x)
+                                                    {
+                                                        return affine(x);
+                                                    });
+            for (std::size_t k = 0; k < 2; ++k)
+            {
+                apply_decomposition<2>(GetParam(), u);
+                u.resize();
+                samurai::for_each_cell(u.mesh(),
+                                       [&](const auto& cell)
+                                       {
+                                           const double x = cell.center(0) - 0.5 * length;
+                                           u[cell]        = affine(cell.center()) + std::exp(-300. * x * x);
+                                       });
+                samurai::make_MRAdapt(u)(samurai::mra_config().epsilon(1e-3));
+            }
+            u.resize();
+            u.fill(std::nan(""));
+            samurai::for_each_cell(u.mesh(),
+                                   [&](const auto& cell)
+                                   {
+                                       u[cell] = affine(cell.center());
+                                   });
+            samurai::update_ghost_mr(u);
+
+            const auto& adapted        = u.mesh();
+            const std::size_t coarsest = mpi::all_reduce(mpi::communicator(),
+                                                         adapted[mesh_id_t::cells].min_level(),
+                                                         mpi::minimum<std::size_t>());
+            bool exact                 = true;
+            int nb_behind              = 0;
+            for (std::size_t level = coarsest; level <= max_level; ++level)
+            {
+                const auto check = [&](const auto& cell)
+                {
+                    exact = exact && std::abs(u[cell] - affine(cell.center())) < 1e-11; // false for NaN too
+                };
+                auto inside = samurai::intersection(adapted[mesh_id_t::cells_and_ghosts][level], adapted.domain(level));
+                samurai::for_each_cell(adapted, inside, check);
+                for (const int side : {-1, 1})
+                {
+                    const samurai::DirectionVector<2> direction{side, 0};
+                    auto next_to_a_cell = samurai::difference(
+                        samurai::intersection(adapted[mesh_id_t::cells_and_ghosts][level],
+                                              samurai::translate(adapted[mesh_id_t::cells][level], direction)),
+                        adapted.domain(level));
+                    samurai::for_each_cell(adapted, next_to_a_cell, check);
+                }
+                // the first ghost that lies entirely beyond the end of the domain, next to a projected cell of this rank
+                const samurai::DirectionVector<2> to_the_right{1, 0};
+                auto behind = samurai::difference(samurai::intersection(adapted[mesh_id_t::reference][level],
+                                                                        samurai::translate(adapted.get_union()[level], to_the_right)),
+                                                  adapted.domain(level));
+                samurai::for_each_cell(adapted,
+                                       behind,
+                                       [&](const auto& cell)
+                                       {
+                                           if (level < 4 && cell.center(1) > 0. && cell.center(1) < 1.)
+                                           {
+                                               ++nb_behind;
+                                               check(cell);
+                                           }
+                                       });
+            }
+            EXPECT_TRUE_ALL_RANKS(exact);
+            EXPECT_GT(mpi::all_reduce(mpi::communicator(), nb_behind, std::plus<int>()), 0);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(all,
+                             adaptation_on_a_cut_domain,
+                             testing::Values(Decomp::Hilbert, Decomp::FineCheckerboard, Decomp::RandomHash),
+                             [](const testing::TestParamInfo<Decomp>& param_info)
+                             {
+                                 return std::string(decomp_name(param_info.param));
+                             });
+
     // ---- (B) matrix: decomposition independence (2D + 3D, periodic) -------
 
     std::string icase_name(const testing::TestParamInfo<ICase>& info)

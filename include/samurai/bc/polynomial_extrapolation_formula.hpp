@@ -39,10 +39,14 @@ namespace samurai::detail
     template <std::size_t stencil_size, class Get>
     auto extrapolated_value(Get&& u)
     {
-        static_assert(stencil_size == 2 || stencil_size == 4 || stencil_size == 6);
+        static_assert(stencil_size == 2 || stencil_size == 3 || stencil_size == 4 || stencil_size == 6);
         if constexpr (stencil_size == 2)
         {
             return u(0);
+        }
+        else if constexpr (stencil_size == 3)
+        {
+            return u(1) * 2.0 - u(0);
         }
         else if constexpr (stencil_size == 4)
         {
