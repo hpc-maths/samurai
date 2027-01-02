@@ -31,6 +31,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -203,28 +204,57 @@ namespace samurai::load_balancing
         }
 
         // Adjacency: one edge per interior interface. Each endpoint is a real
-        // cell of some rank, hence present in the gid map.
+        // cell of some rank, hence present in the gid map. At a periodic interface,
+        // one endpoint is given on the other side of the domain boundary: the map
+        // holds the cell it stands for, one period away.
+        auto global_index = [&](const auto& cell, std::size_t d) -> std::optional<idx_t>
+        {
+            auto key = detail::cell_key<dim, value_t>(cell);
+            auto it  = gid.find(key);
+            if (it == gid.end() && mesh.periodicity()[d])
+            {
+                const value_t index  = key.indices[d];
+                const value_t period = mesh.periodic_shift(cell.level, d)[d];
+                for (const value_t shift : {-period, period})
+                {
+                    key.indices[d] = index + shift;
+                    it             = gid.find(key);
+                    if (it != gid.end())
+                    {
+                        break;
+                    }
+                }
+            }
+            return it == gid.end() ? std::nullopt : std::optional<idx_t>(it->second);
+        };
+
         std::vector<std::vector<idx_t>> adj(static_cast<std::size_t>(n_local));
-        for_each_interior_interface(mesh,
-                                    [&](const auto& interface_cells, const auto& /*comput_cells*/)
-                                    {
-                                        const auto ita = gid.find(detail::cell_key<dim, value_t>(interface_cells[0]));
-                                        const auto itb = gid.find(detail::cell_key<dim, value_t>(interface_cells[1]));
-                                        if (ita == gid.end() || itb == gid.end())
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            DirectionVector<dim> direction;
+            direction.fill(0);
+            direction[d] = 1;
+            for_each_interior_interface(mesh,
+                                        direction,
+                                        [&](const auto& interface_cells, const auto& /*comput_cells*/)
                                         {
-                                            return;
-                                        }
-                                        const idx_t ga = ita->second;
-                                        const idx_t gb = itb->second;
-                                        if (ga >= go && ga < go + n_local)
-                                        {
-                                            adj[static_cast<std::size_t>(ga - go)].push_back(gb);
-                                        }
-                                        if (gb >= go && gb < go + n_local)
-                                        {
-                                            adj[static_cast<std::size_t>(gb - go)].push_back(ga);
-                                        }
-                                    });
+                                            const auto ga = global_index(interface_cells[0], d);
+                                            const auto gb = global_index(interface_cells[1], d);
+                                            // a cell as wide as a periodic domain is its own neighbour
+                                            if (!ga || !gb || *ga == *gb)
+                                            {
+                                                return;
+                                            }
+                                            if (*ga >= go && *ga < go + n_local)
+                                            {
+                                                adj[static_cast<std::size_t>(*ga - go)].push_back(*gb);
+                                            }
+                                            if (*gb >= go && *gb < go + n_local)
+                                            {
+                                                adj[static_cast<std::size_t>(*gb - go)].push_back(*ga);
+                                            }
+                                        });
+        }
 
         // Symmetrize the distributed graph. for_each_interior_interface may
         // enumerate an MPI level-jump interface on only one of the two ranks

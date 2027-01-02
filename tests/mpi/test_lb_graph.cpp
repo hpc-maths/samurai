@@ -5,6 +5,10 @@
 // The graph is always built when WITH_MPI=ON; these tests verify its structure
 // without requiring ParMETIS or PT-Scotch.
 
+#include <vector>
+
+#include <boost/mpi/collectives.hpp>
+#include <boost/serialization/vector.hpp>
 #include <gtest/gtest.h>
 
 #include <samurai/box.hpp>
@@ -187,5 +191,54 @@ namespace
 
         // Multi-level meshes must have edges (cross-level adjacency)
         EXPECT_GT(graph.adjncy.size(), 0u);
+    }
+
+    // On a periodic domain no cell has a boundary face: the neighbours of a cell cover its 2 * dim faces, through
+    // the level jumps and the periodic boundaries included.
+    TYPED_TEST(LoadBalancingGraph, periodic_domain)
+    {
+        constexpr std::size_t dim = TestFixture::dim;
+        mpi::communicator world;
+
+        const auto in_corner = [](const auto& cell)
+        {
+            bool inside = true;
+            for (std::size_t d = 0; d < dim; ++d)
+            {
+                inside = inside && (cell.center(d) < 0.5);
+            }
+            return inside;
+        };
+        auto mesh  = samurai_test::make_locally_refined_mesh<typename TestFixture::Mesh>(TestFixture::unit_box(),
+                                                                                        TestFixture::level,
+                                                                                        in_corner,
+                                                                                        true);
+        auto graph = lb::build_cell_graph<int>(mesh, lb::weight::uniform());
+
+        std::vector<int> local_levels;
+        samurai::for_each_cell(mesh[TestFixture::mesh_id_t::cells],
+                               [&](const auto& cell)
+                               {
+                                   local_levels.push_back(static_cast<int>(cell.level));
+                               });
+        std::vector<std::vector<int>> levels_by_rank;
+        mpi::all_gather(world, local_levels, levels_by_rank);
+        std::vector<int> levels;
+        for (const auto& of_rank : levels_by_rank)
+        {
+            levels.insert(levels.end(), of_rank.begin(), of_rank.end());
+        }
+
+        for (std::size_t i = 0; i < local_levels.size(); ++i)
+        {
+            double covered_faces = 0.;
+            for (int j = graph.xadj[i]; j < graph.xadj[i + 1]; ++j)
+            {
+                // a finer neighbour covers a part of the face
+                const int jump = levels[static_cast<std::size_t>(graph.adjncy[static_cast<std::size_t>(j)])] - local_levels[i];
+                covered_faces += jump > 0 ? 1. / static_cast<double>(1 << (static_cast<std::size_t>(jump) * (dim - 1))) : 1.;
+            }
+            EXPECT_DOUBLE_EQ(covered_faces, 2. * dim) << "local cell " << i;
+        }
     }
 }
