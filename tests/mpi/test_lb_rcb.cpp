@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // Recursive coordinate bisection, in 1D, 2D and 3D: shape and balance of the parts, for any number of parts,
