@@ -115,9 +115,14 @@ namespace samurai::fd
                                                    return;
                                                }
                                                // detail relative to the threshold of its field
-                                               double dt     = std::abs(point_detail(field, level, point)) / epsilons[0];
-                                               std::size_t k = 1;
-                                               ((dt = std::max(dt, std::abs(point_detail(fields, level, point)) / epsilons[k++])), ...);
+                                               const std::array<double, 1 + sizeof...(fields)> details{
+                                                   std::abs(point_detail(field, level, point)),
+                                                   std::abs(point_detail(fields, level, point))...};
+                                               double dt = 0.;
+                                               for (std::size_t k = 0; k < details.size(); ++k)
+                                               {
+                                                   dt = std::max(dt, details[k] / epsilons[k]);
+                                               }
                                                if (dt > 1.)
                                                {
                                                    index_yz_t yz;

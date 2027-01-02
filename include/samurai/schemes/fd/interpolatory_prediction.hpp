@@ -83,8 +83,7 @@ namespace samurai::fd
         assert(lo <= k && k < hi);
 
         const int first = std::clamp(k - half + 1, lo, hi - static_cast<int>(order) + 1);
-        const auto& row = table[static_cast<std::size_t>(k - first)];
-        return {first, row};
+        return {first, table[static_cast<std::size_t>(k - first)]};
     }
 
 } // namespace samurai::fd

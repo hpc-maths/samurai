@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -102,11 +103,13 @@ std::vector<double> run(const Parameters& params, samurai::mra_config mra_config
                                u[cell] = initial_condition(params.init, cell.corner());
                            });
 
-    double speed = 0;
-    for (double ad : params.a)
-    {
-        speed += std::abs(ad);
-    }
+    const double speed   = std::accumulate(params.a.begin(),
+                                         params.a.end(),
+                                         0.,
+                                         [](double sum, double component)
+                                         {
+                                             return sum + std::abs(component);
+                                         });
     const double dt      = params.cfl * mesh.cell_length(params.max_level) / speed;
     const double dt_save = params.Tf / static_cast<double>(params.nfiles);
 
@@ -195,7 +198,7 @@ std::vector<double> run(const Parameters& params, samurai::mra_config mra_config
 }
 
 template <std::size_t order>
-void run_order(const Parameters& params, samurai::mra_config& mra_config)
+void run_order(const Parameters& params, const samurai::mra_config& mra_config)
 {
     const auto conv     = samurai::fd::make_upwind<order>(params.a);
     const auto adaptive = run(params, mra_config, conv, true, true);
