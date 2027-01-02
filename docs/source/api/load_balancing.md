@@ -2,7 +2,7 @@
 
 This page documents the load balancing module of {{ project }}, in the namespace `samurai::load_balancing`.
 The driver `samurai::load_balancing::LoadBalancer` asks a strategy for the destination rank of every local cell, then moves the cells and the values of the given fields to their new rank.
-The strategy decides where the cells go: a space-filling curve (`SFC<Morton>` or `SFC<Hilbert>`), a diffusion between neighbouring ranks (`Diffusion`), or a graph partitioner (`Metis`, `Scotch`).
+The strategy decides where the cells go: a space-filling curve (`SFC<Morton>` or `SFC<Hilbert>`), a recursive coordinate bisection (`RCB`), a diffusion between neighbouring ranks (`Diffusion`), or a graph partitioner (`Metis`, `Scotch`).
 A weight policy gives the cost of each cell, so that the strategies balance work rather than numbers of cells.
 Each building block has its own header in `include/samurai/load_balancing/`; the headers are listed in each section.
 For the design, the behavior of each strategy and a comparison of them, see the {doc}`load balancing reference <../reference/load_balancing>`.
@@ -54,6 +54,7 @@ A strategy that can fail to shed the load it computed may also provide `double l
 | --- | --- | --- |
 | `Void` | `strategies/void.hpp` | `void` |
 | `SFC<Morton>`, `SFC<Hilbert>` | `strategies/sfc.hpp` | `sfc-morton-cell`, `sfc-hilbert-cell`, or `-interval` instead of `-cell` with interval atoms |
+| `RCB` | `strategies/rcb.hpp` | `rcb` |
 | `Diffusion` | `strategies/diffusion.hpp` | `diffusion` |
 | `Metis` | `strategies/metis.hpp` | `metis`, or `metis-adaptive` when `MetisOptions::adaptive` is `true` |
 | `Scotch` | `strategies/scotch.hpp` | `scotch` |
@@ -89,6 +90,16 @@ By default each cell is a partition atom.
 ```
 
 ```{doxygenclass} samurai::load_balancing::SFCCurve
+:members:
+:undoc-members:
+```
+
+### Recursive coordinate bisection
+
+`RCB` cuts the cells in two with a plane, then each half in two, until there is one part of equal weight per rank.
+A plane never splits a cell, and the cells on one plane go to the same side: the balance is exact up to the weight of a plane of cells.
+
+```{doxygenclass} samurai::load_balancing::RCB
 :members:
 :undoc-members:
 ```

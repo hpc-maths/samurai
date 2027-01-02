@@ -28,6 +28,7 @@
 #include <samurai/box.hpp>
 #include <samurai/field.hpp>
 #include <samurai/load_balancing/load_balancer.hpp>
+#include <samurai/load_balancing/strategies/rcb.hpp>
 #include <samurai/load_balancing/strategies/sfc.hpp>
 #include <samurai/load_balancing/weight.hpp>
 #include <samurai/mr/mesh.hpp>
@@ -318,6 +319,13 @@ namespace
         auto oracle = flux_after(oracle_strategy);
         auto test   = flux_after(lb::SFC<lb::Hilbert>{});
         compare_to_oracle(oracle, test, "hilbert");
+    }
+
+    TEST_F(load_balancing_flux, flux_rcb)
+    {
+        auto oracle = flux_after(oracle_strategy);
+        auto test   = flux_after(lb::RCB{});
+        compare_to_oracle(oracle, test, "rcb");
     }
 
     // Diagnostic: is u (ghosts included) identical between the decompositions?

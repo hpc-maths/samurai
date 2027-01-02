@@ -38,6 +38,7 @@
 
 #include <samurai/load_balancing/load_balancer.hpp>
 #include <samurai/load_balancing/strategies/diffusion.hpp>
+#include <samurai/load_balancing/strategies/rcb.hpp>
 #include <samurai/load_balancing/strategies/sfc.hpp>
 #include <samurai/load_balancing/strategies/void.hpp>
 #include <samurai/load_balancing/weight.hpp>
@@ -167,6 +168,7 @@ int main(int argc, char** argv)
 
     register_partition<lb::SFC<lb::Morton>>("sfc-morton");
     register_partition<lb::SFC<lb::Hilbert>>("sfc-hilbert");
+    register_partition<lb::RCB>("rcb");
     register_partition<lb::Diffusion>("diffusion");
 #ifdef SAMURAI_WITH_PARMETIS
     register_partition<lb::Metis>("metis");
@@ -179,6 +181,7 @@ int main(int argc, char** argv)
     // accept empty subdomains; see register_balance().
     register_balance<lb::SFC<lb::Morton>>("sfc-morton");
     register_balance<lb::SFC<lb::Hilbert>>("sfc-hilbert");
+    register_balance<lb::RCB>("rcb");
     register_balance<lb::Diffusion>("diffusion");
 
     boost::mpi::communicator world;

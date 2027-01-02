@@ -30,7 +30,7 @@ import pytest
 
 # Strategies always compiled in. metis/scotch are added at runtime only if the
 # demo was built with the corresponding option (detected by trying to run them).
-ALWAYS_AVAILABLE = ["sfc-morton", "sfc-hilbert", "diffusion"]
+ALWAYS_AVAILABLE = ["sfc-morton", "sfc-hilbert", "rcb", "diffusion"]
 OPTIONAL = ["metis", "scotch"]
 
 # Physical horizon and rebalance period, per dimension. They must be identical

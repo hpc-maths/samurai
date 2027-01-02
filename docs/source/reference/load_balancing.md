@@ -36,7 +36,7 @@ Adding a strategy means adding one header with a class that implements `partitio
 A strategy that can fail to shed the load it computed may also expose `double last_unmet_flux() const`: the driver copies it into the statistics.
 
 Without a periodic direction or PETSc, a rank holds of the mesh of each MPI neighbour only the cells near its own subdomain (`Mesh_base::neighbour_meshes_extent()` returns `NeighbourMeshExtent::halo`).
-A strategy that partitions with these halos declares `static constexpr bool supports_neighbour_halos = true;`, as `SFC` and `Void` do.
+A strategy that partitions with these halos declares `static constexpr bool supports_neighbour_halos = true;`, as `SFC`, `RCB` and `Void` do.
 For any other strategy, `Metis`, `Scotch` and `Diffusion` included, the driver calls `mesh.ensure_full_neighbour_meshes()` before `partition()`, which receives the full meshes of the neighbours, and cuts them back to their halo with `mesh.release_full_neighbour_meshes()` when no cell moved, so that a strategy needs no change to read the meshes of its neighbours.
 The {doc}`MPI subdomains reference <mpi_subdomains>` describes the halos and the full meshes.
 `build_cell_graph` and `Diffusion::partition` receive the full meshes themselves when they are called without the driver.
@@ -58,7 +58,7 @@ One call to the driver runs these steps on every rank:
 
 ### Partitions of any shape
 
-Space-filling curves, diffusion and graph partitioners produce subdomains that are not stripes: they can touch by a corner only, or have staircase boundaries.
+Space-filling curves, coordinate bisection, diffusion and graph partitioners produce subdomains that are not stripes: they can touch by a corner only, or have staircase boundaries.
 The MPI layer of {{ project }} supports such subdomains since the load balancing module was added in [#443](https://github.com/hpc-maths/samurai/pull/443).
 The neighbourhood detection derives its reach from the ghost footprint of the mesh (`Mesh_base::ghost_physical_reach()`), so two ranks exchange ghosts whenever the ghosts of one reach the cells of the other, including when their subdomains touch by a corner only.
 `tests/mpi/test_lb_ghosts.cpp` checks the ghost values after a rebalance on such decompositions.
@@ -322,6 +322,7 @@ This section describes the behavior of each strategy.
 | --- | --- | --- | --- |
 | `lb::Void` | `void.hpp` | `void` | MPI |
 | `lb::SFC<lb::Morton>`, `lb::SFC<lb::Hilbert>` | `sfc.hpp` | `sfc-morton-cell`, `sfc-hilbert-cell` | MPI |
+| `lb::RCB` | `rcb.hpp` | `rcb` | MPI |
 | `lb::Diffusion` | `diffusion.hpp` | `diffusion` | MPI |
 | `lb::Metis` | `metis.hpp` | `metis`, `metis-adaptive` | MPI, ParMETIS |
 | `lb::Scotch` | `scotch.hpp` | `scotch` | MPI, PT-Scotch |
@@ -394,6 +395,32 @@ On a domain one cell wide at level 0, `max_level` can therefore reach 21 in 3D.
 A coordinate beyond this range triggers an assertion in Debug.
 
 References: J. Skilling, *Programming the Hilbert curve*, AIP Conference Proceedings 707, 381 (2004).
+
+### Recursive coordinate bisection
+
+`RCB` cuts the cells in two with a plane normal to an axis, then cuts each half in the same way, until there is one part per rank:
+
+1. Each cell is a point, its lowest corner at the configured `max_level`, that carries the weight of the cell.
+   A plane therefore never splits a cell: a coarse cell that crosses it stays below.
+2. The plane is normal to the longest side of the bounding box of the points to cut.
+3. For {math}`P` ranks, the plane leaves below it a weight as close as possible to {math}`\lfloor P/2 \rfloor / P` of the total.
+   The cells below go to the first {math}`\lfloor P/2 \rfloor` ranks and the others to the remaining ranks, so {math}`P` need not be a power of two.
+
+Each subdomain is the set of the cells whose lowest corner lies in a box.
+The bounding box is that of the cells, not of the domain: a hole or a missing corner needs no special treatment.
+
+The balance is limited by the weight of a plane of cells, because all the cells on one plane go to the same side.
+Each cut misses its goal by at most half that weight, so the imbalance grows when the number of cells per rank decreases, mostly in 3D.
+`SFC`, which can cut between any two cells, balances better.
+
+The result depends neither on the initial decomposition nor on the previous partition, so a second call migrates nothing, up to rounding when the sums of the weights are not exact.
+
+All the cuts of one depth of the recursion share their collectives.
+Each of the {math}`\lceil \log_2 P \rceil` depths takes one `all_reduce` for the bounding boxes, then one `all_reduce` of at most {math}`P/2` doubles per step of a bisection on the position of the planes.
+The number of steps is at most the base-2 logarithm of the longest side, in cells of `max_level`, rounded up.
+Besides its own cells, a rank stores {math}`O(P)` numbers, whatever the levels of the mesh.
+
+Reference: M. J. Berger and S. H. Bokhari, *A partitioning strategy for nonuniform problems on multiprocessors*, IEEE Transactions on Computers C-36 (1987) 570-580.
 
 ### Diffusion
 
@@ -521,6 +548,7 @@ The guidance follows from the design of each strategy; the figures come from the
 | Situation | Strategy | Reason |
 | --- | --- | --- |
 | Default, no external library | `SFC<Hilbert>` | Balances in one call with a few `all_reduce`; compact subdomains. |
+| Fewer faces between subdomains, no external library | `RCB` | Balances in one call; box-shaped subdomains, at the price of a coarser balance than `SFC`. |
 | Lowest ghost volume | `Metis`, with `adaptive = true` inside an adaptive run | Minimizes the edge cut; adaptive mode starts from the current partition to limit migration. Builds the cell graph and needs ParMETIS. |
 | Incremental rebalancing, neighbour-only communication | `Diffusion` | Moves cells only towards MPI neighbours; balances over several calls. |
 | Cheapest keys, locality not critical | `SFC<Morton>` | Same algorithm as Hilbert, simpler keys, less compact subdomains. |
@@ -581,7 +609,7 @@ mpiexec -n 4 ./mpi-load-balancing-3d --lb-strategy diffusion
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--lb-strategy` | `sfc-hilbert` | `void`, `sfc-morton`, `sfc-hilbert`, `diffusion`, and `metis` or `scotch` when built with them. |
+| `--lb-strategy` | `sfc-hilbert` | `void`, `sfc-morton`, `sfc-hilbert`, `rcb`, `diffusion`, and `metis` or `scotch` when built with them. |
 | `--lb-weight` | `uniform` | `uniform`, or `level` for `2^(l - min_level)`. |
 | `--nt-loadbalance` | 10 | Rebalance (or check, with `--lb-threshold`) at time step 1, then at every multiple of N. |
 | `--lb-threshold` | 0 | If above 0, rebalance only when `required()` is `true` with this threshold. |
@@ -594,7 +622,7 @@ mpiexec -n 4 ./mpi-load-balancing-3d --lb-strategy diffusion
 
 `benchmark/benchmark_load_balancing.cpp` builds `bench_load_balancing` (`-DBUILD_BENCHMARKS=ON -DWITH_MPI=ON`).
 For each strategy it times `partition()` alone, in 2D and 3D on uniform periodic meshes (128 x 128 and 16 x 16 x 16), 10 iterations each.
-For `SFC` and `Diffusion` it also times a full `load_balance()` from a state where rank 0 holds every cell; `Metis` and `Scotch` are left out of this case because they cannot run with empty ranks.
+For `SFC`, `RCB` and `Diffusion` it also times a full `load_balance()` from a state where rank 0 holds every cell; `Metis` and `Scotch` are left out of this case because they cannot run with empty ranks.
 `Diffusion` moves no cell from this state, so its full-pass time measures the cost of a pass that migrates nothing.
 
 ```bash
