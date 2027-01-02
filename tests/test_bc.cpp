@@ -57,6 +57,29 @@ namespace samurai
         EXPECT_TRUE(compare(u.get_bc()[0]->constant_value(), expected));
     }
 
+    TEST(bc, vec_constant_value_conversion)
+    {
+        static constexpr std::size_t dim = 1;
+        using config                     = UniformConfig<dim>;
+        auto mesh                        = UniformMesh<config>({{0}, {1}}, 4);
+
+        auto u = make_vector_field<double, 2>("u", mesh);
+        make_bc<Dirichlet<1>>(u, 1, 2);
+        EXPECT_TRUE(compare(u.get_bc()[0]->constant_value(), samurai::Array<double, 2>({1., 2.})));
+
+        // the conversion does not depend on the position of the value
+        auto v = make_vector_field<float, 2>("v", mesh);
+        make_bc<Dirichlet<1>>(v, 0.5, 0.25f);
+        make_bc<Dirichlet<1>>(v, 0.5f, 0.25);
+        const samurai::Array<float, 2> expected({0.5f, 0.25f});
+        EXPECT_TRUE(compare(v.get_bc()[0]->constant_value(), expected));
+        EXPECT_TRUE(compare(v.get_bc()[1]->constant_value(), expected));
+
+        auto w = make_vector_field<int, 2>("w", mesh);
+        make_bc<Dirichlet<1>>(w, 1, 2L);
+        EXPECT_TRUE(compare(w.get_bc()[0]->constant_value(), samurai::Array<int, 2>({1, 2})));
+    }
+
     TEST(bc, scalar_function)
     {
         static constexpr std::size_t dim = 1;
