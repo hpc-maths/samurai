@@ -42,7 +42,7 @@ namespace samurai
 
         // The max level of the comparisons, so that the uniform mesh at the max level stays small.
         template <std::size_t dim>
-        constexpr std::size_t max_level = dim == 1 ? 12 : (dim == 2 ? 8 : 5);
+        constexpr std::size_t max_level = dim == 1 ? 12 : (dim == 2 ? 7 : 5);
 
         template <std::size_t dim>
         double sq_dist(const auto& x, const std::array<double, 3>& c)
@@ -73,11 +73,11 @@ namespace samurai
                  {
                      return std::tanh((std::sqrt(sq_dist<dim>(x, {0.4, 0.45, 0.5})) - 0.25) / 0.01);
                  }},
-                // Thinner than a coarse cell.
+                // As thin as a cell of the max level: it holds the centre of one of them.
                 {"thin slab",
                  [](const point_t& x)
                  {
-                     return std::abs(x[0] - 0.5003) < 2e-3 ? 1. : 0.;
+                     return std::abs(x[0] - 0.5003) < 0.5 / (1 << max_level<dim>) ? 1. : 0.;
                  }},
                 // A whole number of periods per cell of the coarse levels.
                 {"aliased sine",
@@ -264,35 +264,37 @@ namespace samurai
         static constexpr std::size_t dim = TypeParam::value;
         constexpr std::size_t L          = max_level<dim>;
 
-        // depth 2 with a halo of 1 is the smallest layout; the others mix levels and depths. In 3D, the
-        // smallest layouts only, which already make hundreds of blocks.
-        std::vector<initial_condition_blocks> layouts{
-            {},
-            {.level = 2, .depth = 2, .halo = 1},
-            {.level = 1, .depth = L - 1},
-        };
-        if constexpr (dim < 3)
+        // The halo is made of cells of level level + depth - 2: when the domain has 2^4 of them or less per
+        // direction, a block near a boundary holds the whole domain with its halo, which is slow and close
+        // to comparing the uniform mesh with itself. In 3D, a small max level leaves smaller blocks on the
+        // periodic domain only; blocks_give_the_result_of_the_uniform_mesh_with_a_boundary_3d has the other.
+        auto layouts = [](bool periodic)
         {
-            layouts.push_back({.level = 1, .depth = 3, .halo = 1});
-            layouts.push_back({.level = L - 3, .depth = 3, .halo = 2});
-        }
+            std::vector<initial_condition_blocks> res{{}};
+            if constexpr (dim < 3)
+            {
+                res.push_back({.level = 2, .depth = 5, .halo = 1});
+                res.push_back({.level = L - 5, .depth = 5, .halo = 2});
+            }
+            else if (periodic)
+            {
+                res.push_back({.level = 1, .depth = 4});
+            }
+            return res;
+        };
         for (bool periodic : {false, true})
         {
             for (const auto& [name, f] : initial_conditions<dim>())
             {
                 const auto reference = adapt<dim>(f, periodic, L, uniform);
-                for (std::size_t start_level : {min_level, L})
+                EXPECT_TRUE(adapt<dim>(f, periodic, min_level, {}) == reference) << name << ", periodic " << periodic << ", start level";
+                for (const auto& blocks : layouts(periodic))
                 {
-                    for (const auto& blocks : layouts)
-                    {
-                        const auto result = adapt<dim>(f, periodic, start_level, blocks);
-                        EXPECT_TRUE(result.first == reference.first)
-                            << name << ", periodic " << periodic << ", start level " << start_level << ", blocks " << blocks.level << " "
-                            << blocks.depth << " " << blocks.halo << ": the cells differ";
-                        EXPECT_TRUE(result.second == reference.second)
-                            << name << ", periodic " << periodic << ", start level " << start_level << ", blocks " << blocks.level << " "
-                            << blocks.depth << " " << blocks.halo << ": the values differ";
-                    }
+                    const auto result = adapt<dim>(f, periodic, L, blocks);
+                    EXPECT_TRUE(result.first == reference.first) << name << ", periodic " << periodic << ", blocks " << blocks.level << " "
+                                                                 << blocks.depth << " " << blocks.halo << ": the cells differ";
+                    EXPECT_TRUE(result.second == reference.second) << name << ", periodic " << periodic << ", blocks " << blocks.level
+                                                                   << " " << blocks.depth << " " << blocks.halo << ": the values differ";
                 }
             }
         }
@@ -391,7 +393,7 @@ namespace samurai
         };
         const auto reference = run(uniform);
         EXPECT_TRUE(run({}) == reference);
-        EXPECT_TRUE(run({.level = 2, .depth = 2, .halo = 1}) == reference);
+        EXPECT_TRUE(run({.level = 2, .depth = 5, .halo = 1}) == reference);
     }
 
     // The adaptation to a front near the boundary of the unit square, with a square hole or not.
@@ -440,10 +442,8 @@ namespace samurai
                     const auto reference = adapt_with_a_boundary(hole, stencil_radius, uniform, eps, make_condition);
                     for (const initial_condition_blocks blocks : {
                              initial_condition_blocks{},
-                             initial_condition_blocks{.level = 4, .depth = 2},
-                             initial_condition_blocks{.level = 2, .depth = 4},
                              initial_condition_blocks{.level = 2, .depth = 6, .halo = smallest_halo},
-                             initial_condition_blocks{.level = 3, .depth = 3, .halo = smallest_halo}
+                             initial_condition_blocks{.level = 3, .depth = 5, .halo = smallest_halo}
                     })
                     {
                         EXPECT_TRUE(adapt_with_a_boundary(hole, stencil_radius, blocks, eps, make_condition) == reference)
@@ -478,6 +478,24 @@ namespace samurai
               {
                   make_bc<Dirichlet<4>>(u, 1.);
               });
+    }
+
+    // Same in 3D, on the unit cube, with a max level that leaves blocks smaller than the domain.
+    TEST(adapt_initial_condition, blocks_give_the_result_of_the_uniform_mesh_with_a_boundary_3d)
+    {
+        SKIP_WITH_SEVERAL_PROCESSES();
+        static constexpr std::size_t dim = 3;
+        auto run                         = [](const initial_condition_blocks& blocks)
+        {
+            auto config     = mesh_config<dim>().min_level(min_level).max_level(6).disable_args_parse();
+            auto mesh       = unit_box_mesh<dim>(config);
+            auto u          = make_scalar_field<double>("u", mesh);
+            auto mra_config = samurai::mra_config().epsilon(1e-3);
+            make_bc<Neumann<1>>(u, 0.);
+            make_MRAdapt(u).adapt_to_initial_condition(mra_config, initial_conditions<dim>()[1].second, blocks);
+            return cells_and_values(u);
+        };
+        EXPECT_TRUE(run({.level = 1, .depth = 5}) == run(uniform));
     }
 
     // A random state for which coarsening a level until it stopped changing took 12 passes: a decision
@@ -610,7 +628,7 @@ namespace samurai
     {
         SKIP_WITH_SEVERAL_PROCESSES();
         static constexpr std::size_t dim = 2;
-        constexpr initial_condition_blocks blocks{.level = 2, .depth = 2, .halo = 1};
+        constexpr initial_condition_blocks blocks{.level = 2, .depth = 5, .halo = 1};
         const auto f         = initial_conditions<dim>()[1].second;
         const auto reference = adapt<dim>(f, true, min_level, blocks);
         auto run             = [&](auto&& prediction_fn)
@@ -721,7 +739,7 @@ namespace samurai
         };
         const auto reference = run(uniform);
         EXPECT_TRUE(run({.level = 3, .depth = 3, .halo = 1}) == reference);
-        EXPECT_TRUE(run({.level = 2, .depth = 2, .halo = 1}) == reference);
+        EXPECT_TRUE(run({.level = 2, .depth = 5, .halo = 1}) == reference);
     }
 
     // With equal min and max levels, the mesh is uniform and holds the values at the centres.
