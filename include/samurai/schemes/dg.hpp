@@ -4,8 +4,8 @@
 #pragma once
 #include "../samurai.hpp"
 
-#include "dg/adapt.hpp"
 #include "dg/basis.hpp"
 #include "dg/conservation_law.hpp"
+#include "dg/mesh_adaptation.hpp"
 #include "dg/multiresolution.hpp"
 #include "dg/tools.hpp"

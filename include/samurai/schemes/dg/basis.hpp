@@ -138,13 +138,13 @@ namespace samurai::dg
                 {
                     for (std::size_t i = 0; i < n; ++i)
                     {
-                        double integral = 0.;
+                        double product = 0.;
                         for (std::size_t q = 0; q < nq; ++q)
                         {
-                            integral += phi_w[k * nq + q] * legendre(i, 0.5 * (quadrature.points[q] + static_cast<double>(c))).value;
+                            product += phi_w[k * nq + q] * legendre(i, 0.5 * (quadrature.points[q] + static_cast<double>(c))).value;
                         }
-                        prolongation[c][k * n + i] = integral;
-                        restriction[c][i * n + k]  = 0.5 * integral;
+                        prolongation[c][k * n + i] = product;
+                        restriction[c][i * n + k]  = 0.5 * product;
                     }
                 }
             }
