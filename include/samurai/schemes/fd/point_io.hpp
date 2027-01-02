@@ -78,9 +78,18 @@ namespace samurai::fd
                 {
                     dimensions += fmt::format("{}{}", d == 0 ? "" : " ", shape[d]);
                 }
+                const char* number_type = "UInt";
+                if constexpr (std::is_floating_point_v<T>)
+                {
+                    number_type = "Float";
+                }
+                else if constexpr (std::is_signed_v<T>)
+                {
+                    number_type = "Int";
+                }
                 auto item                           = parent.append_child("DataItem");
                 item.append_attribute("Dimensions") = dimensions.c_str();
-                item.append_attribute("NumberType") = std::is_floating_point_v<T> ? "Float" : (std::is_signed_v<T> ? "Int" : "UInt");
+                item.append_attribute("NumberType") = number_type;
                 item.append_attribute("Precision")  = sizeof(T);
                 item.append_attribute("Format")     = "HDF";
                 item.text()                         = fmt::format("{}.h5:{}", m_filename, h5_path).c_str();

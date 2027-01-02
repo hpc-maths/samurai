@@ -44,15 +44,15 @@
 
 namespace fs = std::filesystem;
 
-constexpr std::size_t dim                       = 2;
+constexpr std::size_t space_dim                 = 2;
 constexpr std::size_t prediction_stencil_radius = 2; // s: details in O(h^4)
 constexpr std::size_t stencil_radius            = 2; // order-3 upwind
-using Mesh     = samurai::fd::PointMesh<samurai::fd::PointMeshConfig<dim, prediction_stencil_radius, stencil_radius>>;
-using coords_t = xt::xtensor_fixed<double, xt::xshape<dim>>;
+using Mesh     = samurai::fd::PointMesh<samurai::fd::PointMeshConfig<space_dim, prediction_stencil_radius, stencil_radius>>;
+using coords_t = xt::xtensor_fixed<double, xt::xshape<space_dim>>;
 
 struct Parameters
 {
-    std::array<double, dim> a{1., 1.}; // as in the finite-volume demo: the solution keeps its symmetry about the diagonal
+    std::array<double, space_dim> a{1., 1.}; // as in the finite-volume demo: the solution keeps its symmetry about the diagonal
     double Tf             = 0.8;
     double cfl            = 0.5;
     std::string init      = "gaussian";
@@ -78,7 +78,7 @@ double initial_condition(const std::string& init, const coords_t& x)
 template <class Conv>
 std::vector<double> run(const Parameters& params, samurai::mra_config mra_config, const Conv& conv, bool adaptive, bool verbose)
 {
-    const samurai::Box<double, dim> box({0., 0.}, {1., 1.});
+    const samurai::Box<double, space_dim> box({0., 0.}, {1., 1.});
     Mesh mesh(box, adaptive ? params.min_level : params.max_level, params.max_level);
     auto u    = samurai::make_scalar_field<double>("u", mesh);
     auto u1   = samurai::make_scalar_field<double>("u1", mesh);
@@ -90,7 +90,7 @@ std::vector<double> run(const Parameters& params, samurai::mra_config mra_config
         return [&params, t](const auto& x)
         {
             coords_t y = x;
-            for (std::size_t d = 0; d < dim; ++d)
+            for (std::size_t d = 0; d < space_dim; ++d)
             {
                 y[d] -= params.a[d] * t;
             }

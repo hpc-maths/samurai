@@ -35,9 +35,9 @@
 
 namespace fs = std::filesystem;
 
-constexpr std::size_t dim = 2;
-using Mesh                = samurai::fd::PointMesh<samurai::fd::PointMeshConfig<dim, 2, 1>>; // s = 2, Laplacian radius 1
-using coords_t            = xt::xtensor_fixed<double, xt::xshape<dim>>;
+constexpr std::size_t space_dim = 2;
+using Mesh                      = samurai::fd::PointMesh<samurai::fd::PointMeshConfig<space_dim, 2, 1>>; // s = 2, Laplacian radius 1
+using coords_t                  = xt::xtensor_fixed<double, xt::xshape<space_dim>>;
 
 struct Parameters
 {
@@ -68,13 +68,13 @@ struct RunResult
 
 RunResult run(const Parameters& params, samurai::mra_config mra_config, bool adaptive, bool verbose)
 {
-    const samurai::Box<double, dim> box({0., 0.}, {1., 1.});
+    const samurai::Box<double, space_dim> box({0., 0.}, {1., 1.});
     const std::size_t min_level = adaptive ? params.min_level : params.max_level;
     Mesh mesh(box, min_level, params.max_level);
     auto u    = samurai::make_scalar_field<double>("u", mesh);
     auto unp1 = samurai::make_scalar_field<double>("unp1", mesh);
 
-    const auto lap   = samurai::fd::make_laplacian<dim>();
+    const auto lap   = samurai::fd::make_laplacian<space_dim>();
     const auto exact = [&](double t)
     {
         return [&params, t](const auto& x)
@@ -90,7 +90,7 @@ RunResult run(const Parameters& params, samurai::mra_config mra_config, bool ada
                            });
 
     const double h       = mesh.cell_length(params.max_level);
-    const double dt      = params.cfl * h * h / (2. * dim * params.nu);
+    const double dt      = params.cfl * h * h / (2. * space_dim * params.nu);
     const double dt_save = params.Tf / static_cast<double>(params.nfiles);
 
     auto MRadaptation = samurai::fd::make_MRAdapt(u);
