@@ -46,6 +46,7 @@ Describe the mesh with {cpp:class}`samurai::mesh_config`, then pass it to `samur
 This example creates a 2D multiresolution mesh on the box from $(0.0, 0.0)$ to $(1.0, 1.0)$ with a minimum level of 2 and a maximum level of 5.
 All cells start at the maximum level, because multiresolution needs the solution at the finest level before it can coarsen the mesh.
 The {doc}`adaptation how-to guide <adapt>` shows how to adapt it to your solution from there.
+To start from a coarser level, set `start_level` on the configuration and adapt with `adapt_to_initial_condition`, as the {doc}`adaptation how-to guide <adapt>` explains.
 
 ## Create an AMR mesh
 
@@ -92,7 +93,7 @@ When your program calls `samurai::initialize(argc, argv)` before it creates the 
 | --- | --- |
 | `--min-level` | `min_level` |
 | `--max-level` | `max_level` |
-| `--start-level` | `start_level` (AMR mesh) |
+| `--start-level` | `start_level` |
 | `--max-stencil-radius` | `max_stencil_radius` |
 | `--graduation-width` | `graduation_width` |
 

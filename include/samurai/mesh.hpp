@@ -436,6 +436,8 @@ namespace samurai
         lca_type domain_ref(m_config.start_level(), b, m_config.approx_box_tol(), m_config.scaling_factor());
         ca_type domain_cells;
         build_pyramid(domain_cells, domain_ref);
+        // Only the start level comes from the box: domain(), at the max level, is that box too.
+        domain_cells[m_config.max_level()].box_like();
         publish_domain(std::move(domain_cells), domain_ref.origin_point(), domain_ref.scaling_factor());
 
 #ifdef SAMURAI_WITH_MPI

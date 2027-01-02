@@ -51,6 +51,7 @@ set(TEST_TIMERS_HELPERS
 
 set(SAMURAI_TESTS
     test_adapt.cpp
+    test_adapt_initial_condition.cpp
     test_always_inline.cpp
     test_arguments.cpp
     test_bc.cpp

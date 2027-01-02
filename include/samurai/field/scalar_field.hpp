@@ -207,7 +207,7 @@ namespace samurai
         for_each_cell(mesh,
                       [&](const auto& cell)
                       {
-                          field[cell] = gl.template quadrature<1>(cell, f) / pow(cell.length, mesh_t::dim);
+                          field[cell] = gl.template average<1>(cell, f);
                       });
         return field;
     }
