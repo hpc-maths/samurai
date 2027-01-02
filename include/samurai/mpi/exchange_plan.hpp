@@ -225,7 +225,7 @@ namespace samurai
         template <bool to_send, class Mesh>
         auto exchanged_out_of_domain_ghosts(std::size_t level,
                                             const Mesh& mesh,
-                                            const OuterGhostsByDirection<Mesh>& given,
+                                            const OuterGhostsDelegatedByDirection<Mesh>& delegated,
                                             const typename Mesh::mpi_subdomain_t& neighbour)
         {
             using mesh_id_t  = typename Mesh::mesh_id_t;
@@ -239,7 +239,7 @@ namespace samurai
             ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
             for_each_owned_outer_ghosts(mesh,
                                         level,
-                                        given,
+                                        delegated,
                                         sender.subdomain(level),
                                         held,
                                         [&](auto&& owned_ghosts)
@@ -266,21 +266,21 @@ namespace samurai
     /// The out-of-domain ghosts of `level` that this rank fills for `neighbour`: the ghosts outside the
     /// domain, of the faces and of the edges and corners, that both ranks hold and whose computing
     /// rank is this one, the rank whose subdomain holds the boundary cell that the boundary
-    /// conditions fill them from. `given` is outer_layers_given(mesh, level), computed once for all
+    /// conditions fill them from. `delegated` is outer_layers_delegated(mesh, level), computed once for all
     /// the neighbours.
     template <class Mesh>
     auto out_of_domain_ghosts_sent_to(std::size_t level,
                                       const Mesh& mesh,
-                                      const OuterGhostsByDirection<Mesh>& given,
+                                      const OuterGhostsDelegatedByDirection<Mesh>& delegated,
                                       const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return detail::exchanged_out_of_domain_ghosts<true>(level, mesh, given, neighbour);
+        return detail::exchanged_out_of_domain_ghosts<true>(level, mesh, delegated, neighbour);
     }
 
     template <class Mesh>
     auto out_of_domain_ghosts_sent_to(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return out_of_domain_ghosts_sent_to(level, mesh, outer_layers_given(mesh, level), neighbour);
+        return out_of_domain_ghosts_sent_to(level, mesh, outer_layers_delegated(mesh, level), neighbour);
     }
 
     /// The out-of-domain ghosts of `level` that `neighbour` fills for this rank: those whose computing
@@ -288,16 +288,16 @@ namespace samurai
     template <class Mesh>
     auto out_of_domain_ghosts_received_from(std::size_t level,
                                             const Mesh& mesh,
-                                            const OuterGhostsByDirection<Mesh>& given,
+                                            const OuterGhostsDelegatedByDirection<Mesh>& delegated,
                                             const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return detail::exchanged_out_of_domain_ghosts<false>(level, mesh, given, neighbour);
+        return detail::exchanged_out_of_domain_ghosts<false>(level, mesh, delegated, neighbour);
     }
 
     template <class Mesh>
     auto out_of_domain_ghosts_received_from(std::size_t level, const Mesh& mesh, const typename Mesh::mpi_subdomain_t& neighbour)
     {
-        return out_of_domain_ghosts_received_from(level, mesh, outer_layers_given(mesh, level), neighbour);
+        return out_of_domain_ghosts_received_from(level, mesh, outer_layers_delegated(mesh, level), neighbour);
     }
 
     namespace detail
@@ -336,14 +336,14 @@ namespace samurai
             plus[axis]       = 1;
             const auto minus = DirectionVector<Mesh::dim>(-plus);
 
-            // the outer layers of the faces of the other axes
+            // the ghosts beyond the faces of another axis and of another direction
             typename Mesh::lcl_type other_axes_lcl(level, mesh.origin_point(), mesh.scaling_factor());
             for_each_cartesian_direction<Mesh::dim>(
                 [&](auto direction_index, const auto& direction)
                 {
                     if (direction_index != axis && !mesh.is_periodic(direction_index))
                     {
-                        for_each_interval(domain_face_outer_layer(mesh, level, direction, width),
+                        for_each_interval(mesh.direction_overlap(level, direction),
                                           [&](std::size_t, const auto& i, const auto& index)
                                           {
                                               other_axes_lcl[index].add_interval(i);
@@ -351,6 +351,10 @@ namespace samurai
                     }
                 });
             const lca_t other_axes(other_axes_lcl);
+            if (other_axes.empty())
+            {
+                return lca_t(level);
+            }
 
             ArrayOfIntervalAndPoint<interval_t, coord_t> interval_list;
             const auto add = [&](const DirectionVector<Mesh::dim>& direction, const lca_t& later)
@@ -365,7 +369,7 @@ namespace samurai
                         });
                 }
             };
-            add(plus, domain_face_outer_layer(mesh, level, minus, width));
+            add(plus, mesh.direction_overlap(level, minus));
             add(minus, lca_t(level));
             interval_list.sort_intervals();
 
@@ -443,8 +447,8 @@ namespace samurai
 
         for (std::size_t level = 0; level <= mesh.max_level(); ++level)
         {
-            const auto& mine = mesh[mesh_id_t::reference][level];
-            const auto given = outer_layers_given(mesh, level);
+            const auto& mine     = mesh[mesh_id_t::reference][level];
+            const auto delegated = outer_layers_delegated(mesh, level);
             for (std::size_t k = 0; k < neighbourhood.size(); ++k)
             {
                 const auto& neighbour = neighbourhood[k];
@@ -455,12 +459,12 @@ namespace samurai
                 }
                 const std::size_t first = runs.size();
                 NeighbourExchangePlan::Exchange exchange;
-                exchange.neighbour                     = k;
-                exchange.rank                          = neighbour.rank;
-                exchange.received_interface            = record(intersection(theirs, mine, neighbour.mesh.subdomain(level)), level);
-                exchange.received_out_of_domain_ghosts = record_cells(out_of_domain_ghosts_received_from(level, mesh, given, neighbour));
-                exchange.sent_interface                = record(intersection(mine, theirs, mesh.subdomain(level)), level);
-                exchange.sent_out_of_domain_ghosts     = record_cells(out_of_domain_ghosts_sent_to(level, mesh, given, neighbour));
+                exchange.neighbour          = k;
+                exchange.rank               = neighbour.rank;
+                exchange.received_interface = record(intersection(theirs, mine, neighbour.mesh.subdomain(level)), level);
+                exchange.received_out_of_domain_ghosts = record_cells(out_of_domain_ghosts_received_from(level, mesh, delegated, neighbour));
+                exchange.sent_interface            = record(intersection(mine, theirs, mesh.subdomain(level)), level);
+                exchange.sent_out_of_domain_ghosts = record_cells(out_of_domain_ghosts_sent_to(level, mesh, delegated, neighbour));
                 for (std::size_t d = 0; d < Mesh::dim; ++d)
                 {
                     if (!mesh.is_periodic(d))
@@ -493,9 +497,9 @@ namespace samurai
                         level);
                 }
                 std::size_t directional_cells = 0;
-                if (!mesh.domain().is_box())
+                if (mesh.has_direction_overlaps())
                 {
-                    // an empty range stays {0, 0, 0}, as on a mesh whose domain is flagged a box
+                    // an empty range stays {0, 0, 0}, as on a box
                     const auto record_if_any = [&](const auto& lca, RunRange& range)
                     {
                         if (!lca.empty())

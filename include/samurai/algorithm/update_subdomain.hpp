@@ -62,7 +62,7 @@ namespace samurai
     /// scheme has filled them again with the B.C. of that axis (see FV_scheme::apply_directional_bc and
     /// ExchangedCells). apply_field_bc writes the B.C. at these levels only, those that hold cells: the
     /// levels below keep the values of the ghost update, the same on every rank, so they have nothing
-    /// to send. Nothing to send on a box domain.
+    /// to send. Nothing to send when the outer layers of the directions do not overlap, as on a box.
     /// @throws std::invalid_argument when `axis` is not an axis of the field
     template <class Field>
     void update_directional_bc_ghosts([[maybe_unused]] Field& field, std::size_t axis)
@@ -73,7 +73,7 @@ namespace samurai
         }
 #ifdef SAMURAI_WITH_MPI
         const auto& mesh = field.mesh();
-        if (mesh.domain().is_box())
+        if (!mesh.has_direction_overlaps())
         {
             return;
         }

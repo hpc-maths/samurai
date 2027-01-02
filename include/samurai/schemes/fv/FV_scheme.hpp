@@ -174,7 +174,8 @@ namespace samurai
 
         void apply_directional_bc(input_field_t& input_field, std::size_t d)
         {
-            if (!input_field.mesh().domain().is_box())
+            // elsewhere than in the overlaps of the directions, the ghost update has given the ghosts the B.C. of d
+            if (input_field.mesh().has_direction_overlaps())
             {
                 if (input_field.mesh().is_periodic())
                 {
