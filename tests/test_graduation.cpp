@@ -400,7 +400,9 @@ namespace samurai
                 EXPECT_TRUE(boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, none).empty());
                 if (radius == 2)
                 {
-                    continue; // case 2 applies above radius 2
+                    // case 2 applies above radius 2
+                    EXPECT_TRUE(boundary_case2_cells(size_t{5}, radius, domain, is_periodic, split).empty());
+                    continue;
                 }
                 const auto case2 = boundary_case2_cells(size_t{5}, radius, domain, is_periodic, whole);
                 EXPECT_FALSE(case2.empty());

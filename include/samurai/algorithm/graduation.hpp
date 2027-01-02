@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <stdexcept>
 #include <string>
 
@@ -266,11 +267,10 @@ namespace samurai
     }
 
     // Boundary-contiguity cells folded into the single-pass graduation (see
-    // graded_closure_single_pass). Both helpers are PURE functions of the graded level-l
-    // cells they are given: `fine_l` is the union of this rank's graded level-l cells and of
-    // its neighbours', so the result is INDEPENDENT of how the MPI partition splits them
-    // between ranks (the caller then clips the result to the local coverage to keep only the
-    // cells it owns). This is the single-pass analogue of
+    // graded_closure_single_pass). The helpers are PURE functions of the graded level-l cells
+    // they are given, those of this rank and of its neighbours: the result is INDEPENDENT of
+    // how the MPI partition splits them between ranks (the caller then clips the result to the
+    // local coverage to keep only the cells it owns). This is the single-pass analogue of
     // list_interval_to_refine_for_contiguous_boundary_cells.
 
     namespace detail
@@ -295,90 +295,111 @@ namespace samurai
             }
             return {cells};
         }
-    }
 
-    // Case 1 (jump l -> l-1): the level-l cells sitting on each non-periodic physical face,
-    // thickened n_contig cells inward (fine-cell units) so a coarser cell's wide stencil
-    // never reaches past the domain. Returns the level-l cells to add.
-    template <size_t dim, typename TInterval>
-    LevelCellArray<dim, TInterval> boundary_case1_cells(size_t l,
-                                                        int n_contig,
-                                                        const CellArray<dim, TInterval>& domain,
-                                                        const std::array<bool, dim>& is_periodic,
-                                                        const LevelCellArray<dim, TInterval>& fine_l)
-    {
-        using lca_t = LevelCellArray<dim, TInterval>;
-        lca_t extra;
-        bool have = false;
-        for_each_cartesian_direction<dim>(
-            [&](const auto dir, const auto& t)
-            {
-                if (is_periodic[dir])
-                {
-                    return;
-                }
-                const lca_t boundary_cells(difference(fine_l, translate(domain[l], -t)));
-                for (int i = 2; i <= n_contig; i += 2)
-                {
-                    lca_t inside(intersection(translate(boundary_cells, -i * t), domain[l]));
-                    extra = have ? lca_t(union_(extra, inside)) : std::move(inside);
-                    have  = true;
-                }
-            });
-        return extra;
-    }
-
-    /// Same as above, with the level-l cells given by several sources (e.g. this rank and its neighbours).
-    template <size_t dim, typename TInterval>
-    LevelCellArray<dim, TInterval> boundary_case1_cells(size_t l,
-                                                        int n_contig,
-                                                        const CellArray<dim, TInterval>& domain,
-                                                        const std::array<bool, dim>& is_periodic,
-                                                        const std::vector<LevelCellArray<dim, TInterval>>& fine_sources)
-    {
-        return boundary_case1_cells(l, n_contig, domain, is_periodic, detail::merge_cells(fine_sources, domain[l]));
-    }
-
-    // Case 2 (jump l-1 -> l, max_stencil_radius > 2): a coarse (l-1) face cell with a fine
-    // cell within (radius-1) COARSE cells inward is refined to level l, pulling the fine
-    // level out to the physical boundary. Expressed at l-1 (coarse domain face from the
-    // pyramid + fine cells projected down) because the distance unit is the coarse cell.
-    // Returns the level-l cells to add.
-    template <size_t dim, typename TInterval>
-    LevelCellArray<dim, TInterval> boundary_case2_cells(size_t l,
-                                                        int max_stencil_radius,
-                                                        const CellArray<dim, TInterval>& domain,
-                                                        const std::array<bool, dim>& is_periodic,
-                                                        const LevelCellArray<dim, TInterval>& fine_l)
-    {
-        using lca_t = LevelCellArray<dim, TInterval>;
-        lca_t extra;
-        bool have = false;
-        if (max_stencil_radius <= 2 || l == 0)
+        // Case 1 (jump l -> l-1): the level-l cells sitting on each non-periodic physical face,
+        // thickened n_contig cells inward (fine-cell units) so a coarser cell's wide stencil
+        // never reaches past the domain. Returns the level-l cells to add.
+        template <size_t dim, typename TInterval>
+        LevelCellArray<dim, TInterval> boundary_case1_cells(size_t l,
+                                                            int n_contig,
+                                                            const CellArray<dim, TInterval>& domain,
+                                                            const std::array<bool, dim>& is_periodic,
+                                                            const LevelCellArray<dim, TInterval>& fine_l)
         {
+            using lca_t = LevelCellArray<dim, TInterval>;
+            lca_t extra;
+            bool have = false;
+            for_each_cartesian_direction<dim>(
+                [&](const auto dir, const auto& t)
+                {
+                    if (is_periodic[dir])
+                    {
+                        return;
+                    }
+                    const lca_t boundary_cells(difference(fine_l, translate(domain[l], -t)));
+                    for (int i = 2; i <= n_contig; i += 2)
+                    {
+                        lca_t inside(intersection(translate(boundary_cells, -i * t), domain[l]));
+                        extra = have ? lca_t(union_(extra, inside)) : std::move(inside);
+                        have  = true;
+                    }
+                });
             return extra;
         }
-        const size_t lc = l - 1;
-        const lca_t fine_on_c(self(fine_l).on(lc));
-        for_each_cartesian_direction<dim>(
-            [&](const auto dir, const auto& t)
-            {
-                if (is_periodic[dir])
+
+        // Case 2 (jump l-1 -> l, max_stencil_radius > 2): a coarse (l-1) face cell with a fine
+        // cell within (radius-1) COARSE cells inward is refined to level l, pulling the fine
+        // level out to the physical boundary. Expressed at l-1 (coarse domain face from the
+        // pyramid + fine cells projected down) because the distance unit is the coarse cell.
+        // Returns the level-l cells to add.
+        template <size_t dim, typename TInterval>
+        LevelCellArray<dim, TInterval> boundary_case2_cells(size_t l,
+                                                            int max_stencil_radius,
+                                                            const CellArray<dim, TInterval>& domain,
+                                                            const std::array<bool, dim>& is_periodic,
+                                                            const LevelCellArray<dim, TInterval>& fine_l)
+        {
+            using lca_t = LevelCellArray<dim, TInterval>;
+            lca_t extra;
+            bool have = false;
+            assert(max_stencil_radius > 2 && l > 0);
+            const size_t lc = l - 1;
+            const lca_t fine_on_c(self(fine_l).on(lc));
+            for_each_cartesian_direction<dim>(
+                [&](const auto dir, const auto& t)
                 {
-                    return;
-                }
-                const lca_t face_coarse(difference(domain[lc], translate(domain[lc], -t)));
-                for (int i = 1; i < max_stencil_radius; ++i)
-                {
-                    lca_t ref(self(lca_t(intersection(face_coarse, translate(fine_on_c, i * t)))).on(l));
-                    extra = have ? lca_t(union_(extra, ref)) : std::move(ref);
-                    have  = true;
-                }
-            });
-        return extra;
+                    if (is_periodic[dir])
+                    {
+                        return;
+                    }
+                    const lca_t face_coarse(difference(domain[lc], translate(domain[lc], -t)));
+                    for (int i = 1; i < max_stencil_radius; ++i)
+                    {
+                        lca_t ref(self(lca_t(intersection(face_coarse, translate(fine_on_c, i * t)))).on(l));
+                        extra = have ? lca_t(union_(extra, ref)) : std::move(ref);
+                        have  = true;
+                    }
+                });
+            return extra;
+        }
     }
 
-    /// Same as above, with the level-l cells given by several sources (e.g. this rank and its neighbours).
+    /// Cells of level l to add along the physical faces so that the stencil of a cell of level l - 1 does
+    /// not reach past the domain, where the level jumps from l to l - 1 next to a face.
+    ///
+    /// @param l            the level of the fine cells and of the result
+    /// @param n_contig     the thickness to reach from the face inward, in cells of level l
+    /// @param domain       the cells of the whole domain, at level l at least
+    /// @param is_periodic  the periodic directions: they have no physical face
+    /// @param fine_sources the graded cells of level l, in any number of arrays (e.g. this rank and its
+    ///                     neighbours); only their union matters
+    /// @return the cells of the domain 2, 4, ... and at most n_contig cells inward from the fine cells that
+    ///         touch a face: one cell per group of siblings along the normal, to be completed by the caller
+    template <size_t dim, typename TInterval>
+    LevelCellArray<dim, TInterval> boundary_case1_cells(size_t l,
+                                                        int n_contig,
+                                                        const CellArray<dim, TInterval>& domain,
+                                                        const std::array<bool, dim>& is_periodic,
+                                                        const std::vector<LevelCellArray<dim, TInterval>>& fine_sources)
+    {
+        if (fine_sources.size() == 1)
+        {
+            return detail::boundary_case1_cells(l, n_contig, domain, is_periodic, fine_sources.front());
+        }
+        return detail::boundary_case1_cells(l, n_contig, domain, is_periodic, detail::merge_cells(fine_sources, domain[l]));
+    }
+
+    /// Cells of level l to add on the physical faces where the level jumps from l - 1 to l near a face: a
+    /// cell of level l - 1 on a face is refined when there is a fine cell less than max_stencil_radius
+    /// cells of level l - 1 inward.
+    ///
+    /// @param l                  the level of the fine cells and of the result
+    /// @param max_stencil_radius the largest radius of the stencils of the scheme
+    /// @param domain             the cells of the whole domain, at levels l - 1 and l at least
+    /// @param is_periodic        the periodic directions: they have no physical face
+    /// @param fine_sources       the graded cells of level l, in any number of arrays (e.g. this rank and
+    ///                           its neighbours); only their union matters
+    /// @return the children, of level l, of the cells to refine; empty if max_stencil_radius <= 2 or l == 0
     template <size_t dim, typename TInterval>
     LevelCellArray<dim, TInterval> boundary_case2_cells(size_t l,
                                                         int max_stencil_radius,
@@ -386,7 +407,15 @@ namespace samurai
                                                         const std::array<bool, dim>& is_periodic,
                                                         const std::vector<LevelCellArray<dim, TInterval>>& fine_sources)
     {
-        return boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, detail::merge_cells(fine_sources, domain[l]));
+        if (max_stencil_radius <= 2 || l == 0)
+        {
+            return {};
+        }
+        if (fine_sources.size() == 1)
+        {
+            return detail::boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, fine_sources.front());
+        }
+        return detail::boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, detail::merge_cells(fine_sources, domain[l]));
     }
 
     // if add the intervals in add_m_interval
@@ -674,7 +703,7 @@ namespace samurai
                                                              : exchanged[k]);
                         }
                         const lca_t before = F[l];
-                        grow_F(l, boundary_case1_cells(l, n_contig, domain, is_periodic, with_neighbours(graded_level(l), nbr_fine)));
+                        grow_F(l, detail::boundary_case1_cells(l, n_contig, domain, is_periodic, with_neighbours(graded_level(l), nbr_fine)));
                         const bool changed     = !(F[l] == before);
                         bool changed_somewhere = changed;
 #ifdef SAMURAI_WITH_MPI
@@ -714,11 +743,13 @@ namespace samurai
                     if (max_stencil_radius > 2 && l > 0)
                     {
                         const auto nbr_fine = exchange_graded_level(g, l, 0);
-                        grow_F(l, boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, with_neighbours(std::move(g), nbr_fine)));
+                        grow_F(
+                            l,
+                            detail::boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, with_neighbours(std::move(g), nbr_fine)));
                         g = graded_level(l); // refresh: case 1 must see the cells case 2 just added
                     }
                     const auto nbr_fine = exchange_graded_level(g, l, 1);
-                    grow_F(l, boundary_case1_cells(l, n_contig, domain, is_periodic, with_neighbours(std::move(g), nbr_fine)));
+                    grow_F(l, detail::boundary_case1_cells(l, n_contig, domain, is_periodic, with_neighbours(std::move(g), nbr_fine)));
                     changed = !(F[l] == before);
                 }
             }
