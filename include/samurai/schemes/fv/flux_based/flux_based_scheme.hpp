@@ -10,6 +10,7 @@
 #include "conservative_flux_settings.hpp"
 #include "flux_definition.hpp"
 #include "flux_h_factor.hpp"
+#include "flux_levels.hpp"
 
 namespace samurai
 {
@@ -162,13 +163,12 @@ namespace samurai
         template <Run run_type, Get get_type, bool include_periodic, class Func>
         void for_each_interior_interface_group(std::size_t d, const mesh_t& mesh, Func&& on_group) const
         {
-            // The neighbor subdomain may have a finer level or a coarser level than the current subdomain.
-            // To ensure that we compute the fluxes at every jump interface, we need to go one level below the min_level and one level above
-            // the max_level of the current subdomain.
-            auto min_level = std::max(mesh.min_level(), mesh[mesh_id_t::cells].min_level() - 1);
-            auto max_level = std::min(mesh.max_level(), mesh[mesh_id_t::cells].max_level() + 1);
-
-            for_each_interior_interface_group<run_type, get_type, include_periodic>(d, mesh, min_level, max_level, std::forward<Func>(on_group));
+            const auto levels = detail::flux_levels(mesh);
+            for_each_interior_interface_group<run_type, get_type, include_periodic>(d,
+                                                                                    mesh,
+                                                                                    levels.min_level,
+                                                                                    levels.max_level,
+                                                                                    std::forward<Func>(on_group));
         }
 
       public:

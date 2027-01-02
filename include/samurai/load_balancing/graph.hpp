@@ -226,11 +226,10 @@ namespace samurai::load_balancing
                                         }
                                     });
 
-        // Symmetrize the distributed graph. for_each_interior_interface may
-        // enumerate an MPI level-jump interface on only one of the two ranks
-        // (parity of the fine interval), leaving u->v on u's owner without the
-        // reverse v->u on v's owner. PT-Scotch requires a symmetric distributed
-        // graph (its halo Alltoallv aborts otherwise); ParMETIS expects one too.
+        // Symmetrize the distributed graph. for_each_interior_interface enumerates
+        // an interface between two ranks on both of them, so this only guards the
+        // requirement of PT-Scotch (its halo Alltoallv aborts on an asymmetric
+        // graph) and ParMETIS.
         // For every remote neighbour v of a local u, ask v's owner to add v->u.
         // The exchange is neighbour-to-neighbour (point-to-point, O(#neighbours)
         // not O(#ranks)): the owner of any boundary endpoint is an MPI neighbour,

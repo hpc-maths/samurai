@@ -722,6 +722,44 @@ namespace samurai
         check_convection_variable_velocity_scalar<2>();
     }
 
+    // The interior fluxes of the cells of level 0 are computed, by the linear and the nonlinear schemes.
+    // make_convection_upwind() without velocity has the flux u^2.
+    TEST(fv_operators, cells_of_level_0)
+    {
+        const std::size_t nx = 8;
+        const Box<double, 1> box({0.}, {static_cast<double>(nx)});
+        auto mesh = mra::make_mesh(box, mesh_config<1>().min_level(0).max_level(0).scaling_factor(1.));
+        ASSERT_EQ(mesh.cell_length(0), 1.);
+
+        auto u = make_scalar_field<double>("u", mesh);
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          u[cell] = cell.center(0) * cell.center(0);
+                      });
+        make_bc<Dirichlet<1>>(u, 0.);
+
+        const auto diffusion  = make_diffusion_order2<decltype(u)>()(u);
+        const auto convection = make_convection_upwind<decltype(u)>(VelocityVector<1>{1.})(u);
+        const auto burgers    = make_convection_upwind<decltype(u)>()(u);
+
+        std::size_t nb_checked = 0;
+        for_each_cell(mesh,
+                      [&](const auto& cell)
+                      {
+                          if (is_interior(cell, nx, 1))
+                          {
+                              const double x    = cell.center(0);
+                              const double left = (x - 1.) * (x - 1.);
+                              EXPECT_NEAR(diffusion[cell], -2., tol);
+                              EXPECT_NEAR(convection[cell], x * x - left, tol);
+                              EXPECT_NEAR(burgers[cell], x * x * x * x - left * left, tol);
+                              ++nb_checked;
+                          }
+                      });
+        EXPECT_EQ(nb_checked, nx - 2);
+    }
+
     TEST(fv_operators, convection_vector_exact_3d)
     {
         check_convection_exact_vector<3>();
