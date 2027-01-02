@@ -575,9 +575,6 @@ namespace samurai
         {
             auto& mesh = field.mesh();
 
-            auto min_level = mesh[mesh_id_t::cells].min_level();
-            auto max_level = mesh[mesh_id_t::cells].max_level();
-
             for (std::size_t d = 0; d < dim; ++d)
             {
                 auto& flux_def = flux_definition()[d];
@@ -599,8 +596,6 @@ namespace samurai
                 this->template for_each_interior_interface_group<run_type, Get::Intervals, include_periodic>(
                     d,
                     mesh,
-                    min_level,
-                    max_level,
                     [&](double h_face, double left_factor, double right_factor, auto&& for_each_interface)
                     {
                         for_each_interface(

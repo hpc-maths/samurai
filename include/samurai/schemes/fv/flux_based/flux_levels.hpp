@@ -24,7 +24,7 @@ namespace samurai::detail
         const auto& cells = mesh[mesh_id_t::cells];
 
         FluxLevels levels{};
-        levels.min_level = std::max(mesh.min_level(), cells.min_level() - 1);
+        levels.min_level = std::max(mesh.min_level(), cells.min_level() > 0 ? cells.min_level() - 1 : 0);
         levels.max_level = std::min(mesh.max_level(), cells.max_level() + 1);
 #ifdef SAMURAI_WITH_MPI
         // A jump may occur with a neighbour subdomain: check that max_level + 1 is reached.
