@@ -9,7 +9,7 @@
 namespace samurai
 {
     template <SchemeType scheme_type_,
-              std::size_t neighbourhood_width_,
+              std::size_t stencil_radius_,
               std::size_t stencil_size_,
               std::size_t center_index_,
               std::size_t contiguous_indices_start_,
@@ -19,7 +19,7 @@ namespace samurai
     struct CellBasedSchemeConfig
     {
         static constexpr SchemeType scheme_type               = scheme_type_;
-        static constexpr std::size_t neighbourhood_width      = neighbourhood_width_;
+        static constexpr std::size_t stencil_radius           = stencil_radius_;
         static constexpr std::size_t stencil_size             = stencil_size_;
         static constexpr std::size_t center_index             = center_index_;
         static constexpr std::size_t contiguous_indices_start = contiguous_indices_start_;
@@ -28,24 +28,27 @@ namespace samurai
         using input_field_t                                   = std::decay_t<input_field_t_>;
         using parameter_field_t                               = void*; // unused in cell-based schemes but must exist
         static constexpr bool has_parameter_field = !std::is_same_v<parameter_field_t, void*>; // cppcheck-suppress unusedStructMember
+
+        // deprecated interface
+        [[deprecated("Use stencil_radius instead")]] static constexpr std::size_t neighbourhood_width = stencil_radius_;
     };
 
-    template <SchemeType scheme_type, std::size_t neighbourhood_width, class output_field_t, class input_field_t>
+    template <SchemeType scheme_type, std::size_t stencil_radius, class output_field_t, class input_field_t>
     using StarStencilSchemeConfig = CellBasedSchemeConfig<scheme_type,
-                                                          neighbourhood_width,
+                                                          stencil_radius,
                                                           // ---- Stencil size
                                                           // Cell-centered Finite Volume scheme:
-                                                          // center + 'neighbourhood_width' neighbours in each Cartesian direction (2*dim
+                                                          // center + 'stencil_radius' neighbours in each Cartesian direction (2*dim
                                                           // directions) --> 1+2=3 in 1D
                                                           //                 1+4=5 in 2D
-                                                          1 + 2 * input_field_t::dim * neighbourhood_width,
+                                                          1 + 2 * input_field_t::dim * stencil_radius,
                                                           // ---- Index of the stencil center
                                                           // (as defined in star_stencil())
-                                                          neighbourhood_width,
+                                                          stencil_radius,
                                                           // ---- Start index and size of contiguous cell indices
                                                           // (as defined in star_stencil())
                                                           0,
-                                                          1 + 2 * neighbourhood_width,
+                                                          1 + 2 * stencil_radius,
                                                           // ---- Output field
                                                           output_field_t,
                                                           // ---- Input field
@@ -66,9 +69,9 @@ namespace samurai
 
         CellBasedSchemeDefinitionBase()
         {
-            if constexpr (cfg::stencil_size == 1 + 2 * dim * cfg::neighbourhood_width && cfg::neighbourhood_width <= 2)
+            if constexpr (cfg::stencil_size == 1 + 2 * dim * cfg::stencil_radius && cfg::stencil_radius <= 2)
             {
-                stencil = samurai::star_stencil<dim, cfg::neighbourhood_width>();
+                stencil = samurai::star_stencil<dim, cfg::stencil_radius>();
             }
         }
     };

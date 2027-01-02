@@ -15,10 +15,10 @@ namespace samurai
      */
     template <class Field,
               // scheme config
-              std::size_t dim                 = Field::dim,
-              std::size_t neighbourhood_width = 1,
-              class cfg                       = StarStencilSchemeConfig<SchemeType::LinearHomogeneous, neighbourhood_width, Field, Field>,
-              class bdry_cfg                  = BoundaryConfigFV<neighbourhood_width>>
+              std::size_t dim            = Field::dim,
+              std::size_t stencil_radius = 1,
+              class cfg                  = StarStencilSchemeConfig<SchemeType::LinearHomogeneous, stencil_radius, Field, Field>,
+              class bdry_cfg             = BoundaryConfigFV<stencil_radius>>
     class DiffusionFV_cell_based : public CellBasedScheme<cfg, bdry_cfg>
     {
         using base_class = CellBasedScheme<cfg, bdry_cfg>;
@@ -71,14 +71,14 @@ namespace samurai
     template <class Field>
     auto make_diffusion_cell_based_nonlin()
     {
-        static constexpr std::size_t neighbourhood_width = 1;
-        using input_field_t                              = Field;
-        using output_field_t                             = Field;
-        using cfg = StarStencilSchemeConfig<SchemeType::NonLinear, neighbourhood_width, output_field_t, input_field_t>;
+        static constexpr std::size_t stencil_radius = 1;
+        using input_field_t                         = Field;
+        using output_field_t                        = Field;
+        using cfg = StarStencilSchemeConfig<SchemeType::NonLinear, stencil_radius, output_field_t, input_field_t>;
 
         auto diff = make_cell_based_scheme<cfg>();
 
-        diff.stencil() = star_stencil<Field::dim, neighbourhood_width>();
+        diff.stencil() = star_stencil<Field::dim, stencil_radius>();
 
         diff.scheme_function() = [](SchemeValue<cfg>& value, const StencilCells<cfg>& cells, const input_field_t& field)
         {

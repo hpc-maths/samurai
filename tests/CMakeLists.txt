@@ -83,6 +83,7 @@ set(SAMURAI_TESTS
     test_ghost_update.cpp
     test_graduation.cpp
     test_hdf5.cpp
+    test_interpolatory_prediction.cpp
     test_interval.cpp
     test_lbm.cpp
     test_lbm_corner_bc.cpp
@@ -93,6 +94,12 @@ set(SAMURAI_TESTS
     test_mesh_config.cpp
     test_mra.cpp
     test_periodic.cpp
+    test_point_adapt.cpp
+    test_point_io.cpp
+    test_point_mesh.cpp
+    test_point_mr.cpp
+    test_point_projection.cpp
+    test_point_schemes.cpp
     test_portion.cpp
     test_prediction_cache_threads.cpp
     test_prediction_coefficients.cpp

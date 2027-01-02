@@ -27,14 +27,18 @@ using namespace xt::placeholders;
 
 namespace samurai
 {
+    /**
+     * The cell collections an MRMesh holds. Note that the union of the finer levels is @b not one
+     * of them: it is not a collection of cells carrying values, and it is reached through
+     * Mesh_base::get_union() instead.
+     */
     enum class MRMeshId
     {
         cells            = 0,
         cells_and_ghosts = 1,
         proj_cells       = 2,
-        union_cells      = 3,
-        reference        = 4,
-        count            = 5,
+        reference        = 3,
+        count            = 4,
         all_cells        = reference
     };
 
@@ -517,9 +521,6 @@ struct fmt::formatter<samurai::MRMeshId> : formatter<string_view>
                 break;
             case samurai::MRMeshId::proj_cells:
                 name = "projection cells";
-                break;
-            case samurai::MRMeshId::union_cells:
-                name = "union cells";
                 break;
             case samurai::MRMeshId::reference:
                 name = "reference";

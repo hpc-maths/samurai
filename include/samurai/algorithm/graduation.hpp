@@ -170,8 +170,8 @@ namespace samurai
         }
     }
 
-    template <class Mesh, std::size_t neighbourhood_width = 1>
-    bool is_graduated(const Mesh& mesh, const Stencil<1 + 2 * Mesh::dim * neighbourhood_width, Mesh::dim> stencil = star_stencil<Mesh::dim>())
+    template <class Mesh, std::size_t stencil_radius = 1>
+    bool is_graduated(const Mesh& mesh, const Stencil<1 + 2 * Mesh::dim * stencil_radius, Mesh::dim> stencil = star_stencil<Mesh::dim>())
     {
         bool cond = true;
 
@@ -574,7 +574,7 @@ namespace samurai
                 {
                     return (ll < max_level) ? lca_t(difference(F[ll], self(F[ll + 1]).on(ll))) : F[ll];
                 };
-                const auto exchange_graded_level = [&](const lca_t& graded_l, size_t ll, int phase) -> std::vector<lca_t>
+                const auto exchange_graded_level = [&](const lca_t& graded_l, size_t ll, size_t phase) -> std::vector<lca_t>
                 {
                     if (!has_neighbour)
                     {

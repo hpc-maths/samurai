@@ -67,6 +67,8 @@ namespace samurai
     template <class Set>
     class Projection : public SetBase<Projection<Set>>
     {
+        static_assert(!is_point_set_v<Set>, "a point set changes level with point_projection, not with .on(level)");
+
         using Self            = Projection<Set>;
         using ListOfIntervals = typename detail::ProjectionWork<Set, std::make_index_sequence<Set::dim>>::Type;
 

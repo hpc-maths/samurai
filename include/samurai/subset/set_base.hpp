@@ -35,6 +35,20 @@ namespace samurai
     template <class Set, class Func>
     void apply(const SetBase<Set>& set, Func&& func);
 
+    /**
+     * True for a set expression whose integer coordinates name points (a
+     * point set projection, or an expression built on one), false for the
+     * cell-centred ones. Point sets must not change level implicitly, since
+     * the implicit rule is the cell-centred one.
+     */
+    template <class Set>
+    struct is_point_set : std::false_type
+    {
+    };
+
+    template <class Set>
+    inline constexpr bool is_point_set_v = is_point_set<std::decay_t<Set>>::value;
+
     ////////////////////////////////////////////////////////////////////////
     //// Class definition
     ////////////////////////////////////////////////////////////////////////

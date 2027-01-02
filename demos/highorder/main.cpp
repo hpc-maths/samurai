@@ -12,9 +12,9 @@ namespace fs = std::filesystem;
 
 template <class Field,
           // scheme config
-          std::size_t neighbourhood_width = 2,
-          class cfg      = samurai::StarStencilSchemeConfig<samurai::SchemeType::LinearHomogeneous, neighbourhood_width, Field, Field>,
-          class bdry_cfg = samurai::BoundaryConfigFV<neighbourhood_width>>
+          std::size_t stencil_radius = 2,
+          class cfg      = samurai::StarStencilSchemeConfig<samurai::SchemeType::LinearHomogeneous, stencil_radius, Field, Field>,
+          class bdry_cfg = samurai::BoundaryConfigFV<stencil_radius>>
 class HighOrderDiffusion : public samurai::CellBasedScheme<cfg, bdry_cfg>
 {
   public:
@@ -23,7 +23,7 @@ class HighOrderDiffusion : public samurai::CellBasedScheme<cfg, bdry_cfg>
 
     HighOrderDiffusion()
     {
-        this->stencil()           = samurai::star_stencil<dim, neighbourhood_width>();
+        this->stencil()           = samurai::star_stencil<dim, stencil_radius>();
         this->coefficients_func() = [](samurai::StencilCoeffs<cfg>& coeffs, double h)
         {
             //        left2,    left, center, right, right2   bottom2,  bottom,   top,    top2

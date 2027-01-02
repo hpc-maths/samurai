@@ -13,6 +13,11 @@ namespace samurai
     class Contraction;
 
     template <class Set>
+    struct is_point_set<Contraction<Set>> : is_point_set<Set>
+    {
+    };
+
+    template <class Set>
     struct SetTraits<Contraction<Set>>
     {
         static_assert(IsSet<Set>::value);

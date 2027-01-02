@@ -1,5 +1,6 @@
 add_subdirectory(from_obj)
 add_subdirectory(FiniteVolume)
+add_subdirectory(finite_difference)
 add_subdirectory(mpi)
 add_subdirectory(LBM)
 add_subdirectory(p4est)
