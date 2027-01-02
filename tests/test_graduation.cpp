@@ -345,6 +345,74 @@ namespace samurai
         EXPECT_TRUE(same_lca(4, all_local, split)) << "case-2 refinement must not depend on which rank owns the fine cell";
     }
 
+    // The same with hundreds of neighbours, on a domain that is not a box: one level-5 cell out of three
+    // of an L-shape is kept, each in its own source. The first source is empty, and neither the number of
+    // sources nor their order matters.
+    TEST(graduation, fused_boundary_cells_from_many_sources)
+    {
+        const auto in_domain = [](int i, int j, int n)
+        {
+            return i < n / 2 || j < n / 2;
+        };
+        CellList<2> domain_cl;
+        for (const int level : {4, 5})
+        {
+            const int n = 1 << level;
+            for (int j = 0; j < n; ++j)
+            {
+                domain_cl[static_cast<std::size_t>(level)][{j}].add_interval({0, in_domain(n - 1, j, n) ? n : n / 2});
+            }
+        }
+        const CellArray<2> domain{domain_cl};
+
+        LevelCellList<2> all(5);
+        std::vector<LevelCellArray<2>> split{LevelCellArray<2>(5)};
+        for (int j = 0; j < 32; ++j)
+        {
+            for (int i = 0; i < 32; ++i)
+            {
+                if (in_domain(i, j, 32) && (i + 7 * j) % 3 == 0)
+                {
+                    LevelCellList<2> one(5);
+                    one[{j}].add_point(i);
+                    all[{j}].add_point(i);
+                    split.emplace_back(one);
+                }
+            }
+        }
+        const std::vector<LevelCellArray<2>> whole{LevelCellArray<2>(all)};
+        ASSERT_GT(split.size(), 200U);
+        const std::vector<LevelCellArray<2>> reversed(split.rbegin(), split.rend());
+        const std::vector<LevelCellArray<2>> none;
+
+        for (const auto is_periodic : {
+                 std::array<bool, 2>{false, false},
+                 std::array<bool, 2>{false, true }
+        })
+        {
+            for (const int radius : {2, 3, 5})
+            {
+                const int n_contig = std::max(radius, 2 * (radius - 2));
+                const auto case1   = boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, whole);
+                EXPECT_FALSE(case1.empty());
+                EXPECT_TRUE(same_lca(5, case1, boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, split)));
+                EXPECT_TRUE(same_lca(5, case1, boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, reversed)));
+                EXPECT_TRUE(boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, none).empty());
+                if (radius == 2)
+                {
+                    // case 2 applies above radius 2
+                    EXPECT_TRUE(boundary_case2_cells(size_t{5}, radius, domain, is_periodic, split).empty());
+                    continue;
+                }
+                const auto case2 = boundary_case2_cells(size_t{5}, radius, domain, is_periodic, whole);
+                EXPECT_FALSE(case2.empty());
+                EXPECT_TRUE(same_lca(5, case2, boundary_case2_cells(size_t{5}, radius, domain, is_periodic, split)));
+                EXPECT_TRUE(same_lca(5, case2, boundary_case2_cells(size_t{5}, radius, domain, is_periodic, reversed)));
+                EXPECT_TRUE(boundary_case2_cells(size_t{5}, radius, domain, is_periodic, none).empty());
+            }
+        }
+    }
+
     namespace
     {
         // samurai::graduation() (as opposed to make_graduation() above) reads the graduation width

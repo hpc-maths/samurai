@@ -74,15 +74,20 @@ namespace samurai
         }
 
         // A number in [0, 1) that depends on the seed and the cell only, not on the process that holds it
-        double draw(std::uint64_t seed, std::size_t level, int i, int j)
+        template <std::size_t d>
+        double draw(std::uint64_t seed, std::size_t level, const std::array<int, d>& indices)
         {
-            const std::uint64_t h = mix(mix(mix(mix(seed) ^ level) ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(i)))
-                                        ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(j)));
+            std::uint64_t h = mix(mix(seed) ^ level);
+            for (const int i : indices)
+            {
+                h = mix(h ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(i)));
+            }
             return static_cast<double>(h >> 11) / static_cast<double>(1ULL << 53);
         }
 
         // The cells of all the processes, on every process
-        ca_t gather(const ca_t& local)
+        template <std::size_t d>
+        CellArray<d> gather(const CellArray<d>& local)
         {
             auto global = samurai_test::gather_global_cells(local);
             mpi::communicator world;
@@ -90,50 +95,71 @@ namespace samurai
             return global;
         }
 
-        // The cells of each process refined or coarsened at random: a group of four siblings held by the
-        // process may become their parent, any other cell may become its four children.
-        template <class Mesh>
-        ca_t refine_and_coarsen(const Mesh& mesh, std::uint64_t seed, double p_refine, double p_coarsen)
+        template <std::size_t d>
+        void add_cell(CellList<d>& cl, std::size_t level, const std::array<int, d>& indices)
         {
-            using mesh_id_t       = typename Mesh::mesh_id_t;
-            const auto& current   = mesh[mesh_id_t::cells];
-            const auto min_level  = mesh.min_level();
-            const auto max_level  = mesh.max_level();
-            using cell_t          = std::tuple<std::size_t, int, int>;
-            std::set<cell_t> held = {};
-            for_each_cell(current,
+            xt::xtensor_fixed<int, xt::xshape<d - 1>> yz;
+            std::copy(indices.begin() + 1, indices.end(), yz.begin());
+            cl[level][yz].add_point(indices[0]);
+        }
+
+        // The cells of each process refined or coarsened at random: a group of siblings all held by the
+        // process may become their parent, any other cell may become its children.
+        template <class Mesh>
+        auto refine_and_coarsen(const Mesh& mesh, std::uint64_t seed, double p_refine, double p_coarsen)
+        {
+            constexpr std::size_t d = Mesh::dim;
+            using mesh_id_t         = typename Mesh::mesh_id_t;
+            using indices_t         = std::array<int, d>;
+
+            std::set<std::pair<std::size_t, indices_t>> held;
+            for_each_cell(mesh[mesh_id_t::cells],
                           [&](const auto& cell)
                           {
-                              held.insert({cell.level, cell.indices[0], cell.indices[1]});
+                              indices_t indices;
+                              std::copy(cell.indices.begin(), cell.indices.end(), indices.begin());
+                              held.insert({cell.level, indices});
                           });
-            cl_t cl;
-            for (const auto& [level, i, j] : held)
+            CellList<d> cl;
+            const auto child = [](const indices_t& parent, std::size_t number)
             {
-                const int pi     = i >> 1;
-                const int pj     = j >> 1;
-                bool can_coarsen = level > min_level;
-                for (int di = 0; di < 2 && can_coarsen; ++di)
+                indices_t indices;
+                for (std::size_t k = 0; k < d; ++k)
                 {
-                    for (int dj = 0; dj < 2 && can_coarsen; ++dj)
+                    indices[k] = 2 * parent[k] + static_cast<int>((number >> k) & 1U);
+                }
+                return indices;
+            };
+            constexpr std::size_t nb_children = std::size_t{1} << d;
+            for (const auto& [level, indices] : held)
+            {
+                indices_t parent;
+                for (std::size_t k = 0; k < d; ++k)
+                {
+                    parent[k] = indices[k] >> 1;
+                }
+                bool can_coarsen = level > mesh.min_level();
+                for (std::size_t c = 0; c < nb_children && can_coarsen; ++c)
+                {
+                    can_coarsen = held.contains({level, child(parent, c)});
+                }
+                if (can_coarsen && draw(seed + 1, level - 1, parent) < p_coarsen)
+                {
+                    add_cell(cl, level - 1, parent);
+                }
+                else if (level < mesh.max_level() && draw(seed, level, indices) < p_refine)
+                {
+                    for (std::size_t c = 0; c < nb_children; ++c)
                     {
-                        can_coarsen = held.contains({level, 2 * pi + di, 2 * pj + dj});
+                        add_cell(cl, level + 1, child(indices, c));
                     }
-                }
-                if (can_coarsen && draw(seed + 1, level - 1, pi, pj) < p_coarsen)
-                {
-                    cl[level - 1][{pj}].add_interval({pi, pi + 1});
-                }
-                else if (level < max_level && draw(seed, level, i, j) < p_refine)
-                {
-                    cl[level + 1][{2 * j}].add_interval({2 * i, 2 * i + 2});
-                    cl[level + 1][{2 * j + 1}].add_interval({2 * i, 2 * i + 2});
                 }
                 else
                 {
-                    cl[level][{j}].add_interval({i, i + 1});
+                    add_cell(cl, level, indices);
                 }
             }
-            return {cl, false};
+            return CellArray<d>{cl, false};
         }
 
         // The graduation computed on the finest level, for a domain that is a rectangle and without
@@ -378,6 +404,141 @@ namespace samurai
                 }
             }
         }
+
+        enum class Domain
+        {
+            box,
+            hole,   // the unit box without a box inside
+            l_shape // the unit box without one of its corners
+        };
+
+        std::string name(Domain domain)
+        {
+            switch (domain)
+            {
+                case Domain::box:
+                    return "box";
+                case Domain::hole:
+                    return "hole";
+                default:
+                    return "L-shape";
+            }
+        }
+
+        // Whether a cell of level 3 of the unit box is in the domain
+        template <std::size_t d>
+        bool in_domain(Domain domain, const std::array<int, d>& indices)
+        {
+            const auto all = [&](auto&& condition)
+            {
+                return std::all_of(indices.begin(), indices.end(), condition);
+            };
+            switch (domain)
+            {
+                case Domain::box:
+                    return true;
+                case Domain::hole:
+                    return !all(
+                        [](int i)
+                        {
+                            return i >= 2 && i < 4;
+                        });
+                default:
+                    return !all(
+                        [](int i)
+                        {
+                            return i >= 4;
+                        });
+            }
+        }
+
+        // The initial cells, of level 3, are dealt to the processes by blocks of the size of a level-2
+        // cell, with a deterministic hash: a subdomain is scattered over the domain instead of being one
+        // contiguous block.
+        template <std::size_t d, int radius>
+        void expect_the_graduation_of_the_whole_mesh_when_scattered(Domain domain, bool periodic_in_y, std::size_t max_level)
+        {
+            SCOPED_TRACE(name(domain) + ", dim " + std::to_string(d) + ", radius " + std::to_string(radius)
+                         + (periodic_in_y ? ", periodic in y" : ""));
+            mpi::communicator world;
+            const std::size_t start = 3;
+            std::array<bool, d> is_periodic{};
+            is_periodic[1] = periodic_in_y;
+
+            auto config = mesh_config<d>().min_level(2).max_level(max_level).max_stencil_radius(radius).periodic(is_periodic).disable_args_parse();
+            if constexpr (radius == 1)
+            {
+                config.disable_minimal_ghost_width();
+            }
+
+            CellList<d> cl;
+            for (int number = 0; number < (1 << (start * d)); ++number)
+            {
+                std::array<int, d> indices;
+                std::array<int, d> block;
+                for (std::size_t k = 0; k < d; ++k)
+                {
+                    indices[k] = (number >> (start * k)) & 7;
+                    block[k]   = indices[k] >> 1;
+                }
+                const int owner = static_cast<int>(draw(7, 2, block) * world.size());
+                if (owner == world.rank() && in_domain(domain, indices))
+                {
+                    add_cell(cl, start, indices);
+                }
+            }
+            const CellArray<d> cells{cl, false};
+            auto mesh    = mra::make_mesh(cells, config);
+            using mesh_t = decltype(mesh);
+            if (periodic_in_y)
+            {
+                // the periodic images are taken across the box of the whole domain
+                mesh.box_like();
+                mesh = {cells, mesh};
+            }
+
+            const std::vector<MPI_Subdomain<mesh_t>> no_neighbours;
+            long long added = 0;
+            for (std::size_t it = 0; it < 4; ++it)
+            {
+                const auto refined = refine_and_coarsen(mesh, 1000 * it, 0.1, 0.6);
+                auto graded        = refined;
+                make_graduation(graded,
+                                mesh.domain_pyramid(),
+                                mesh.mpi_neighbourhood(),
+                                mesh.periodicity(),
+                                mesh.graduation_width(),
+                                mesh.max_stencil_radius(),
+                                mesh.neighbourhood_scope());
+
+                const auto whole_refined = gather(refined);
+                const auto whole         = gather(graded);
+                auto expected            = whole_refined;
+                make_graduation(expected,
+                                mesh.domain_pyramid(),
+                                no_neighbours,
+                                mesh.periodicity(),
+                                mesh.graduation_width(),
+                                mesh.max_stencil_radius());
+                SCOPED_TRACE("iteration " + std::to_string(it));
+                EXPECT_TRUE(samurai_test::same_cell_set(whole, expected)) << "the subdomains do not give the graduation of the whole mesh";
+                added += static_cast<long long>(whole.nb_cells()) - static_cast<long long>(whole_refined.nb_cells());
+
+                mesh_t graded_mesh{graded, mesh};
+                mesh.swap(graded_mesh);
+            }
+            EXPECT_GT(added, 0);
+        }
+
+        template <std::size_t d, int radius>
+        void expect_the_graduation_of_the_whole_mesh_when_scattered(std::size_t max_level)
+        {
+            for (const auto domain : {Domain::box, Domain::hole, Domain::l_shape})
+            {
+                expect_the_graduation_of_the_whole_mesh_when_scattered<d, radius>(domain, false, max_level);
+            }
+            expect_the_graduation_of_the_whole_mesh_when_scattered<d, radius>(Domain::box, true, max_level);
+        }
     }
 
     TEST_F(graduation_parallel, radius_1_gives_the_graduation_of_the_whole_mesh)
@@ -393,5 +554,21 @@ namespace samurai
     TEST_F(graduation_parallel, radius_3_gives_the_graduation_of_the_whole_mesh)
     {
         expect_the_graduation_of_the_whole_mesh<3>();
+    }
+
+    TEST_F(graduation_parallel, scattered_subdomains_2d)
+    {
+        expect_the_graduation_of_the_whole_mesh_when_scattered<2, 1>(6);
+        expect_the_graduation_of_the_whole_mesh_when_scattered<2, 2>(6);
+        expect_the_graduation_of_the_whole_mesh_when_scattered<2, 3>(6);
+        expect_the_graduation_of_the_whole_mesh_when_scattered<2, 5>(6);
+    }
+
+    TEST_F(graduation_parallel, scattered_subdomains_3d)
+    {
+        expect_the_graduation_of_the_whole_mesh_when_scattered<3, 1>(5);
+        expect_the_graduation_of_the_whole_mesh_when_scattered<3, 2>(5);
+        expect_the_graduation_of_the_whole_mesh_when_scattered<3, 3>(5);
+        expect_the_graduation_of_the_whole_mesh_when_scattered<3, 5>(5);
     }
 }
