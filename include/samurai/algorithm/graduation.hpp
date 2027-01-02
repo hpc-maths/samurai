@@ -328,6 +328,17 @@ namespace samurai
         return extra;
     }
 
+    /// Same as above, with the level-l cells given by several sources (e.g. this rank and its neighbours).
+    template <size_t dim, typename TInterval>
+    LevelCellArray<dim, TInterval> boundary_case1_cells(size_t l,
+                                                        int n_contig,
+                                                        const CellArray<dim, TInterval>& domain,
+                                                        const std::array<bool, dim>& is_periodic,
+                                                        const std::vector<LevelCellArray<dim, TInterval>>& fine_sources)
+    {
+        return boundary_case1_cells(l, n_contig, domain, is_periodic, detail::merge_cells(fine_sources, domain[l]));
+    }
+
     // Case 2 (jump l-1 -> l, max_stencil_radius > 2): a coarse (l-1) face cell with a fine
     // cell within (radius-1) COARSE cells inward is refined to level l, pulling the fine
     // level out to the physical boundary. Expressed at l-1 (coarse domain face from the
@@ -365,6 +376,17 @@ namespace samurai
                 }
             });
         return extra;
+    }
+
+    /// Same as above, with the level-l cells given by several sources (e.g. this rank and its neighbours).
+    template <size_t dim, typename TInterval>
+    LevelCellArray<dim, TInterval> boundary_case2_cells(size_t l,
+                                                        int max_stencil_radius,
+                                                        const CellArray<dim, TInterval>& domain,
+                                                        const std::array<bool, dim>& is_periodic,
+                                                        const std::vector<LevelCellArray<dim, TInterval>>& fine_sources)
+    {
+        return boundary_case2_cells(l, max_stencil_radius, domain, is_periodic, detail::merge_cells(fine_sources, domain[l]));
     }
 
     // if add the intervals in add_m_interval

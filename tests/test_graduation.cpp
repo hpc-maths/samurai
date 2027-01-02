@@ -304,12 +304,16 @@ namespace samurai
         const LevelCellArray<1> boundary = CellArray<1>{bcl}[4];
         const LevelCellArray<1> empty4;
 
-        const LevelCellArray<1> all_local = boundary_case1_cells(size_t{4}, n_contig, domain, is_periodic, boundary);
+        const LevelCellArray<1> all_local = boundary_case1_cells(size_t{4},
+                                                                 n_contig,
+                                                                 domain,
+                                                                 is_periodic,
+                                                                 std::vector<LevelCellArray<1>>{boundary});
         const LevelCellArray<1> split     = boundary_case1_cells(size_t{4},
                                                              n_contig,
                                                              domain,
                                                              is_periodic,
-                                                             detail::merge_cells<1>({empty4, boundary}, domain[4]));
+                                                             std::vector<LevelCellArray<1>>{empty4, boundary});
 
         EXPECT_GT(count_intervals(4, all_local), 0u) << "the boundary run must force an inner refinement";
         EXPECT_TRUE(same_lca(4, all_local, split)) << "case-1 refinement must not depend on which rank owns the boundary cell";
@@ -331,19 +335,19 @@ namespace samurai
         const LevelCellArray<1> fine = CellArray<1>{fcl}[4];
         const LevelCellArray<1> empty4;
 
-        const LevelCellArray<1> all_local = boundary_case2_cells(size_t{4}, radius, domain, is_periodic, fine);
-        const LevelCellArray<1> split     = boundary_case2_cells(size_t{4},
+        const LevelCellArray<1> all_local = boundary_case2_cells(size_t{4}, radius, domain, is_periodic, std::vector<LevelCellArray<1>>{fine});
+        const LevelCellArray<1> split = boundary_case2_cells(size_t{4},
                                                              radius,
                                                              domain,
                                                              is_periodic,
-                                                             detail::merge_cells<1>({empty4, fine}, domain[4]));
+                                                             std::vector<LevelCellArray<1>>{empty4, fine});
 
         EXPECT_TRUE(same_lca(4, all_local, split)) << "case-2 refinement must not depend on which rank owns the fine cell";
     }
 
     // The same with hundreds of neighbours, on a domain that is not a box: one level-5 cell out of three
-    // of an L-shape is kept, each in its own source. The first source is empty, and the order of the
-    // sources does not matter.
+    // of an L-shape is kept, each in its own source. The first source is empty, and neither the number of
+    // sources nor their order matters.
     TEST(graduation, fused_boundary_cells_from_many_sources)
     {
         const auto in_domain = [](int i, int j, int n)
@@ -376,12 +380,10 @@ namespace samurai
                 }
             }
         }
-        const LevelCellArray<2> whole(all);
+        const std::vector<LevelCellArray<2>> whole{LevelCellArray<2>(all)};
         ASSERT_GT(split.size(), 200U);
-        const auto merged = detail::merge_cells(split, domain[5]);
-        EXPECT_EQ(merged, whole);
-        std::reverse(split.begin(), split.end());
-        EXPECT_EQ(detail::merge_cells(split, domain[5]), whole);
+        const std::vector<LevelCellArray<2>> reversed(split.rbegin(), split.rend());
+        const std::vector<LevelCellArray<2>> none;
 
         for (const auto is_periodic : {
                  std::array<bool, 2>{false, false},
@@ -393,14 +395,18 @@ namespace samurai
                 const int n_contig = std::max(radius, 2 * (radius - 2));
                 const auto case1   = boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, whole);
                 EXPECT_FALSE(case1.empty());
-                EXPECT_TRUE(same_lca(5, case1, boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, merged)));
+                EXPECT_TRUE(same_lca(5, case1, boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, split)));
+                EXPECT_TRUE(same_lca(5, case1, boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, reversed)));
+                EXPECT_TRUE(boundary_case1_cells(size_t{5}, n_contig, domain, is_periodic, none).empty());
                 if (radius == 2)
                 {
                     continue; // case 2 applies above radius 2
                 }
                 const auto case2 = boundary_case2_cells(size_t{5}, radius, domain, is_periodic, whole);
                 EXPECT_FALSE(case2.empty());
-                EXPECT_TRUE(same_lca(5, case2, boundary_case2_cells(size_t{5}, radius, domain, is_periodic, merged)));
+                EXPECT_TRUE(same_lca(5, case2, boundary_case2_cells(size_t{5}, radius, domain, is_periodic, split)));
+                EXPECT_TRUE(same_lca(5, case2, boundary_case2_cells(size_t{5}, radius, domain, is_periodic, reversed)));
+                EXPECT_TRUE(boundary_case2_cells(size_t{5}, radius, domain, is_periodic, none).empty());
             }
         }
     }
