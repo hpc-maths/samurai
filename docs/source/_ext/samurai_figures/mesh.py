@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Graded quadtree meshes of the unit square, as samurai builds them.
 
 A cell is ``(level, i, j)``: at level l it has the side 1/2^l and covers

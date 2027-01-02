@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Run a documentation snippet and write its output to a file."""
 
 # The pages of the documentation include these files with `literalinclude`.

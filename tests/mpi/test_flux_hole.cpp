@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The flux of a finite volume scheme on a domain with a hole does not depend on the partition.

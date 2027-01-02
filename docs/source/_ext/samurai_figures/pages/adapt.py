@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``howto/adapt.md``: the adaptation loop and the adaptation in 1D.
 
 The detail diagram of the page is ``child_details``, from ``getting_started.py``.

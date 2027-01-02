@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Figures of the samurai documentation, drawn from code.
 
 Each figure is a function registered with ``@figure`` in the module of its page,

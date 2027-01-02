@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Check a change of samurai on a small kernel of demos and tests.
 
 A full build of samurai takes too long for the edit, compile and check loop:

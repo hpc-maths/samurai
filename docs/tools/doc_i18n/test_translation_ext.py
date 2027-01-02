@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Tests of docs/source/_ext/translation.py: a small site built in both languages.
 
 They run Sphinx, so they need the samurai-doc environment.

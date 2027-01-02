@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // Ways of consuming a set and operators the call sites of set_call_sites.hpp

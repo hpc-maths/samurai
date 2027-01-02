@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``reference/finite_volume_schemes.md``: the faces and the stencils of a flux.
 
 The figures follow ``include/samurai/interface.hpp`` and the flux-based schemes of

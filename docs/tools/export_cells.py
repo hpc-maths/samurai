@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 r"""Export the mesh of a samurai ``.h5`` file as a JSON cell list for the figures.
 
 A figure of the documentation draws the mesh its program produced. When the

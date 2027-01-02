@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2025 the samurai's authors
+# Copyright 2018-2027 the samurai's authors
 # SPDX-License-Identifier:  BSD-3-Clause
 
 """Plot the time per interval of the set algebra benchmarks.

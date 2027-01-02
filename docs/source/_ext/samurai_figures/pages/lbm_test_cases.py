@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``LBM/test_cases.md``: the velocity sets and the setups of the test cases.
 
 The figures read the programs of ``demos/LBM`` that the page names: the velocity

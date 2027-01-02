@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Build a project against an installed samurai, the way a user does.
 
 The features samurai is built with are not exported: the consuming project

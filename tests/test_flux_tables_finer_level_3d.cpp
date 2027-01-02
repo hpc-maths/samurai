@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The 3D part of test_flux_tables_finer_level.cpp, compiled apart to bound the memory a translation unit needs.

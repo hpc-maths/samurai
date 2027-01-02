@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figure of ``howto/mesh.md``: the ghost ring of the uniform mesh.
 
 The mesh is the one of ``howto/snippet/mesh/uniform.cpp``: the unit box at level 4,

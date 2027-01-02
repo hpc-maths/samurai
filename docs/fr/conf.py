@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Sphinx configuration of the French documentation.
 
 The French site is built from docs/source with the configuration of the English

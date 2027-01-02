@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/1d_burgers_amr.md``: the cells, the criterion and the result.
 
 All three figures draw the final mesh of the program of the page,

@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Drawing primitives shared by the diagrams and the plates.
 
 Every function returns a fragment of SVG markup as a string. Colours are CSS

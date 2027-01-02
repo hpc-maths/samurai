@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/algorithm.md``: the shifted interval of the upwind scheme."""
 
 from ..draw import (

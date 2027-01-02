@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figure of ``reference/local_schemes.md``: the order of the cells of a star stencil.
 
 A cell-based scheme of configuration ``StarStencilSchemeConfig<..., radius, ...>``

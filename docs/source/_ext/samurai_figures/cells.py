@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Meshes as a samurai program produced them, from intervals or an exported cell list.
 
 ``mesh.py`` builds graded meshes of the unit square from a refinement rule. This

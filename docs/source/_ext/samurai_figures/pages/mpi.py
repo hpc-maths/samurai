@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``howto/mpi.md``: the subdomains of 4 ranks, before and after load balancing.
 
 The two meshes are the files ``mpi_adapt_size_4.h5`` that the snippet

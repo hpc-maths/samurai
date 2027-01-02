@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Split a MyST page into the top-level blocks that the translations pair up.
 
 A page is cut where the MyST parser starts a top-level block: a heading, a

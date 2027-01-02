@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``reference/load_balancing.md``: a curve and its cut, a diffusion call, a graph.
 
 The plate and the diffusion diagram share one graded mesh of the unit square,

@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/level_set.md``: the stencils of the two schemes of the demo.
 
 Both come from ``demos/FiniteVolume/level_set_schemes.hpp``. The flux of

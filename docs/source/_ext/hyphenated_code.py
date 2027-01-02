@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Mark short hyphenated inline code, so a line never splits it at a hyphen.
 
 A browser may break a line after any hyphen, so `--with-corner` can end a line with

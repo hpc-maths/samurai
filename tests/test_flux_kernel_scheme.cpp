@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // Schemes with a flux kernel (schemes/fv/flux_based/flux_kernel_scheme.hpp and its algebra): a functor type in place of the

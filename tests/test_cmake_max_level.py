@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Check the SAMURAI_MAX_LEVEL option of the build tree and of the installed package."""
 
 import json

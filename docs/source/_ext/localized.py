@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The words that the extensions and the page template add, in each language.
 
 The pages themselves are translated in docs/fr; these few words are written by

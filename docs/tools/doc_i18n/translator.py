@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Translate blocks with a language model, and check what comes back.
 
 A request carries one page: the blocks to translate, the translation they

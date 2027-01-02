@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``howto/loop.md``: the arguments that ``for_each_interval`` passes.
 
 The mesh is the one of ``snippet/loop/for_each_interval_mesh.cpp``: a multiresolution

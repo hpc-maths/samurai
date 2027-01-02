@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 #pragma once
 #include "cell_based/algebraic_operators.hpp"
 #include "flux_based/algebraic_operators.hpp"

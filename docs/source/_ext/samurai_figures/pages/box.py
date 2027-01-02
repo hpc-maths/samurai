@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``howto/box.md``: the domains of the snippets and the smallest hole.
 
 The corners of the boxes are read from the snippets the page includes,

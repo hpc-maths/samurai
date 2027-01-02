@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """Processes drawn as steps: a cycle of stations, a chain of boxes.
 
 A station is one step of a process drawn as a small figure (its art), with its

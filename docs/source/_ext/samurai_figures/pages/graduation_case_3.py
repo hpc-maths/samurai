@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 r"""The figures of ``tutorial/graduation_case_3.md``: a refinement along a curve, graded.
 
 The meshes of the plate are the files the demo saves with ``--maximum-level 4``,

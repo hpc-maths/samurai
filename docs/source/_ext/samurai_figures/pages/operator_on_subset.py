@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/operator_on_subset.md``, from ``demos/tutorial/set_operator.cpp``.
 
 The mesh of the program has two levels on the cells [0, 10) of level 0: level 0

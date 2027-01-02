@@ -1,3 +1,6 @@
+// Copyright 2018-2027 the samurai's authors
+// SPDX-License-Identifier:  BSD-3-Clause
+
 #include <gtest/gtest.h>
 #include <samurai/mr/adapt.hpp>
 #include <samurai/mr/mesh.hpp>

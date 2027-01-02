@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``reference/bc.md``: the cells a boundary condition reads and writes.
 
 The figures follow ``include/samurai/bc/``. ``DirichletImpl<order>`` reads and writes

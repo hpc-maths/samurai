@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 
 // The flux tables (schemes/fv/flux_based/flux_rows.hpp): a conservative non-linear flux-based scheme that

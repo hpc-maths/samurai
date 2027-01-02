@@ -1,4 +1,4 @@
-// Copyright 2018-2025 the samurai's authors
+// Copyright 2018-2027 the samurai's authors
 // SPDX-License-Identifier:  BSD-3-Clause
 //
 // D2Q4444 Euler (Lax-Liu 2D Riemann problem), validating the N-D multi-block coupling of the

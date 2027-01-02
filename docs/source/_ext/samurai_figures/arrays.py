@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """How samurai stores things: arrays, printed intervals and intervals of step 2.
 
 ``Array`` places a row of boxed entries, ``draw_array`` draws it with the position

@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``howto/fv_scheme.md``: the indices of a wider stencil.
 
 ``samurai::line_stencil<dim, d>(-1, 0, 1, 2)`` (``include/samurai/stencil.hpp``)

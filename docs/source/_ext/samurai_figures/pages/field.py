@@ -1,3 +1,6 @@
+# Copyright 2018-2027 the samurai's authors
+# SPDX-License-Identifier:  BSD-3-Clause
+
 """The figures of ``tutorial/field.md``: where the values of a field are stored.
 
 The meshes are those of the interval tutorial (``pages/interval.py``). The x
