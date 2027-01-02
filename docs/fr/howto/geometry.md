@@ -15,7 +15,7 @@ Choisissez la méthode selon la forme de vos obstacles :
 | --- | --- | --- | --- |
 | Boîtes alignées sur les axes | `samurai::DomainBuilder::remove` | 2D ou 3D | Aucune |
 | Forme quelconque donnée par une fonction des coordonnées | Liste de cellules filtrée par la fonction | 2D ou 3D | Aucune |
-| Surface fermée dans un fichier (OBJ) | `samurai::from_geometry` | 3D uniquement | CGAL |
+| Surface dans un fichier (OBJ ou STL) | `samurai::read_surface` et `samurai::from_geometry` | 2D ou 3D | Aucune |
 
 ## Découper des obstacles en forme de boîte
 
@@ -173,35 +173,87 @@ Le champ de vitesse a une condition de Dirichlet nulle : le bord de la boîte et
 Pour vérifier le calcul, sommez $u$ multiplié par l'aire de la cellule sur les cellules de chaque instantané : le résultat reste égal à 0,25, l'aire du carré initial, dans les 13 fichiers, et les cellules couvrent une aire de 3,84, celle de la boîte moins le trou.
 Aucune masse ne sort par les parois : le carré s'accumule contre le bord du trou sur son passage, puis contre les parois de la boîte ; dans le dernier instantané, toute la masse se trouve dans la cellule du coin inférieur droit, de côté 0,0125, où $u = 0.25 / 0.0125^2 = 1600$.
 
-## Construire un maillage 3D à partir d'une surface OBJ
+## Décrire une forme et nommer ses parties
 
-```{warning}
-`mesh-from-obj` et `samurai::from_geometry` ne fonctionnent pas avec les sources actuelles : ils ne compilent pas, et renvoient un maillage vide une fois les erreurs de compilation corrigées ([#616](https://github.com/hpc-maths/samurai/issues/616)).
-La suite de cette section décrit l'utilisation prévue.
+`samurai::Geometry`, dans `samurai/geometry/geometry.hpp`, contient la forme d'un corps et répond à deux questions : un point est-il à l'intérieur, et où un segment traverse-t-il le bord ?
+Aucun schéma ne l'utilise encore : elle prépare les conditions aux limites sur les obstacles.
+
+Construisez-la à partir d'une surface ou d'une fonction négative à l'intérieur du corps, puis combinez les formes avec `|` (union), `&` (intersection) et `-` (différence), et déplacez-les avec `translated`, `rotated` et `scaled`.
+`named` donne un nom à tout le bord, et `label` à la partie où une condition est vraie :
+
+```{literalinclude} snippet/geometry/shape.cpp
+  :language: c++
+  :start-at: // A closed contour
+  :end-before: return 0;
+  :dedent:
 ```
 
-`samurai::from_geometry<3>`, dans `samurai/io/from_geometry.hpp`, construit un tableau de cellules (cell array) 3D à partir d'une surface triangulée fermée.
-Elle lit le fichier avec CGAL, qui triangule les faces si nécessaire, et maille une boîte qui englobe la surface, au niveau `start_level`.
-Niveau par niveau jusqu'à `max_level`, elle raffine les cellules qui intersectent un triangle de la surface.
-Par défaut, elle ne conserve que les cellules qui coupent la surface, au niveau `max_level`.
-Elle renvoie un `samurai::CellArray<3>`, et non un maillage :
+Il affiche :
 
-| Argument | Signification |
+```{literalinclude} snippet/geometry/shape_output.txt
+  :language: text
+```
+
+Le segment entre par l'entrée (`inlet`) et sort du corps là où commence l'alésage (`bore`).
+
+Une géométrie construite à partir d'une surface donne toutes les traversées d'un segment.
+Une géométrie construite à partir d'une fonction en donne une quand les extrémités du segment sont de côtés différents, et aucune sinon : elle manque donc une partie plus mince que le segment :
+
+```c++
+const samurai::Geometry<2> disc(
+    [](const auto& x) { return std::hypot(x[0], x[1]) - 0.25; },
+    {{-0.25, -0.25}, {0.25, 0.25}},
+    [](const auto& x) { return samurai::Geometry<2>::point_t{x[0], x[1]}; }); // gradient, of any length
+
+disc.crossings({-1., 0.}, {0., 0.}).size(); // 1
+disc.crossings({-1., 0.}, {1., 0.}).size(); // 0, although the segment goes in and out
+```
+
+Les normales viennent du gradient de la fonction.
+Sans le troisième argument, `crossings` le calcule par différences, sur $10^{-5}$ de la longueur du segment ou de la boîte, et au moins $10^{-10}$ de la plus grande coordonnée.
+Elle lève `std::runtime_error` là où elles sont nulles.
+
+Aucun bord n'est vu entre deux corps qui partagent une face, même quand chacun la découpe en ses propres triangles.
+Seul un interstice de la taille des erreurs d'arrondi est ignoré pour cela, environ $10^{-14}$ fois la plus grande coordonnée ou $4 \times 10^{-12}$ fois la longueur du segment.
+
+`samurai::read_surface<dim>(path)`, dans `samurai/geometry/surface_io.hpp`, lit la surface d'un corps dans un fichier :
+
+| Fichier | Dimension | Contenu utilisé | Noms |
+| --- | --- | --- | --- |
+| `.obj` | 3D | Polygones (`f`), découpés en triangles | Groupes (`g`) et matériaux (`usemtl`) |
+| `.obj` | 2D | Lignes (`l`), avec les deux premières coordonnées des sommets | Groupes (`g`) et matériaux (`usemtl`) |
+| `.stl`, texte ou binaire | 3D | Triangles | Nom de chaque `solid` d'un fichier texte |
+
+Les facettes doivent être orientées vers l'extérieur, la convention habituelle de ces fichiers : `read_surface` lève `std::invalid_argument` quand deux facettes voisines ont des orientations opposées.
+Quand la surface a des trous, {{ project }} les bouche sans message, et `nb_open_edges()` de la surface n'est alors pas nul.
+Un trou est bouché par un cône qui joint son contour à la moyenne de ses sommets : vérifiez le résultat quand le trou est grand.
+
+## Construire un maillage autour d'une surface
+
+`samurai::from_geometry<dim>`, dans `samurai/io/from_geometry.hpp`, construit un tableau de cellules (cell array) autour d'une surface, donnée par un fichier ou par une `samurai::Surface`.
+Elle couvre la boîte de la surface, avec une marge de deux cellules, au niveau `start_level`.
+Niveau par niveau jusqu'à `max_level`, elle raffine les cellules que la surface traverse.
+Par défaut, elle ne conserve que ces cellules, au niveau `max_level`.
+Une cellule de niveau $l$ a pour longueur $L / 2^l$, où $L$ est la plus grande longueur de cette boîte.
+La fonction renvoie un `samurai::CellArray<dim>`, et non un maillage :
+
+```c++
+auto cells = samurai::from_geometry<3>("body.obj", {.max_level = 6, .keep_inside = true});
+```
+
+| Option | Signification |
 | --- | --- |
-| `input_file` | Chemin du fichier de surface. CGAL choisit le lecteur d'après l'extension. |
-| `start_level` | Niveau du premier maillage uniforme de la boîte englobante. |
-| `max_level` | Niveau des cellules qui coupent la surface. |
+| `start_level` | Niveau du premier maillage uniforme de la boîte. Vaut 1 par défaut. |
+| `max_level` | Niveau des cellules que la surface traverse. À toujours donner. |
 | `keep_outside` | Conserve aussi les cellules dont le centre est hors de la surface. Vaut `false` par défaut. |
 | `keep_inside` | Conserve aussi les cellules dont le centre est à l'intérieur de la surface. Vaut `false` par défaut. |
 
-La démo `mesh-from-obj` l'appelle, applique `make_graduation` au résultat et enregistre les cellules avec leur niveau.
-Elle nécessite CGAL et Eigen 3 : avec conda, installez `cgal-cpp` et `eigen=3.4` depuis conda-forge.
-Le fichier CMake de la démo demande Eigen 3.1.0 ou plus récent, et CMake refuse Eigen 5.
+La démo `mesh-from-obj` l'appelle en 3D, applique `make_graduation` au résultat et enregistre les cellules avec leur niveau.
 
-1. Configurez en activant les démos et CGAL, puis compilez la cible :
+1. Configurez en activant les démos, puis compilez la cible :
 
    ```bash
-   cmake -S . -B build -DBUILD_DEMOS=ON -DWITH_CGAL=ON
+   cmake -S . -B build -DBUILD_DEMOS=ON
    cmake --build build --target mesh-from-obj
    ```
 
@@ -212,9 +264,11 @@ Le fichier CMake de la démo demande Eigen 3.1.0 ou plus récent, et CMake refus
        --input demos/from_obj/apple.obj --max-level 6
    ```
 
+   `apple.obj` a un trou, que {{ project }} bouche : la démo affiche un avertissement.
+
    | Option | Défaut | Effet |
    | --- | --- | --- |
-   | `--input` | (obligatoire) | Fichier de surface. |
+   | `--input` | (obligatoire) | Fichier de surface, OBJ ou STL. |
    | `--init-level` | `1` | `start_level` de `from_geometry`. |
    | `--max-level` | `8` | `max_level` de `from_geometry`. |
    | `--keep-inside` | désactivée | Conserve les cellules à l'intérieur de l'objet. |

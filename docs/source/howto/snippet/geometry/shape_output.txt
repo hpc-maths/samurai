@@ -1,0 +1,4 @@
+(3.5, 0.5) is inside: true
+(4, 0.5) is inside: false
+enters at x = 3, names: wall inlet
+leaves at x = 3.75, names: bore

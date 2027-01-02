@@ -31,6 +31,10 @@ function(samurai_test_petsc target)
     endif()
 endfunction()
 
+# The surface files read by test_geometry.cpp are those of the demo.
+set_source_files_properties(test_geometry.cpp PROPERTIES COMPILE_DEFINITIONS
+    "SAMURAI_TEST_SURFACES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../demos/from_obj\"")
+
 set(COMMON_BASE
     main.cpp
 )
@@ -80,6 +84,7 @@ set(SAMURAI_TESTS
     test_flux_tables_finer_level_weno5.cpp
     test_for_each.cpp
     test_fv_operators.cpp
+    test_geometry.cpp
     test_ghost_update.cpp
     test_graduation.cpp
     test_hdf5.cpp

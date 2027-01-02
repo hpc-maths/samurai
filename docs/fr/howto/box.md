@@ -135,4 +135,4 @@ Diminuez `scaling_factor`, augmentez `min_level` ou agrandissez le trou.
 - [Guide des maillages](mesh.md) : maillages uniformes, multirésolution et AMR.
 - [Guide de sauvegarde](save.md) : écrire le maillage et ses champs au format HDF5.
 - {doc}`Référence de la classe Box <../api/box>`.
-- {doc}`Guide pratique sur la géométrie <geometry>` : obstacles décrits par une fonction level-set, maillage 3D construit à partir d'une surface OBJ avec `samurai::from_geometry`, et schéma de volumes finis exécuté sur un domaine percé d'un trou.
+- {doc}`Guide pratique sur la géométrie <geometry>` : obstacles décrits par une fonction level-set, maillage construit autour de la surface d'un fichier avec `samurai::from_geometry`, et schéma de volumes finis exécuté sur un domaine percé d'un trou.

@@ -8,6 +8,7 @@ Pour le comportement d'une fonctionnalité dans son ensemble, consultez la {doc}
 ## Géométrie et cellules
 
 - {doc}`box` : `samurai::Box`, l'hyperrectangle sur lequel un maillage est construit.
+- {doc}`geometry` : `samurai::Geometry`, la forme d'un corps, et `samurai::Surface`, la surface lue dans un fichier.
 - {doc}`interval` : `samurai::Interval`, la suite contiguë de cellules à partir de laquelle les maillages sont construits.
 - {doc}`cell` : `samurai::Cell`, une cellule du maillage avec son niveau, ses coordonnées et son indice de stockage.
 
@@ -16,6 +17,7 @@ Pour le comportement d'une fonctionnalité dans son ensemble, consultez la {doc}
 :hidden:
 
 box
+geometry
 interval
 cell
 ```

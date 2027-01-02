@@ -135,4 +135,4 @@ Lower `scaling_factor`, raise `min_level`, or make the hole larger.
 - [Mesh guide](mesh.md): uniform, multiresolution and AMR meshes.
 - [Save guide](save.md): write the mesh and its fields to HDF5.
 - {doc}`Box class reference <../api/box>`.
-- {doc}`Geometry how-to guide <geometry>`: obstacles given by a level-set function, a 3D mesh from an OBJ surface with `samurai::from_geometry`, and a finite volume scheme run on a domain with a hole.
+- {doc}`Geometry how-to guide <geometry>`: obstacles given by a level-set function, a mesh around the surface of a file with `samurai::from_geometry`, and a finite volume scheme run on a domain with a hole.

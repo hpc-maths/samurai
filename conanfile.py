@@ -34,8 +34,6 @@ class SamuraiConan(ConanFile):
         self.requires("cli11/2.4.2")
         self.requires("fmt/10.2.1")
         self.requires("rapidcheck/cci.20230815")
-        if self.options.build_demos:
-            self.requires("cgal/5.6.1")
         if self.options.build_tests:
             self.requires("gtest/1.14.0")
 
